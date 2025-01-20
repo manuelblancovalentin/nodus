@@ -386,7 +386,7 @@ is_pid_running = {'Linux': is_pid_running_proc, 'macOS': is_pid_running_ps, 'Win
 
 def kill_process(pid):
     # Check if the process is running
-    if is_pid_running(pid):
+    if not is_pid_running(pid):
         nodus.__logger__.error(f"Attempted to kill PID {pid}, but it is not running.")
 
     # Kill the process

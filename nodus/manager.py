@@ -210,12 +210,12 @@ class JobManager:
         # Make sure name and parent_caller are not none 
         if job['job_name'] is None:
             # log warning and retunr 
-            nodus.__logger__.warning(f"Job {job_id} has no name. Skipping rerun.")
+            nodus.__logger__.warn(f"Job {job_id} has no name. Skipping rerun.")
             return job_id, job
 
         if job['parent_caller'] is None:
             # log warning and retunr 
-            nodus.__logger__.warning(f"Job {job_id} has no parent caller. Skipping rerun.")
+            nodus.__logger__.warn(f"Job {job_id} has no parent caller. Skipping rerun.")
             return job_id, job
         
 
@@ -235,7 +235,7 @@ class JobManager:
         
         # Job has to have either command or script_path, if not, warn and return 
         if job_type is None:
-            nodus.__logger__.warning(f"Job {job_id} has no command or script_path. Skipping rerun.")
+            nodus.__logger__.warn(f"Job {job_id} has no command or script_path. Skipping rerun.")
             return job_id, job
         
         # Get dependencies

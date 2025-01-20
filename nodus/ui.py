@@ -21,7 +21,7 @@ from textual.screen import ModalScreen
 __COLUMNS__ = [('ID','job_id',{'width':5}), 
                ('PID','pid',{'width':8}), 
                ('Nodus Session ID', 'nodus_session_id', {'width':40}),
-               ('Parent Caller', 'parent_caller', {'width':30}), 
+               ('Parent Caller', 'parent_caller', {'width':50}), 
                ('Job Name', 'job_name', {'width':30}), 
                ('Status', 'status', {'width':15}), 
                ('Start Time', 'timestamp', {'width':20}), 
@@ -57,7 +57,7 @@ class JobList(DataTable):
         # set params 
         self.job_manager = job_manager
         self.selected_row_index = None  # Store the index of the selected row
-        self.jobs_dict = []
+        
 
         # First column is status (icon)
         self.add_column(" ", width=3)
@@ -66,56 +66,47 @@ class JobList(DataTable):
         
         # Enables row selection
         self.cursor_type = "row"  
+
+        # Our job list will be a list of tuples that we can pass directly to the DataTable widget. 
+        # This means we need to keep track of what each column represents in the tuple.
+        self.jobs_column_map = self._init_column_map()
+
+        # also, init a couple of vars that we will use to keep track of which rows have to be updated 
+        self.job_id_list = []
+        self.row_indices = {}
+        self.jobs = []
+        self.jobs_dict = {}
     
     async def on_mount(self):
         """Set up the UI and start the refresh process."""
         self.refresh_task = asyncio.create_task(self.refresh_table())
 
-    def get_status_icon(self, status):
-        """Return a colored light icon based on job status."""
-        if status == "completed":
-            return Text("●", style="#00ff00")  # Green light
-        elif status == "running":
-            return Text("●", style="#00ffff")  # Cyan light for active jobs
-        elif status == "errored":
-            return Text("●", style="#ff0000")  # Red light
-        elif status in ("pending", "waiting"):
-            # yellow color 
-            return Text("●", style="#ffff00")  # Yellow light
-        return Text("●", style="#1f1f1f")  # Default gray light
+    def _init_column_map(self):
+        cursor = self.job_manager.conn.cursor()
 
-    async def on_row_selected(self, event):
-        row_data = event.row_key
-        # Handle selection (e.g., display details in another panel)
-        print(f"Selected Job: {row_data}")
-        self.selected_row_index = event.row_index
+        # Execute a query to get the column names
+        cursor.execute("PRAGMA table_info(jobs)")
 
-    async def refresh_table(self):
-        """Update the table with the latest jobs."""
-        while True:
-            """Refresh the table and keep the selected row."""
-            selected_row = None
-            if self.cursor_row is not None:
-                # Store the selected row index before clearing
-                selected_row = self.cursor_row
-            
-            jobs = await self.fetch_jobs()
-            self.populate(jobs)
+        # Fetch the results
+        columns = [row[1] for row in cursor.fetchall()]
 
-            if selected_row is not None:
-                # Re-select the previously selected row after updating the table
-                self.selected_row_index = selected_row
-                self.move_cursor(row=selected_row)
-                #self.select_row(self.selected_row_index)
+        # The deal is that when we run "fetch_jobs" we get a list of tuples, where each tuple represents a job,
+        # and the order of the values corresponds to __COLUMNS__. However, when we fetch the jobs from the database,
+        # they are represented in a different order, following "columns". 
+        # When we constantly fetch, we will have to check if the jobs have changed or not, in order to decide 
+        # if we need to update them or not. But to do this, we need to be able to know which index in the tuple
+        # corresponds to each parameter we want to check. 
 
-            await asyncio.sleep(2)
-
-    def populate(self, jobs):
-        self.clear()  # Clear existing rows
-        for job in jobs:
-            icon = self.get_status_icon(job[5])  # Get status icon
-            self.add_row(icon, *job)
-
+        # So, we create a dictionary that maps the column names to the index in the tuple.
+        column_map = {}
+        for i, column in enumerate(columns):
+            for j, col in enumerate(__COLUMNS__):
+                if col[1] == column:
+                    column_map[column] = j
+                    break
+        
+        return column_map
+        
     def cleanup_job(self, job):
         # First get vars 
         completion_time = job['End Time']
@@ -144,7 +135,7 @@ class JobList(DataTable):
         # If parent_caller is None, display "N/A"
         parent_caller = parent_caller if parent_caller else "N/A"
         # If parent_caller is too long, truncate it
-        job['Parent Caller'] = parent_caller[:27] + "..." if len(parent_caller) > 30 else parent_caller
+        job['Parent Caller'] = parent_caller[:47] + "..." if len(parent_caller) > 50 else parent_caller
         # If job_name is None, display "N/A"
         job_name = job_name if job_name else "N/A"
         # If job_name is too long, truncate it
@@ -171,7 +162,6 @@ class JobList(DataTable):
         # if script_path is too long, truncate it
         job['Script Path'] = script_path[:47] + "..." if len(script_path) > 50 else script_path
 
-
         return job, original_log_path
 
     async def fetch_jobs(self):
@@ -186,36 +176,197 @@ class JobList(DataTable):
 
         # Now compute runtime
         jobs_out = []
-        jobs_dict = []
+        opaths = []
+        jobs_dict = {}
         for job in jobs:
             # clean up 
             job, opath = self.cleanup_job(job)
-            jobs_dict.append({**{kw: job[kw] for kw in job if kw != 'Log'}, 'Log': opath})
+            jobs_dict[job['ID']] = {**{kw: job[kw] for kw in job if kw != 'Log'}, 'Log': opath}
             # Transform back into tuple
             _j = ()
             for column in __COLUMNS__:
                 _j += (job[column[0]],)
             jobs_out.append(_j)
+            opaths.append(opath)
         # Add jobs_dict to self for future use 
-        self.jobs_dict = jobs_dict
-        return jobs_out
+        return jobs_out, opaths, jobs_dict
 
+    def get_status_icon(self, status):
+        """Return a colored light icon based on job status."""
+        if status == "completed":
+            return Text("●", style="#00ff00")  # Green light
+        elif status == "running":
+            return Text("●", style="#00ffff")  # Cyan light for active jobs
+        elif status == "errored":
+            return Text("●", style="#ff0000")  # Red light
+        elif status in ("pending", "waiting"):
+            # yellow color 
+            return Text("●", style="#ffff00")  # Yellow light
+        return Text("●", style="#1f1f1f")  # Default gray light
+
+    async def on_row_selected(self, event):
+        row_data = event.row_key
+        # Handle selection (e.g., display details in another panel)
+        print(f"Selected Job: {row_data}")
+        self.selected_row_index = event.row_index
+
+    async def refresh_table(self):
+        """Efficiently update the table with changed jobs."""
+        while True:
+            # Fetch the latest jobs
+            new_jobs, new_log_paths, new_jobs_dict = await self.fetch_jobs()
+
+            # Easy check:
+            if new_jobs == self.jobs:
+                # No changes, skip the rest
+                await asyncio.sleep(2)
+                continue
+
+            # Initialize the position of each row, by PID
+            new_row_indices = {}
+            # And the opposite of the above, by row index
+            new_job_id_list = [] 
+
+            # Init jobs_dict (by job_id)
+            new_jobs_by_id = {}
+            new_jobs_log_paths = {}
+
+            # Since we might have to add new rows, keep track of the offset (new_row added)
+            offset = 0
+            njobs = len(self.jobs_dict)
+
+            # Now populate the table with the new jobs
+            for irow, (new_job, new_log_path, new_job_dict) in enumerate(zip(new_jobs, new_log_paths, new_jobs_dict)):
+                # Get this job's pid 
+                job_id = new_job[self.jobs_column_map['job_id']]
+                # Get the status too 
+                new_status = new_job[self.jobs_column_map['status']]
+
+                # Let's try to find this job in the current jobs list
+                row_index = self._find_row_index_by_id(job_id)
+                if row_index is not None:
+                    # Check if data has changed 
+                    if self.jobs_dict[job_id] != new_job:
+                        # If it has changed, update the row 
+                        if row_index == irow:
+                            # The row didn't change position, so just update its contents
+                            self._update_row(row_index, new_job, new_status)
+                        else:
+                            # If the row is not in the right position, we have to move it
+                            # Now, this is seems a bit tricky, but here's the deal: 
+                            # at this point we are basically looping through every row incrementally,
+                            # which means that if at this point we have to move a row, we can do so 
+                            # by simply removing it, and adding it again. This works because this won't affect
+                            # any rows that we already added, and by doing so we theoretically can be sure that 
+                            # any rows in future iterations will also be moved. So at the end, this row that's now
+                            # being eliminated and re-added at the end of the stck, will end up at the right position
+                            # in the table.
+                            row_key = list(self.rows.items())[row_index][0]
+                            self.remove_row(row_key)
+                            # Add it back (to the end)
+                            icon = self.get_status_icon(new_status)
+                            self.add_row(icon, *new_job)
+                        
+                else:
+                    icon = self.get_status_icon(new_status)
+                    self.add_row(icon, *new_job)
+                    row_index = njobs + offset 
+                    offset += 1
+
+                # Add to row_indices
+                new_row_indices[job_id] = irow
+                # Add to pid_list
+                new_job_id_list.append(job_id)
+                # Add to jobs_dict
+                new_jobs_by_id[job_id] = new_job
+                new_jobs_log_paths[job_id] = new_log_path
+            
+            # Now we can set these variables in self, to be used later to check 
+            # if we need to update jobs or not 
+            self.job_id_list = new_job_id_list
+            self.row_indices = new_row_indices
+
+            # also store the job data 
+            self.jobs_by_id = new_jobs_by_id
+            self.jobs_log_paths = new_jobs_log_paths
+
+            # Update jobs (for easy checking if they have changed in the future)
+            self.jobs = new_jobs
+            self.jobs_dict = new_jobs_dict
+
+            # Now remove rows that are not in the new jobs list
+            # for irow, job_id in enumerate(job_id_list):
+            #     if job_id not in row_indices:
+            #         self.remove_row(irow)
+
+
+            # Preserve scroll position
+            await asyncio.sleep(2)
+
+    def _find_row_index_by_id(self, job_id):
+        """Find the row index of a job by its ID."""
+        if job_id in self.row_indices:
+            return self.row_indices[job_id]
+        return None
+
+    def _update_row(self, row_index, updated_job, updated_status):
+        """Update the content of an existing row without flickering."""
+        icon = self.get_status_icon(updated_status)
+        updated_data = (icon,) + updated_job
+        for i, data in enumerate(updated_data):
+            self.update_cell_at((row_index, i), data)
+
+    def kill(self, row_index):
+         # Get job_id
+        job_id = self.job_id_list.pop(row_index)
+        # Get job 
+        job = self.jobs_dict[job_id]
+
+        # Get pid 
+        job_pid = job['PID']
+
+        # Check if job is still running
+        self.app.push_screen(WarningModal(f"Killing process with pid: {job_pid}"))
+        process_killed = nodus.utils.kill_process(job_pid)
+        # If process_killed is False, show an error message to user
+        # Make sure to delete the previous confirmation popup 
+        if not process_killed: 
+            self.app.push_screen(WarningModal("Failed to kill the process!"))
+        else:
+            self.app.push_screen(WarningModal(f"Process with pid {job_pid} was killed"))
+        
     def delete(self, row_index):
-        # Get row 
-        job = self.jobs_dict.pop(row_index)
-        job_id = job['ID']
-        row = list(self.rows.items())[row_index][0]
-        # Now remove from database 
-        #connection = sqlite3.connect(self.db_path)
+        
+        # Get job_id
+        job_id = self.job_id_list.pop(row_index)
+        # Pop job at self.jobs (Same index)
+        job = self.jobs.pop(row_index)
+        # Remove from self.jobs_dict
+        self.jobs_dict.pop(job_id)
+
+        # We need to update the list of indices now 
+        # First, remove entry for this job_id
+        irow = self.row_indices.pop(job_id)
+        # Now, for any job that has an index greater than irow, we need to decrement it by 1
+        for jid in self.row_indices:
+            if self.row_indices[jid] > irow:
+                self.row_indices[jid] -= 1
+
+        # Now remove row from table
+        row = list(self.rows.items())[row_index][0]        
+        self.remove_row(row)
+
+        # And finally remove from database 
         cursor = self.job_manager.conn.cursor()
         cursor.execute(f"DELETE FROM jobs WHERE job_id = {job_id}")
         self.job_manager.conn.commit()
-        self.remove_row(row)
-    
+
+        
     def rerun(self, row_index):
-        # Get row 
-        job = self.jobs_dict[row_index]
-        job_id = job['ID']
+        # Get job_id
+        job_id = self.job_id_list.pop(row_index)
+        # Get job 
+        job = self.jobs_dict[job_id]
 
         # Check if job is still running
         if job['Status'] != 'completed' and job['Status'] != 'errored':
@@ -230,7 +381,6 @@ class JobList(DataTable):
         # Now rerun the job 
         self.job_manager.rerun_job(job_id)
     
-
 
 class JobDetails(Static):
     """A widget to display details of a selected job."""
@@ -316,7 +466,20 @@ class JobLog(Static):
             self.log_title.update("No log selected.")
         self.log_scroll_view.visible = (log_content != "")
         # Move scroll_view to bottom 
-        self.log_scroll_view.scroll_to(y=self.log_scroll_view.virtual_size.height, animate=False)
+        self.smart_scroll_to_bottom()
+
+    def smart_scroll_to_bottom(self):
+        # Get the current vertical scroll position and maximum scrollable height
+        current_y = self.log_scroll_view.scroll_y
+        max_y = self.log_scroll_view.virtual_size.height - self.log_scroll_view.size.height
+
+        # Allow a small margin to account for floating-point inaccuracies
+        if current_y >= max_y - 5:
+            # User is at the bottom, auto-scroll
+            self.log_scroll_view.scroll_to(y=self.log_scroll_view.virtual_size.height, animate=False)
+        else:
+            # User has scrolled up, don't auto-scroll
+            pass
 
     def add_line_numbers(self, text: str) -> str:
         """Prepend line numbers to each line in the log content."""
@@ -355,11 +518,11 @@ class NodusApp(App):
     }
     #job_details_group {
         height: 100%;
-        width: 40%;
+        width: 35%;
     }
     #job_log_group {
         height: 100%;
-        width: 60%;
+        width: 65%;
     }
     #warning-container {
         width: 50%;
@@ -433,15 +596,22 @@ class NodusApp(App):
                     self.job_log = JobLog()
                     yield self.job_log
 
+    """ Easily update job details on panels """
+    def show_selected_job_at_row(self, row_index):
+        # Make sure we are within boundaries
+        if row_index >= 0 and row_index < len(self.job_list.job_id_list):
+            selected_job_id = self.job_list.job_id_list[row_index]
+            # Get the job
+            selected_job = self.job_list.jobs_dict[selected_job_id] if selected_job_id in self.job_list.jobs_dict else None
+            if selected_job is not None:
+                self.job_details.update_details(selected_job)
+                # Update log view
+                self.job_log.update_details(selected_job['Log'] if selected_job else None)  
+
     async def on_data_table_row_selected(self, event: DataTable.RowSelected):
         """Handle row selection and update job details."""
         row_index = event.cursor_row
-        jobs = self.job_list.jobs_dict
-        selected_job = jobs[row_index] if row_index < len(jobs) else None
-        self.job_details.update_details(selected_job)
-        # Update log view
-        self.job_log.update_details(selected_job['Log'] if selected_job else None)
-
+        self.show_selected_job_at_row(row_index)
 
     def on_key(self, event):
         """Handle keyboard arrow keys for navigation."""
@@ -457,16 +627,9 @@ class NodusApp(App):
                 # self.job_list.move_cursor(row=current_row+1)
                 new_row = current_row + 1
 
-            selected_job = self.job_list.jobs_dict[new_row] if new_row < len(self.job_list.jobs_dict) else None
-            # Update job details
-            self.job_details.update_details(selected_job)
-            # Update log view
-            self.job_log.update_details(selected_job['Log'] if selected_job else None)
-
+            self.show_selected_job_at_row(new_row)
+            
     async def on_mount(self):
-        jobs = await self.job_list.fetch_jobs()
-        self.job_list.populate(jobs)
-
         """Set up the UI and start the refresh process."""
         self.refresh_task = asyncio.create_task(self.refresh_title())
 
@@ -484,21 +647,25 @@ class NodusApp(App):
     # def action_toggle_dark(self) -> None:
     #     self.dark = not self.dark
 
+    def action_kill(self):
+        current_row = self.job_list.cursor_row
+        if current_row is not None:
+            self.job_list.kill(current_row)
+
     def action_delete_job_entry(self):
         """Custom action to delete the selected job."""
         current_row = self.job_list.cursor_row
-        if current_row is not None:
+
+        if current_row >= 0 and current_row < len(self.job_list.job_id_list):
+            # Delete 
             self.job_list.delete(current_row)
-            # Make sure we set the cursor to the next row
-            if current_row < len(self.job_list.jobs_dict):
+            # Make sure we set the cursor to the next row (below)
+            if current_row < len(self.job_list.job_id_list):
                 self.job_list.move_cursor(row=current_row)
-                # Update job details
-                selected_job = self.job_list.jobs_dict[current_row] if current_row < len(self.job_list.jobs_dict) else None
-                self.job_details.update_details(selected_job)
-                # Update log view
-                self.job_log.update_details(selected_job['Log'] if selected_job else None)
-            
+                # Update details 
+                self.show_selected_job_at_row(current_row)
             else:
+                self.job_list.move_cursor(row=None)
                 self.job_details.update_details(None)
                 self.job_log.update_details(None)
             
