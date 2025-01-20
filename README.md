@@ -54,7 +54,22 @@ python -m nodus
 ![UI](imgs/ui.png)
 
 
-## 3. Pypip
+## 3. How to cite this?
+
+If you found my work valuable and it was useful for you, consider citing it in any published work where you used it to help me improve the visibility of my code and make it easier for other people to access it, by adding the following bibtex entry to your paper:
+
+```
+@misc{MBValentin2020DynamicTable,
+  author = {Valentin, Manuel Blanco},
+  title = {Nodus: A lightweight and reusable job manager},
+  year = {2025},
+  publisher = {GitHub},
+  journal = {GitHub repository},
+  howpublished = {\url{https://github.com/manuelblancovalentin/nodus}}
+}
+```
+
+## 4. Pypip
 
 https://pypi.org/project/nodus/0.0.1/
 
