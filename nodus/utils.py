@@ -32,6 +32,7 @@ import nodus
 
 """ Printers """
 import logging
+from logging.handlers import WatchedFileHandler
 from datetime import datetime
 
 
@@ -90,18 +91,21 @@ class CustomLogger:
 
         # Set up logger with both console and file logging
         self.dir = dir 
-        self.handlers = []
+        self.handlers = {}
 
         self.setup_logger(dir = dir, level_formatter = self.fmt_level, time_formatter = self.fmt_time, log_to_file=True)
         #self.logger = self.setup_logger(dir = dir, level_formatter = self.fmt_level, time_formatter = self.fmt_time, log_to_file=True)
 
     def print(self, level, msg):
-        for handler in self.handlers:
+        for handler, flush_me in self.handlers.items():
             if level is not None:
                 t = handler.formatter.format(level, msg)
             else:
                 t = msg
             print(t, file=handler.stream)
+            if flush_me:
+                handler.flush()
+            # Make sure to flush if this is a file handler
         # Update last level
         self.last_level = level
 
@@ -138,13 +142,17 @@ class CustomLogger:
         if log_to_file:
             log_file_path = log_file_path or os.path.join(dir, f'nodus_{datetime.now().strftime("%Y%m%d_%H%M%S")}.log')
             self.log_file_path = log_file_path
-            file_handler = logging.FileHandler(log_file_path)
+            file_handler = WatchedFileHandler(log_file_path)
             file_handler.setFormatter(self.formatter)
             print(f'Logging to file: {log_file_path}')
             #logger.addHandler(file_handler)
-            self.add_handler(file_handler)
+            self.add_handler(file_handler, True)
 
         #return logger
+
+    # Custom add_handler method 
+    def add_handler(self, handler, flush_me = False):
+        self.handlers[handler] = flush_me
 
     # Function to get the current date and time
     def __get_datetime(self):

@@ -64,5 +64,9 @@ import atexit
 def log_before_exit():
     __logger__.close()
 
+def exit():
+    # Close connection
+    log_before_exit()
+
 # Register the function to be called on exit
 atexit.register(log_before_exit)
