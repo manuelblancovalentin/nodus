@@ -305,7 +305,19 @@ _EXCLUDED = ("skipped",)
 def summary(store, job_id: int, state: str | None = None, reader: Reader | None = None) -> dict | None:
     """What to draw for a job: {"fraction", "milestones": [{name, fraction, count, current, closed,
     short, state}], "message"}. A task: its own milestones (None if it reported nothing). A flow:
-    one milestone per task (finished tasks count as complete, skipped ones not at all)."""
+    one milestone per task (finished tasks count as complete, skipped ones not at all).
+    In progress-only mode messages (free text, which may carry results) are left out."""
+    from . import policy
+
+    pg = _summary(store, job_id, state, reader)
+    if pg and policy.progress_only():
+        pg["message"] = None
+        for m in pg["milestones"]:
+            m["message"] = None
+    return pg
+
+
+def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> dict | None:
     row = store.db.execute("SELECT kind, state FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
         return None

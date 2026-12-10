@@ -186,8 +186,12 @@ class NodusApp(App):
                ("STARTED", "started", 11), ("COMMAND", "cmd", None))
 
     def __init__(self, store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
-                 max_jobs: int = 2000):
+                 max_jobs: int = 2000, read_only: bool = False, no_logs: bool = False):
         super().__init__()
+        from . import policy
+
+        self.read_only = read_only or policy.read_only()  # never admits, cancels, reruns or changes anything
+        self.no_logs = no_logs or policy.no_logs()  # never opens a job's output
         self.store = store
         self.project_filter = project
         self.interval = interval
@@ -482,7 +486,7 @@ class NodusApp(App):
     # ------------------------------------------------------------------ refresh
     def refresh_all(self, force_tick: bool = False) -> None:
         try:
-            if force_tick or self.cycle % 5 == 0:
+            if not self.read_only and (force_tick or self.cycle % 5 == 0):
                 tick(self.store)
             else:
                 self.store.refresh_active()
@@ -531,6 +535,7 @@ class NodusApp(App):
             mark = "" if r["open"] else " (closed)"
             parts.append(f"{r['name']} {r['used']}/{r['capacity']}{mark}")
         mode = "active only" if self.active_only else "all"
+        mode += " · read-only" * self.read_only + " · no logs" * self.no_logs
         filt = f" · filter '{self.search}'" if self.search else ""
         self.sub_title = f"{' · '.join(parts) or 'no jobs'} · {mode}{filt} · every {self.interval:g}s"
 
@@ -751,6 +756,12 @@ class NodusApp(App):
         jid = self._selected_job()
         log = self.query_one("#logview", RichLog)
         bar = self.query_one("#logpath", Static)
+        if self.no_logs:  # nothing below this line may run: it opens the job's output
+            if self.log_job != "hidden":
+                log.clear()
+                bar.update("Logs are not shown (no-logs mode): job output is never opened.")
+                self.log_job = "hidden"
+            return
         if jid is None:
             if self.log_job is not None:
                 log.clear()
@@ -875,7 +886,14 @@ class NodusApp(App):
             walk(n)
         return out
 
+    def _refuse_read_only(self, what: str) -> bool:
+        if self.read_only:
+            self.notify(f"read-only mode: cannot {what} here", severity="warning")
+        return self.read_only
+
     def action_kill(self) -> None:
+        if self._refuse_read_only("cancel"):
+            return
         if not self.selected:
             return
         ids = [j for j in self._jobs_under(self.selected) if self.store.refresh(j)["state"] in S.ACTIVE]
@@ -895,17 +913,22 @@ class NodusApp(App):
         self.push_screen(Confirm(f"Cancel {what}? The whole process tree will be stopped."), done)
 
     def action_rerun(self) -> None:
+        if self._refuse_read_only("rerun"):
+            return
         jid = self._selected_job()
         if jid is None:
             return
         try:
-            n = api.rerun(jid, self.store)
-            self.notify(f"{self.store.label(jid)}: attempt {n} started", title="rerun")
+            st = api.rerun(jid, self.store)
+            self.notify(f"{self.store.label(jid)}: " + ("rerun requested, waiting for admission" if st["state"] == S.WAITING
+                                                        else f"attempt {st['attempt']} {st['state']}"), title="rerun")
         except Exception as e:  # noqa: BLE001
             self.notify(str(e), severity="warning", title="rerun")
         self.refresh_all()
 
     def action_archive(self) -> None:
+        if self._refuse_read_only("archive"):
+            return
         if not self.selected:
             return
         if self.selected.startswith("j:"):
@@ -928,6 +951,8 @@ class NodusApp(App):
         self.push_screen(Confirm(f"Archive {what}? They are hidden, not deleted."), done)
 
     def action_priority(self, delta: int) -> None:
+        if self._refuse_read_only("change priorities"):
+            return
         jid = self._selected_job()
         if jid is None:
             return
@@ -980,9 +1005,13 @@ class NodusApp(App):
         self.notify("following the log" if self.follow else "log follow paused")
 
     def action_tick(self) -> None:
+        if self._refuse_read_only("run admission"):
+            return
         self.refresh_all(force_tick=True)
 
 
-def run(store, project: str | None = None, interval: float = 1.0, active_only: bool = False) -> int:
-    NodusApp(store, project=project, interval=interval, active_only=active_only).run()
+def run(store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
+        read_only: bool = False, no_logs: bool = False) -> int:
+    NodusApp(store, project=project, interval=interval, active_only=active_only, read_only=read_only,
+             no_logs=no_logs).run()
     return 0

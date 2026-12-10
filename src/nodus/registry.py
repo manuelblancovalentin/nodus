@@ -49,6 +49,9 @@ def define(store, name: str, capacity: int | None = None, *, devices=None, env: 
            windows=None, on_close: str | None = None) -> dict:
     """Add a resource or update the given fields of an existing one. With devices, the capacity
     defaults to their number."""
+    from . import policy
+
+    policy.guard("defining a resource")
     if not NAME_RE.fullmatch(name or ""):
         raise ResourceError(f"bad resource name {name!r} (letters, digits, _ . -; starting with a letter)")
     with store.lock():
@@ -88,6 +91,9 @@ def define(store, name: str, capacity: int | None = None, *, devices=None, env: 
 
 
 def remove(store, name: str) -> None:
+    from . import policy
+
+    policy.guard("removing a resource")
     with store.lock():
         data = load(store)
         if name not in data:

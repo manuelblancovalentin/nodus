@@ -192,6 +192,9 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
                    needs=None, within_window=False) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
+    from . import policy
+
+    policy.guard("submitting")
 
     cwd = os.path.abspath(cwd or os.getcwd())
     env = dict(os.environ if env is None else env)
@@ -306,6 +309,9 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
                 max_parallel=None, scope=None, priority=None) -> int:
     """Submit a flow given as TOML/JSON text or as an already-parsed dict."""
     from .scheduler import schedule_tick, tick
+    from . import policy
+
+    policy.guard("submitting")
 
     data = text if isinstance(text, dict) else parse_flow_text(text)
     if isinstance(text, dict):

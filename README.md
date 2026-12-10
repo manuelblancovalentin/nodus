@@ -41,7 +41,8 @@ and keeps a durable record you can query at any later moment:
 [Referring to jobs](#referring-to-jobs) · [Conditions](#conditions-jobs-that-start-on-logic) ·
 [Flows](#flows-a-whole-graph-as-one-job) · [Slots and priorities](#slots-and-priorities) ·
 [Resources and time windows](#resources-gpus-licences-boards-and-time-windows) ·
-[Progress](#progress-and-milestones) ·
+[Progress](#progress-and-milestones) · [Reruns](#reruns-and-accounting) ·
+[Read-only and blinded monitoring](#read-only-and-blinded-monitoring) ·
 [Python API](#python-api) · [How it works](#how-it-works-short-version) · [Exit codes](#exit-codes)
 
 ## Install
@@ -89,7 +90,7 @@ nodus logs -f train                     # follow output
 nodus cancel train                      # stops the whole process tree, daemons included
 nodus slots 8                           # at most 8 jobs at once; the rest queue by priority
 nodus submit --needs gpu=2 -- python train.py   # gets 2 free GPUs in CUDA_VISIBLE_DEVICES
-nodus stats --by project                # jobs, CPU-hours and wall-hours
+nodus stats --by project                # jobs, attempts, CPU-hours and wall-hours (all attempts and latest)
 nodus                                   # the live monitor panel (same as `nodus watch`)
 ```
 
@@ -118,7 +119,7 @@ Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to s
 | `↑` `↓`, `enter`/`space` | move, fold or unfold a branch (`+`/`-`: all) |
 | `l` `p` `g` | log, processes, graph |
 | `k` | cancel the job, flow, or every active job under a project or scope (asks first) |
-| `r` | rerun the selected finished job |
+| `r` | rerun the selected finished job (it waits for admission like a new job) |
 | `]` `[` | raise or lower the priority of a waiting job (or a flow's waiting tasks) |
 | `d` | archive finished jobs (asks first; hidden, not deleted: `nodus archive --undo JOB`) |
 | `a` | active jobs only / all jobs |
@@ -228,6 +229,14 @@ The flow gets one id:
 
 Before anything starts, nodus rejects cycles, unknown names, duplicate names and unknown fields.
 
+**A flow's state** comes from its tasks, by the first rule that applies: some task active →
+`running` (or `waiting`); some task `unknown` → `unknown`; the flow was cancelled and some task
+did not succeed → `cancelled`; some task failed, timed out, failed to start, was lost, or is
+`dependency_failed` (it could not run because a job it required did not succeed, inside or outside
+the flow) → `failed`; some task cancelled on its own → `cancelled`; otherwise (every task
+succeeded or was `skipped`, a branch deliberately not taken) → `succeeded`. So `--after FLOW` only
+runs when every required step really ran.
+
 ```text
 $ nodus tree 1
 flow 1 sweep-v3  succeeded  (10 tasks: 1 skipped, 9 succeeded)
@@ -306,8 +315,8 @@ zcu104                  1       0       1  closed; opens 14:00             windo
 - **When a window closes** on a running job, `--on-close warn` (default) records it in the job's
   evidence; `--on-close stop` stops the job (state `cancelled`, termination `stopped_by_policy`,
   exit code 122).
-- In flows, `needs` (`{ gpu = 1 }`) and `within_window` are task fields. A rerun allocates
-  resources again, and refuses if they are not free.
+- In flows, `needs` (`{ gpu = 1 }`) and `within_window` are task fields. A rerun waits for its
+  resources like a new job, and gets an allocation of its own.
 - Resources are per store, so per user. Sharing a physical board between several users needs a
   shared calendar; that comes later.
 
@@ -351,6 +360,52 @@ nodus.progress(2, 3, step="evaluate", message="val set")
   "message": "...", "weight": 2}`, `{"progress": 0.42}`, `{"steps": [...]}`), or the text forms
   `0.42`, `42%`, `3/10`, `train 3/10`. Lines nodus can't read are skipped. Each job also gets
   `$NODUS_JOB` and `$NODUS_ATTEMPT`.
+
+## Reruns and accounting
+
+`nodus rerun JOB` asks for a new attempt of a finished job. Attempts are numbered and kept; nothing
+is overwritten.
+- **It goes through admission like a new job:** slot pools, priority, the flow's `max_parallel`,
+  named resources, and the job's own condition. Until admitted it shows as `waiting`;
+  `nodus cancel` withdraws the request (the job goes back to what its last attempt was).
+- **Its condition is checked now.** If it can no longer hold (a job it needs failed, a branch was
+  not taken: typical of `dependency_failed` and `skipped` jobs), the rerun is refused with the
+  reason. Rerun the dependency first, or pass `--ignore-condition` (recorded in the job's events).
+  If it is not decided yet, the rerun waits for it.
+- **`unknown` jobs cannot be rerun.** `unknown` means nodus cannot tell whether the last attempt is
+  still running, so a rerun could run the work twice. Find out, record it with
+  `nodus resolve JOB --as failed --note "..."` (or `succeeded`), then rerun.
+- **Environment:** a rerun runs with the environment of whoever asks for it, not the original
+  submission's, which is deleted as soon as a job starts (it may hold secrets). nodus records who
+  asked, from where, which reproducibility variables differ from the submission (`PATH`,
+  `VIRTUAL_ENV`, `CONDA_PREFIX`, `CUDA_VISIBLE_DEVICES`...) and which variable names were added or
+  removed; `nodus show` prints it, and each attempt records whether it ran with the submission's
+  or the requester's environment.
+
+**Accounting** keeps every attempt. `nodus show` lists each attempt's CPU and wall time and the
+total over all attempts; `nodus stats` (by project, flow, tag, day, state or name) gives both the
+cumulative hours (`CPU-H`, `WALL-H`: every attempt) and the latest-attempt hours. Flows are counted
+through their tasks, never twice.
+
+## Read-only and blinded monitoring
+
+Ordinary inspection (`ls`, `show`, `tree`, `stats`, `wait`, the panel) also runs admission, so it
+keeps jobs moving. For inspection that cannot affect execution:
+
+```bash
+nodus --read-only watch          # or NODUS_READ_ONLY=1: nothing is admitted, launched, stopped or changed
+nodus --no-logs watch            # or NODUS_NO_LOGS=1: no job's output is ever opened
+nodus --progress-only watch      # both, and progress messages hidden: bars, counts and milestone names only
+```
+
+- **Read-only** refuses `submit`, `cancel`, `rerun`, `priority`, `archive`, `resolve`, `tick`, and
+  slot or resource changes (exit code 2); the panel's action keys do nothing. States are still
+  computed from the records and from `/proc`, which is read-only too. The SQLite index (a cache
+  rebuilt from the files) is still updated.
+- **No logs** is for blinded experiments: `nodus logs` refuses, and the panel's log tab never
+  opens the file, including on its automatic refreshes. States, exit codes and evidence are still
+  shown.
+- **Progress only** also hides progress messages (free text, which can carry results).
 
 ## How it works (short version)
 

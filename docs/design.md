@@ -50,7 +50,8 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 ```
 jobs/<id>/spec.json          immutable: argv, cwd, project, name, tags, condition, provenance
 jobs/<id>/env.json           0600; only while the job waits to launch (flows: one per flow)
-jobs/<id>/events.jsonl       cancel_requested, cancelled, dependency_failed, skipped, resolved, rerun
+jobs/<id>/events.jsonl       cancel_requested, cancelled, dependency_failed, skipped, resolved,
+                             rerun_requested, rerun_withdrawn
 jobs/<id>/attempts/<n>/
   intent.json                written BEFORE anything starts: time, boot id, tier, unit name
   launch.json                what the shim must run
@@ -206,10 +207,28 @@ then repeats until nothing changes:
 - condition false → `dependency_failed` or `skipped`.
 
 Ticks are triggered by:
-- every submit;
+- every submit and rerun;
 - the shim after a job ends (a detached process);
 - a one-shot transient timer (Tier A) or sleeper process (Tier B) for each future `after(…)` time;
-- every `ls`, `show`, `tree`, `stats` and `wait`.
+- every `ls`, `show`, `tree`, `stats` and `wait`, unless in read-only mode (`policy.py`), where they
+  only refresh status (`scheduler.refresh_or_tick`) and `tick()` itself refuses.
+
+**Reruns.** `api.rerun` validates (not `unknown`, not active, condition not false unless
+ignored, resources still big enough), stores the requester's environment as the job's `env.json`
+(0600, consumed at launch) and appends `rerun_requested` (`after_attempt` = the latest attempt
+number, the requester, the environment differences from the submission provenance). While no
+attempt newer than `after_attempt` exists, `status()` reports `waiting` (or, after a later
+`dependency_failed`/`skipped` event from a tick, that state; after `rerun_withdrawn`, whatever the
+last attempt was). The tick selects every `waiting` task, so reruns take the same path as new jobs.
+`launch` writes `origin` (submit/rerun) and `env_source` into `intent.json`.
+
+**Flow state** is `states.flow_state(counts, cancel_requested)`: active > waiting > unknown >
+cancelled-with-an-unsuccessful-task > failed (`FLOW_FAILURES` = execution failures and
+`dependency_failed`) > a task cancelled > succeeded (every task succeeded or `skipped`).
+
+**Accounting.** The index's `attempts` table has one row per attempt (`started`, `ended`, `cpu_s`,
+`wall_s`, `final`), filled from the attempt files by `refresh()`; final rows are never re-read, and
+`reindex` rebuilds them. `jobs.cpu_s` stays the latest attempt; totals sum `attempts`.
 
 `started(x)` is true as soon as `x` has an attempt, so jobs that depend on it start in the same
 tick that launched `x`.
@@ -218,7 +237,8 @@ tick that launched `x`.
 
 `tui.py` only reads the store, except for the actions the user confirms (cancel, rerun, archive),
 which go through `api`. Every refresh calls `refresh_active()`; every fifth one runs a full tick, so
-the panel also keeps admission moving. The table is rebuilt from the index on each refresh and cells
+the panel also keeps admission moving. With `read_only` it never ticks and its actions do nothing;
+with `no_logs` the log tab returns before any path to `output.log` is opened. The table is rebuilt from the index on each refresh and cells
 are only rewritten when they change; with ~200 jobs a refresh takes about 20 ms. Logs are tailed
 incrementally (the last 256 KiB on first view). CPU% is the difference between two cumulative CPU
 samples, from the cgroup in Tier A and from `/proc` in Tier B.

@@ -57,6 +57,30 @@
   - `nodus.flow()` from a dict;
   - `nodus.job()` and `nodus.jobs()` lookups.
 
+### Changed (after an independent review of 14fcb90)
+
+- **Reruns go through admission.** A rerun used to start at once, ignoring slot limits, flow
+  `max_parallel`, resource capacity and the job's condition. It is now a request that waits
+  (`waiting`) and is admitted like a new job; `cancel` withdraws it. Its condition is checked:
+  if it can no longer hold (`dependency_failed`, `skipped`), the rerun is refused unless
+  `--ignore-condition` (recorded). `api.rerun` returns the job's status, `Job.rerun()` its state.
+- **`unknown` jobs cannot be rerun** until resolved (`nodus resolve`), so the work never runs twice.
+- **Flow state:** a task that is `dependency_failed` (it could not run because a required job failed)
+  now makes the flow `failed`, and a task cancelled on its own makes it `cancelled`; before, both
+  counted as success. `states.flow_state` holds the full table.
+- **Accounting keeps every attempt:** `nodus stats` reports cumulative and latest-attempt CPU and
+  wall hours, attempts per group, and `--by flow`; `show` lists each attempt's usage and the total.
+  `cpu_hours`/`wall_hours` in `stats --json` are now cumulative (`*_latest` for the old meaning).
+- **Rerun provenance:** reruns record who asked, from where, and how the environment differs from the
+  submission; each attempt records which environment it ran with (`intent.json`: `origin`,
+  `env_source`).
+
+### Added
+
+- **`--read-only`, `--no-logs`, `--progress-only`** (and `NODUS_READ_ONLY`, `NODUS_NO_LOGS`,
+  `NODUS_PROGRESS_ONLY`): inspection that cannot affect execution, and blinded monitoring that never
+  opens job output.
+
 ### Fixed
 
 - **Install instructions:** `pip install nodus` installs the legacy 0.1.1 from PyPI. The README now

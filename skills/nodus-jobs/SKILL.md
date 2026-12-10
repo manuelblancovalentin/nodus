@@ -72,11 +72,18 @@ store.
 
 ```bash
 nodus cancel train          # SIGTERM to the whole process tree, SIGKILL after --grace (default 30 s)
-nodus rerun train           # new attempt of a finished job, same command and settings
+nodus rerun train           # new attempt of a finished job; waits for slots/dependencies like a new job
 nodus archive train         # hide a finished job from ls (nothing is deleted)
 ```
 
 Only cancel jobs you or the user started. Cancelling a flow cancels its tasks.
+
+A rerun runs with *your* current environment (the original is not kept); `nodus show` records
+how it differs. `unknown` jobs cannot be rerun: resolve them first. Reruns of `dependency_failed`
+or `skipped` jobs are refused while their condition is still false (rerun the dependency first).
+
+To look without affecting anything (no admission, no actions): `nodus --read-only ...`. For
+blinded experiments, `--no-logs` (never opens job output) or `--progress-only`.
 
 ## Useful submit options
 

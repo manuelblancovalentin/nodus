@@ -14,6 +14,7 @@ description: Conventions for changing the nodus source code itself — module ma
 | `reconcile.py` | Records + OS evidence → `Verdict`. Pure: no side effects. |
 | `store.py` | Files (the truth), SQLite index (rebuildable), references and scopes, status. |
 | `conditions.py` | Condition language: parse, three-valued evaluation, explain. |
+| `policy.py` | Read-only / no-logs / progress-only modes. Anything that affects execution calls `policy.guard`; anything that opens `output.log` must check `policy.no_logs()`. |
 | `pools.py` | Slot pools: limits file, usage, summary. |
 | `milestones.py` | Progress files: format, incremental reader, milestones, bar rendering. |
 | `registry.py`, `windows.py` | Named resources (capacity, devices) and their time windows. |

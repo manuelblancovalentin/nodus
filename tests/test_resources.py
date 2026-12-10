@@ -157,9 +157,10 @@ def test_cli_resource_commands_and_rerun(home, tmp_path):
     run_cli("submit", "-p", "c", "-n", "hog", "--needs", "gpu", "--", "sleep", "20", home=home, check=True)
     st = Store(home)
     gid = st.resolve_ref("@c/g", None)[0]
-    with pytest.raises(ValueError, match="1 of 2 free, needs 2"):
-        api.rerun(gid, st)
+    assert api.rerun(gid, st)["state"] == S.WAITING  # a rerun waits for the GPUs like a new job
+    assert "gpu=2 (1/2 in use)" in st.db.execute("SELECT queue FROM jobs WHERE id=?", (gid,)).fetchone()["queue"]
     api.cancel(st.resolve_ref("@c/hog", None), st)
+    assert api.wait([gid], st, timeout=30)[gid]["state"] == S.SUCCEEDED and st.attempts(gid) == [1, 2]
     run_cli("resource", "rm", "lab", home=home, check=True)
     assert [r["name"] for r in json.loads(run_cli("resource", "--json", home=home).stdout)] == ["gpu"]
     assert run_cli("submit", "--needs", "lab", "--", "true", home=home).returncode == 2

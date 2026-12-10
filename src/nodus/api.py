@@ -65,7 +65,7 @@ def exit_code_for(st: dict) -> int:
 
 def wait(job_ids, store=None, timeout: float | None = None, poll: float = 0.5, on_change=None) -> dict[int, dict]:
     """Block until every job is terminal (or ``unknown``). Returns {id: status}."""
-    from .scheduler import tick
+    from .scheduler import refresh_or_tick
 
     st = _store(store)
     deadline = None if timeout is None else time.monotonic() + timeout
@@ -73,8 +73,8 @@ def wait(job_ids, store=None, timeout: float | None = None, poll: float = 0.5, o
     seen: dict[int, str] = {}
     while True:
         now = time.monotonic()
-        if now - last_tick > 5:  # safety net: make sure admission keeps moving
-            tick(st)
+        if now - last_tick > 5:  # safety net: make sure admission keeps moving (not in read-only mode)
+            refresh_or_tick(st)
             last_tick = now
         res = {}
         for j in job_ids:
@@ -149,6 +149,9 @@ def _kill_unsupervised(adir: str, intent: dict, shim: dict | None, grace: float)
 
 
 def cancel(job_ids, store=None) -> list[tuple[int, str]]:
+    from . import policy
+
+    policy.guard("cancel")
     st = _store(store)
     out = []
     for jid in job_ids:
@@ -163,6 +166,14 @@ def cancel(job_ids, store=None) -> list[tuple[int, str]]:
             continue
         cur = st.refresh(jid, spec)
         state = cur["state"]
+        if state == S.WAITING and cur.get("rerun"):  # withdraw the request; earlier attempts stay as they were
+            st.add_event(jid, "rerun_withdrawn", reason="rerun cancelled by user before launch")
+            try:
+                os.unlink(os.path.join(st.job_dir(jid), "env.json"))
+            except FileNotFoundError:
+                pass
+            out.append((jid, f"rerun withdrawn (now {st.refresh(jid, spec)['state']} again)"))
+            continue
         if state == S.WAITING:
             st.add_event(jid, "cancelled", reason="cancelled by user before launch")
             st.refresh(jid, spec)
@@ -196,42 +207,83 @@ def cancel(job_ids, store=None) -> list[tuple[int, str]]:
 # --------------------------------------------------------------------------- rerun / resolve
 
 
-def rerun(job_id: int, store=None, env: dict | None = None) -> int:
-    """New attempt of the same job spec (lineage is kept: attempts are numbered)."""
-    from .scheduler import tick
+def rerun(job_id: int, store=None, env: dict | None = None, ignore_condition: bool = False) -> dict:
+    """Request a new attempt of a finished job. Returns its status (``waiting``, or already launched).
 
+    The request goes through admission like a new job: slot pools, flow ``max_parallel``, named
+    resources, priority, and the job's own condition. Rules:
+
+    * ``unknown`` is refused: nodus cannot tell whether the last attempt still runs, so a rerun could
+      run it twice. Find out, record it with ``resolve`` (auditable), then rerun.
+    * active jobs (waiting, running...) are refused: cancel first.
+    * the condition is evaluated now. If it can no longer hold (a dependency failed, a ``before()``
+      passed, a branch not taken: typical of ``dependency_failed`` and ``skipped`` jobs), the rerun is
+      refused with the explanation; rerun the dependency first, or pass *ignore_condition* to run it
+      anyway (recorded). If it is undecided, the rerun waits for it like any job.
+    * the attempt runs with *env* (default: the environment of whoever requests the rerun), not the
+      original submission's, which is never kept once a job starts (it may hold secrets). How it
+      differs from the submission (allow-listed values, variable names) is recorded and shown.
+    """
+    from . import conditions as C
+    from . import policy
+    from .provenance import ENV_ALLOW, requester
+    from .scheduler import _lookup, tick
+    from .util import write_json_atomic
+
+    policy.guard("rerun")
     st = _store(store)
     spec = st.spec(job_id)
     if spec.get("kind") == "flow":
         raise ValueError("rerun a flow's tasks individually (flow rerun comes later)")
     with st.lock():
         cur = st.refresh(job_id, spec)
+        if cur["state"] == S.UNKNOWN:
+            raise ValueError(
+                f"job {job_id} is unknown: nodus cannot tell whether its last attempt is still running, so a "
+                f"rerun could run it twice. Check (nodus show {job_id}), then record what happened with "
+                f"`nodus resolve {job_id} --as failed --note '...'` (or succeeded), and rerun")
+        if cur.get("rerun"):
+            raise ValueError(f"job {job_id} already has a rerun waiting for admission")
         if cur["state"] in S.ACTIVE:
             raise ValueError(f"job {job_id} is {cur['state']}; cancel it first")
-        alloc = None
-        if spec.get("needs"):  # resources are hard constraints: allocate now or refuse
+        cond = spec.get("when")
+        if cond and not ignore_condition:
+            node = C.parse(cond)
+            lookup = _lookup(st)[0]
+            if C.evaluate(node, lookup) is False:
+                raise ValueError(
+                    f"job {job_id}'s condition can no longer be met: {C.explain(node, lookup, label=st.label)}. "
+                    "Rerun what it depends on first, or rerun with ignore_condition=True (--ignore-condition) "
+                    "to run it regardless")
+        if spec.get("needs"):  # resources: must still exist and be big enough; capacity is waited for
             from . import registry as R
-            from . import windows as W
 
             cfgs = R.load(st)
-            used, held = R.usage(st)
             for name, k in spec["needs"].items():
                 if name not in cfgs:
                     raise ValueError(f"resource {name!r} no longer exists")
-                if used.get(name, 0) + k > cfgs[name]["capacity"]:
-                    raise ValueError(f"{name}: {cfgs[name]['capacity'] - used.get(name, 0)} of "
-                                     f"{cfgs[name]['capacity']} free, needs {k}; try again later")
-                if not W.state(W.parse_all(cfgs[name].get("windows")), time.time())[0]:
-                    raise ValueError(f"{name}: its window is closed")
-            alloc = R.allocate(cfgs, spec["needs"], held)
-        n = L.launch(st, job_id, spec, env=dict(os.environ) if env is None else env, alloc=alloc)
-        st.add_event(job_id, "rerun", attempt=n)
+                if k > cfgs[name]["capacity"]:
+                    raise ValueError(f"{name}: needs {k}, but it only has {cfgs[name]['capacity']}")
+        env = dict(os.environ) if env is None else dict(env)
+        sub = (spec.get("provenance") or {})
+        orig_vals, orig_names = sub.get("env") or {}, set(sub.get("env_names") or []) | set(sub.get("env") or {})
+        changed = {k: [orig_vals.get(k), env.get(k)] for k in ENV_ALLOW if orig_vals.get(k) != env.get(k)}
+        atts = st.attempts(job_id)
+        write_json_atomic(os.path.join(st.job_dir(job_id), "env.json"), env, mode=0o600)
+        st.add_event(job_id, "rerun_requested", after_attempt=atts[-1] if atts else 0,
+                     previous_state=cur["state"], ignore_condition=bool(ignore_condition),
+                     env_source="rerun requester", requested_by=requester(),
+                     env_changed=changed, env_names_added=sorted(set(env) - orig_names),
+                     env_names_removed=sorted(orig_names - set(env)))
         st.refresh(job_id, spec)
     tick(st)
-    return n
+    return st.refresh(job_id)
 
 
 def resolve(job_id: int, as_state: str, note: str = "", store=None) -> dict:
+    from . import policy
+
+    policy.guard("resolve")
     st = _store(store)
     cur = st.refresh(job_id)
     recorded = cur.get("recorded_state", cur["state"])
@@ -245,6 +297,9 @@ def resolve(job_id: int, as_state: str, note: str = "", store=None) -> dict:
 
 def archive(job_ids, store=None, undo: bool = False) -> list[tuple[int, str]]:
     """Hide finished jobs (and flows with all their tasks) from ls/watch. Files are kept."""
+    from . import policy
+
+    policy.guard("archive")
     st = _store(store)
     out = []
     for jid in job_ids:
@@ -261,9 +316,11 @@ def archive(job_ids, store=None, undo: bool = False) -> list[tuple[int, str]]:
 def set_priority(job_ids, priority: int, store=None) -> list[tuple[int, str]]:
     """Change the priority of waiting jobs (a flow: its waiting tasks). Takes effect at the next
     admission; running jobs are never affected."""
+    from . import policy
     from .jobspec import check_int
     from .scheduler import tick
 
+    policy.guard("changing a priority")
     priority = check_int(priority, "priority")
     st = _store(store)
     out = []

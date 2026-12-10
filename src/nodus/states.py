@@ -25,8 +25,13 @@ SKIPPED = "skipped"  # condition became false otherwise: a branch not taken, a b
 LAUNCHED = frozenset({STARTING, RUNNING, STOPPING, RUNNING_UNSUPERVISED})
 ACTIVE = LAUNCHED | {WAITING}
 TERMINAL = frozenset({SUCCEEDED, FAILED, CANCELLED, TIMED_OUT, FAILED_TO_START, LOST, DEPENDENCY_FAILED, SKIPPED})
-# Outcomes that make a flow fail. Skipped/dependency_failed tasks are consequences, not causes.
+# Outcomes of a task's own execution that count as failures.
 FAILURES = frozenset({FAILED, TIMED_OUT, FAILED_TO_START, LOST})
+# Task outcomes that make a flow fail: its own failures, and a mandatory prerequisite that was not
+# met (dependency_failed: an ok()/failed() requirement that can no longer hold). `skipped` is a
+# branch deliberately not taken (its condition became false without blaming a failure) and does
+# not.
+FLOW_FAILURES = FAILURES | {DEPENDENCY_FAILED}
 # States worth re-checking on every reconcile (UNKNOWN may become known later).
 NEEDS_RECONCILE = ACTIVE | {UNKNOWN}
 
@@ -64,3 +69,33 @@ def dep_verdict(dep_type: str, dep_state: str) -> bool | None:
         return True
     ok = dep_state == SUCCEEDED
     return ok if dep_type == AFTER_OK else not ok
+
+
+def flow_state(counts: dict[str, int], cancel_requested: bool) -> str:
+    """A flow's state from its tasks' states (``{state: how many}``). First rule that applies:
+
+    ==========================================================  ===============
+    some task starting, running, stopping, unsupervised         running
+    some task waiting                                           waiting
+    some task unknown                                           unknown
+    the flow was cancelled and some task did not succeed        cancelled
+    some task failed, timed out, failed to start, was lost,
+    or could not run because a required job did not succeed     failed
+    some task was cancelled (on its own)                        cancelled
+    otherwise: every task succeeded or was skipped (or none)    succeeded
+    ==========================================================  ===============
+    """
+    if any(counts.get(s) for s in LAUNCHED):
+        return RUNNING
+    if counts.get(WAITING):
+        return WAITING
+    if counts.get(UNKNOWN):
+        return UNKNOWN
+    unsuccessful = any(counts.get(s) for s in FLOW_FAILURES | {CANCELLED})
+    if cancel_requested and unsuccessful:
+        return CANCELLED
+    if any(counts.get(s) for s in FLOW_FAILURES):
+        return FAILED
+    if counts.get(CANCELLED):
+        return CANCELLED
+    return SUCCEEDED

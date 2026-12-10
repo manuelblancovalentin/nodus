@@ -69,3 +69,12 @@ def capture(argv: list[str], cwd: str, env: dict, git_cache: dict | None = None)
         "env_names": sorted(k for k in env if k not in ENV_ALLOW),
         "tty": os.isatty(0),
     }
+
+
+def requester() -> dict:
+    """Who asks for something now (a rerun): user, host, directory, time zone of the request."""
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    return {"user": getpass.getuser(), "host": socket.gethostname(), "cwd": cwd, "pid": os.getpid()}

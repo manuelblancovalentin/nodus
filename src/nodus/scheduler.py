@@ -51,10 +51,25 @@ def _flow_room(store, flow_id: int, cache: dict) -> list:
     return cache[flow_id]
 
 
+def refresh_or_tick(store) -> None:
+    """What inspection commands do first: an admission pass, or in read-only mode only a status
+    refresh (which launches, rules out and stops nothing)."""
+    from . import policy
+
+    if policy.read_only():
+        with store.lock():
+            store.refresh_active()
+    else:
+        tick(store)
+
+
 def tick(store, max_rounds: int = 1000) -> dict:
     """Admission. Each round: rule out jobs whose condition became false; collect the ready ones
     (condition true); admit them by priority then id while their flow and slot pools have room.
     Repeat until nothing changes, so failures propagate down a whole chain in one tick."""
+    from . import policy
+
+    policy.guard("an admission pass (tick)")
     launched, ruled_out = [], []
     with store.lock():
         store.refresh_active()
@@ -67,13 +82,17 @@ def tick(store, max_rounds: int = 1000) -> dict:
             changed = False
             lookup, state_cache = _lookup(store)
             rows = store.db.execute(
-                "SELECT id, parent, project, priority, slots FROM jobs WHERE kind='task' AND state=? AND attempts=0",
-                (S.WAITING,)).fetchall()
+                "SELECT id, parent, project, priority, slots FROM jobs WHERE kind='task' AND state=?",
+                (S.WAITING,)).fetchall()  # new jobs, and finished ones with a rerun requested
             ready = []
             for r in rows:
                 jid = r["id"]
                 spec = store.spec(jid)
                 cond = spec.get("when")
+                if cond:
+                    req = store.pending_rerun(jid)
+                    if req is not None and req.get("ignore_condition"):
+                        cond = None  # rerun explicitly without its condition (recorded in the request)
                 verdict = True if not cond else C.evaluate(C.parse(cond), lookup)
                 if verdict is None:
                     store.set_queue(jid, None)

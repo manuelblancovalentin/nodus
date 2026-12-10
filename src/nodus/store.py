@@ -74,7 +74,36 @@ CREATE TABLE IF NOT EXISTS deps (
 );
 CREATE INDEX IF NOT EXISTS deps_dep ON deps(dep);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS attempts (  -- one row per attempt: cumulative accounting
+  job INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  started REAL,
+  ended REAL,                 -- NULL while it runs (or if it never recorded an end)
+  cpu_s REAL,
+  wall_s REAL,
+  final INTEGER NOT NULL DEFAULT 0,  -- 1 once exit.json exists: the row never changes again
+  PRIMARY KEY (job, n)
+);
 """
+
+
+def attempt_usage(adir: str) -> dict:
+    """started/ended/cpu_s/wall_s of one attempt, from its own records."""
+    ex = read_json(os.path.join(adir, "exit.json"))
+    if ex is None:
+        sh = read_json(os.path.join(adir, "shim.json")) or {}
+        return {"started": sh.get("started_at"), "ended": None, "cpu_s": None, "wall_s": None, "final": 0}
+    cg, ru = ex.get("cgroup") or {}, ex.get("rusage") or {}
+    if cg.get("job_cpu_s") is not None:
+        cpu = cg["job_cpu_s"]
+    elif ru:
+        cpu = ru.get("user_s", 0) + ru.get("sys_s", 0)
+    else:
+        cpu = (ex.get("observed") or {}).get("cpu_s")
+    wall = ex.get("wall_s")
+    if wall is None and ex.get("started_at") and ex.get("ended_at"):
+        wall = ex["ended_at"] - ex["started_at"]
+    return {"started": ex.get("started_at"), "ended": ex.get("ended_at"), "cpu_s": cpu, "wall_s": wall, "final": 1}
 
 
 def default_home() -> str:
@@ -164,6 +193,10 @@ class Store:
             db.execute("CREATE INDEX IF NOT EXISTS jobs_name ON jobs(project, scope, name)")
             db.execute("UPDATE jobs SET scope=replace(scope, '::', '/') WHERE scope LIKE '%::%'")  # 0.2.0a0
             self._db = db
+            if (db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] == 0 and
+                    db.execute("SELECT COUNT(*) FROM jobs WHERE attempts > 0").fetchone()[0]):
+                for (jid,) in db.execute("SELECT id FROM jobs WHERE kind='task' AND attempts > 0").fetchall():
+                    self._index_attempts(jid)  # index made before per-attempt accounting existed
         return self._db
 
     def close(self) -> None:
@@ -393,6 +426,16 @@ class Store:
             return str(job_id)
         return f"{r['name'] or r['key']}#{job_id}"
 
+    def pending_rerun(self, job_id: int, events: list | None = None, atts: list | None = None) -> dict | None:
+        """The latest rerun request if no attempt was launched since it was made, else None.
+        (Whether it is still waiting, was withdrawn or ruled out is for status() to say.)"""
+        events = self.events(job_id) if events is None else events
+        req = next((e for e in reversed(events) if e["type"] == "rerun_requested"), None)
+        if req is None:
+            return None
+        atts = self.attempts(job_id) if atts is None else atts
+        return req if req.get("after_attempt", 0) == (atts[-1] if atts else 0) else None
+
     def children(self, flow_id: int) -> list[int]:
         return [r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (flow_id,))]
 
@@ -405,6 +448,21 @@ class Store:
             return self._flow_status(job_id, spec, events)
         out: dict = {"id": job_id, "kind": "task", "attempt": None, "resolved": False, "evidence": []}
         atts = self.attempts(job_id)
+        req = self.pending_rerun(job_id, events, atts)
+        if req is not None:
+            end = next((e for e in reversed(events) if e["t"] >= req["t"] and e["type"] in
+                        ("rerun_withdrawn", "dependency_failed", "skipped")), None)
+            if end is None:
+                out.update(state=S.WAITING, attempt=atts[-1] if atts else None, rerun=True,
+                           evidence=["rerun requested; waiting for admission"
+                                     + (" (its condition is ignored)" if req.get("ignore_condition") else "")])
+                return out
+            if end["type"] != "rerun_withdrawn":  # the condition became false while it waited
+                out.update(state=S.SKIPPED if end["type"] == "skipped" else S.DEPENDENCY_FAILED,
+                           attempt=atts[-1] if atts else None, evidence=[end.get("reason") or end["type"]],
+                           termination=end["type"], ended=end["t"])
+                return out
+            # withdrawn: the job is what its last attempt (or earlier events) made it
         if not atts:
             ev = [e for e in events if e["type"] in ("cancelled", "dependency_failed", "skipped")]
             if ev:
@@ -463,35 +521,45 @@ class Store:
             st = rows[k]["state"] if k in rows else S.WAITING
             counts[st] = counts.get(st, 0) + 1
         n = len(kids)
-        launched = sum(counts.get(s, 0) for s in S.LAUNCHED)
-        if launched:
-            state = S.RUNNING
-        elif counts.get(S.WAITING):
-            state = S.WAITING
-        elif counts.get(S.UNKNOWN):
-            state = S.UNKNOWN
-        elif any(e["type"] == "cancel_requested" for e in events):
-            state = S.CANCELLED
-        elif any(counts.get(s) for s in S.FAILURES):
-            state = S.FAILED
-        else:  # every task succeeded, or was skipped / ruled out as a consequence
-            state = S.SUCCEEDED
+        state = S.flow_state(counts, any(e["type"] == "cancel_requested" for e in events))
         starts = [r["started"] for r in rows.values() if r["started"]]
         ends = [r["ended"] for r in rows.values() if r["ended"]]
         cpu = [r["cpu_s"] for r in rows.values() if r["cpu_s"] is not None]
+        tot = self.db.execute("SELECT SUM(a.cpu_s) cpu, SUM(COALESCE(a.wall_s, CASE WHEN a.started IS NOT NULL"
+                              " THEN COALESCE(a.ended, ?) - a.started END)) wall, COUNT(*) k FROM attempts a"
+                              " JOIN jobs j ON a.job=j.id WHERE j.parent=?", (time.time(), job_id)).fetchone()
         summary = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
         return {
             "id": job_id, "kind": "flow", "state": state, "attempt": None, "resolved": False,
             "evidence": [f"{n} tasks: {summary}" if n else "empty flow"],
             "started": min(starts) if starts else None,
             "ended": max(ends) if state in S.TERMINAL and ends else None,
-            "cpu_s": sum(cpu) if cpu else None, "cpu_source": "sum of tasks",
+            "cpu_s": sum(cpu) if cpu else None, "cpu_source": "sum of tasks (latest attempts)",
+            "cpu_s_total": tot["cpu"], "wall_s_total": tot["wall"], "attempts": tot["k"],
             "counts": counts, "tasks": n,
         }
+
+    def _index_attempts(self, job_id: int) -> tuple[int, float | None, float | None]:
+        """Record every attempt's usage (final rows are never re-read). Returns (attempts,
+        cumulative cpu_s, cumulative wall_s); wall counts a running attempt up to now."""
+        db = self.db
+        final = {r[0] for r in db.execute("SELECT n FROM attempts WHERE job=? AND final=1", (job_id,))}
+        for n in self.attempts(job_id):
+            if n not in final:
+                u = attempt_usage(self.attempt_dir(job_id, n))
+                db.execute("INSERT OR REPLACE INTO attempts(job, n, started, ended, cpu_s, wall_s, final)"
+                           " VALUES (?,?,?,?,?,?,?)", (job_id, n, u["started"], u["ended"], u["cpu_s"],
+                                                       u["wall_s"], u["final"]))
+        r = db.execute("SELECT COUNT(*) k, SUM(cpu_s) cpu, SUM(COALESCE(wall_s, CASE WHEN started IS NOT NULL"
+                       " THEN COALESCE(ended, ?) - started END)) wall FROM attempts WHERE job=?",
+                       (time.time(), job_id)).fetchone()
+        return r["k"], r["cpu"], r["wall"]
 
     def refresh(self, job_id: int, spec: dict | None = None) -> dict:
         spec = spec or self.spec(job_id)
         st = self.status(job_id, spec)
+        if st.get("kind") == "task":
+            st["attempts"], st["cpu_s_total"], st["wall_s_total"] = self._index_attempts(job_id)
         events = self.events(job_id)
         marks = [e["type"] for e in events if e["type"] in ("archived", "unarchived")]
         st["archived"] = bool(marks) and marks[-1] == "archived"

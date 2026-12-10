@@ -40,6 +40,14 @@
 
 `nodus progress {{3/10}} --step {{train}}`
 
+- Rerun a finished job (it waits for a free slot and its dependencies like a new job):
+
+`nodus rerun {{name}}`
+
+- Watch without affecting anything, and without opening any job output (blinded experiments):
+
+`nodus --progress-only watch`
+
 - Open the live monitor panel:
 
 `nodus`

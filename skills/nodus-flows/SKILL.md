@@ -85,7 +85,10 @@ when = "done(train) && !failed(prep)"            # train = all 4 members
 - **Matrix values** are substituted into `{placeholders}` in `cmd`.
 - **Using the flow:** it behaves as one job, so `nodus wait 40`, `nodus cancel sweep` and
   `nodus tree sweep` act on the whole flow. Address one task as `sweep/train`.
-- **Flow state:** `succeeded` only if no task failed. Skipped branches don't count as failures.
+- **Flow state:** `succeeded` only if every task succeeded or was `skipped` (a branch not taken).
+  A task that failed, timed out, was lost, or is `dependency_failed` (a job it required did not
+  succeed, inside or outside the flow) makes the flow `failed`; a task cancelled alone makes it
+  `cancelled`.
 
 ## Scopes
 

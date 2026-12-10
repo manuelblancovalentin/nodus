@@ -226,9 +226,9 @@ def test_T08_crash_before_launch_never_duplicates(store):
                       {"t": time.time() - 120, "boot_id": proc.boot_id(), "tier": "detached", "attempt": n})
     st = store.refresh(jid)
     assert st["state"] == S.FAILED_TO_START and st["attempt"] == 2
-    n3 = api.rerun(jid, store)
-    assert n3 == 3
+    api.rerun(jid, store)
     assert api.wait([jid], store, timeout=30)[jid]["state"] == S.SUCCEEDED
+    assert store.attempts(jid) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("tier", TIERS)

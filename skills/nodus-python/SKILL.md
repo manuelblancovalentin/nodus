@@ -50,7 +50,7 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
 | `j.state`, `j.status()` | current state / full status dict (refreshed on each access) |
 | `j.wait(timeout=None)` | block until finished; returns the status dict |
 | `j.cancel()` | stop the whole process tree |
-| `j.rerun()` | new attempt; returns the attempt number |
+| `j.rerun(ignore_condition=False)` | request a new attempt; it waits for admission like a new job; returns the state |
 | `j.logs()`, `j.log_path` | output of the latest attempt |
 | `j.name`, `j.spec`, `j.children()` | metadata; flow tasks |
 

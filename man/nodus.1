@@ -5,6 +5,9 @@ nodus \- project\-oriented job manager and process monitor for shared Linux serv
 .B nodus
 .RB [ \-\-home
 .IR DIR ]
+.RB [ \-\-read\-only ]
+.RB [ \-\-no\-logs ]
+.RB [ \-\-progress\-only ]
 .I COMMAND
 .RI [ options ]
 .br
@@ -55,6 +58,18 @@ Run with no arguments in a terminal,
 .B nodus
 opens the live monitor panel (see
 .BR watch ).
+.SH GLOBAL OPTIONS
+.TP
+.B \-\-read\-only
+Inspect only: nothing is admitted, launched, stopped or changed.
+Inspection commands skip the admission pass; submit, cancel, rerun, priority, archive, resolve,
+tick, and slot or resource changes are refused (exit status 2); the panel's actions do nothing.
+.TP
+.B \-\-no\-logs
+Never open a job's output, in any command or in the panel (for blinded experiments).
+.TP
+.B \-\-progress\-only
+Both of the above, and progress messages are hidden (bars, counts and milestone names remain).
 .SH ISOLATION TIERS
 .TP
 .B systemd
@@ -328,16 +343,31 @@ Hide finished jobs from
 .B ls
 and the panel.
 Nothing is deleted.
-.SS "rerun [\-\-wait] JOB"
-Start a new attempt of a finished job.
+.SS "rerun [\-\-ignore\-condition] [\-\-wait] JOB"
+Request a new attempt of a finished job.
+It goes through admission like a new job (slots, priority, the flow's max_parallel, resources, its
+condition) and shows as
+.B waiting
+until admitted;
+.B cancel
+withdraws the request.
+Refused for
+.B unknown
+jobs (resolve them first, so the work never runs twice) and when the job's condition can no longer
+hold, unless
+.BR \-\-ignore\-condition .
+It runs with the requester's environment; the differences from the submission are recorded and
+shown by
+.BR show .
 .SS "resolve \-\-as {failed,succeeded} [\-\-note TEXT] JOB"
 Record what really happened to a
 .B lost
 or
 .B unknown
 job.
-.SS "stats [\-\-by {project,tag,day,state,name}] [\-p PROJECT] [\-\-since DUR] [\-\-json]"
-Jobs, CPU\-hours and wall\-hours.
+.SS "stats [\-\-by {project,flow,tag,day,state,name}] [\-p PROJECT] [\-\-since DUR] [\-\-json]"
+Jobs, attempts, CPU\-hours and wall\-hours: over every attempt, and for each job's latest attempt.
+Flows are counted through their tasks, never twice.
 .SS "doctor [\-\-json]"
 Check this machine and report the isolation tier.
 .SS "watch [\-p PROJECT] [\-n SEC] [\-a]"
@@ -461,6 +491,9 @@ set for every attempt: the file it appends progress lines to (see
 and
 .B NODUS_ATTEMPT
 are set too.
+.TP
+.B NODUS_READ_ONLY\fR, \fBNODUS_NO_LOGS\fR, \fBNODUS_PROGRESS_ONLY
+set to 1: as the global options of the same names.
 .TP
 .B NODUS_INDEX_DIR
 where to keep the SQLite index (by default next to the store, or under

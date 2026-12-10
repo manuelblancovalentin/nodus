@@ -91,17 +91,25 @@ def _systemd_cmd(unit: str, adir: str, grace: float, spec: dict) -> list[str]:
 
 def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None,
            alloc: tuple[dict, dict] | None = None) -> int:
-    """*alloc*: (resource allocation record, environment variables it implies), from admission."""
-    """Create and start a new attempt of *job_id*. Returns the attempt number."""
+    """Create and start a new attempt of *job_id*. Returns the attempt number.
+
+    *alloc*: (resource allocation record, environment variables it implies), from admission.
+    intent.json records why the attempt exists (submit or rerun) and whose environment it got."""
     spec = spec or store.spec(job_id)
     jdir = store.job_dir(job_id)
     env_path = os.path.join(jdir, "env.json")
+    req = store.pending_rerun(job_id)  # must be read before the new attempt exists
+    origin = "rerun" if req is not None else "submit"
+    source = "given by the caller"
     if env is None:
         env = read_json(env_path)
+        source = req.get("env_source", "rerun requester") if req is not None else "submission"
     if env is None and spec.get("parent") is not None:  # tasks of a flow share the flow's env
         env = read_json(os.path.join(store.job_dir(spec["parent"]), "env.json"))
+        source = "submission (the flow's)"
     if env is None:
         env = dict(os.environ)
+        source = "launcher (no stored environment)"
     env = {**env, **{k: str(v) for k, v in (spec.get("env_overrides") or {}).items()}}
     if alloc:
         env.update(alloc[1])
@@ -115,6 +123,7 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
 
     write_json_atomic(os.path.join(adir, "intent.json"), {
         "t": time.time(), "boot_id": proc.boot_id(), "tier": tier, "unit": unit, "attempt": n,
+        "origin": origin, "env_source": source, **({"rerun_requested_at": req["t"]} if req else {}),
         **({"alloc": alloc[0]} if alloc else {}),
     })
     write_json_atomic(os.path.join(adir, "launch.json"), {

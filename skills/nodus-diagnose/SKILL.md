@@ -23,12 +23,12 @@ nodus tree JOB                 # neighbours: what it waits on, what waits on it
 | `failed_to_start` | the supervisor could not start the command | The evidence says why: command not found, bad `cwd`, or the unit failed. Check with `nodus doctor`. |
 | `queued` in `ls` (state `waiting`) | ready, but held back by slot limits, a resource's capacity or closed window, or a flow's `max_parallel` | `nodus show JOB` gives the reason; `nodus slots` shows the pools. Raise the priority (`nodus priority N JOB`) or wait; change limits only if the user asks. |
 | `waiting` (for long) | its condition is not true yet | `nodus show` prints the condition with each atom marked ✓/✗/…. Look for a dependency that is still running or a time window. Running `nodus tick` forces an admission pass. |
-| `dependency_failed` | the condition can never hold because something failed | Fix and rerun the failed upstream job. Resubmit this one if its condition needs it. |
+| `dependency_failed` | the condition can never hold because something failed | Fix and rerun the failed upstream job, then `nodus rerun` this one (refused while its condition is still false; `--ignore-condition` only if the user wants it run regardless). A flow with such a task is `failed`. |
 | `skipped` | an untaken branch (e.g. `--after-fail` of a job that succeeded) | Nothing; this is normal. |
 | `cancelled` with termination `stopped_by_policy` (exit 122) | a resource window closed while it ran (`on_close = stop`) | Rerun inside a window, or with `--within-window --time-limit ...` so it only starts when it fits. |
 | `cancelled` | someone ran `nodus cancel` | `events` in `show --json` records when. |
 | `lost` | the supervisor vanished without an exit record (reboot, OOM-killed shim) | Check the logs for how far it got. Then `nodus rerun JOB`, or record the truth: `nodus resolve --as failed --note "..." JOB`. |
-| `unknown` | the evidence is contradictory or incomplete | Read the evidence lines. Never assume success. Resolve only with real proof, such as output files. |
+| `unknown` | the evidence is contradictory or incomplete | Read the evidence lines. Never assume success. A rerun is refused until it is resolved (it may still be running). Resolve only with real proof, such as output files or the process being gone. |
 | `running_unsupervised` | the job's processes live on but the supervisor is gone | `nodus cancel JOB` still stops them (verified by PID and start time). |
 
 States marked with `*` in `ls` were resolved by hand with `nodus resolve`.

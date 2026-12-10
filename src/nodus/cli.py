@@ -174,11 +174,17 @@ def _shown_state(r) -> str:
     return r["state"] + ("*" if r["resolved"] else "")
 
 
+def _no_logs() -> bool:
+    from . import policy
+
+    return policy.no_logs()
+
+
 def cmd_ls(args) -> int:
-    from .scheduler import tick
+    from .scheduler import refresh_or_tick
 
     store = _store(args)
-    tick(store)
+    refresh_or_tick(store)
     rows = _rows(store, args)
     if args.json:
         print(json.dumps([dict(r) | {"tags": json.loads(r["tags"]), "evidence": json.loads(r["evidence"] or "[]")}
@@ -276,10 +282,10 @@ def _lookup_fn(store):
 
 
 def cmd_show(args) -> int:
-    from .scheduler import tick
+    from .scheduler import refresh_or_tick
 
     store = _store(args)
-    tick(store)
+    refresh_or_tick(store)
     try:
         jid = _one(store, args.id)
         spec = store.spec(jid)
@@ -334,6 +340,9 @@ def cmd_show(args) -> int:
         elif st.get("maxrss_kb"):
             mem = f"   max RSS {st['maxrss_kb'] / 1024:.1f} MiB"
         p(f"  cpu        {st['cpu_s']:.2f} s ({st.get('cpu_source')}){mem}")
+    if (st.get("attempts") or 0) > 1 or (kind == "flow" and st.get("cpu_s_total") is not None):
+        p(f"  usage      all attempts ({st.get('attempts')}): cpu {_hours(st.get('cpu_s_total'))}, "
+          f"wall {_hours(st.get('wall_s_total'))}")
     for e in st.get("evidence", []):
         p(f"  evidence   {e}")
     _show_progress(store, jid, st, p)
@@ -346,13 +355,30 @@ def cmd_show(args) -> int:
     if g:
         p(f"  git        {g.get('commit', '')[:12]} on {g.get('branch')}{' (dirty ' + g.get('diff_sha256', '') + ')' if g.get('dirty') else ''}  {g.get('root')}")
     p(f"  host       {pv.get('host')} as {pv.get('user')}")
+    from .store import attempt_usage
+
     for a in atts:
         i, ex = a["intent"] or {}, a["exit"] or {}
         tier = i.get("tier", "?") + (f" {i['unit']}" if i.get("unit") else "")
         outcome = (f"exit {ex.get('exit_code')}" if ex.get("signal") is None else f"signal {ex.get('signal')}") if ex else "-"
-        p(f"  attempt {a['attempt']}  {fmt_time(i.get('t'))}  {tier}  {outcome}")
+        u = attempt_usage(a["dir"])
+        use = f"  cpu {_hours(u['cpu_s'])}  wall {_hours(u['wall_s'])}" if u["final"] else ""
+        why = f"  ({i['origin']}, env: {i.get('env_source')})" if i.get("origin") else ""
+        p(f"  attempt {a['attempt']}  {fmt_time(i.get('t'))}  {tier}  {outcome}{use}{why}")
+    for e in store.events(jid):
+        if e["type"] == "rerun_requested":
+            by = e.get("requested_by") or {}
+            diff = ", ".join(f"{k}: {v[0]!r} -> {v[1]!r}" for k, v in (e.get("env_changed") or {}).items())
+            p(f"  rerun      requested {fmt_time(e['t'])} by {by.get('user')}@{by.get('host')}"
+              + (" (condition ignored)" if e.get("ignore_condition") else "")
+              + "; runs with the requester's environment" + (f", differing from the submission in {diff}" if diff else
+                                                             ", same allow-listed values as the submission")
+              + (f"; variables added: {', '.join(e['env_names_added'][:8])}" if e.get("env_names_added") else "")
+              + (f"; removed: {', '.join(e['env_names_removed'][:8])}" if e.get("env_names_removed") else ""))
+        elif e["type"] in ("rerun_withdrawn", "resolved"):
+            p(f"  {e['type'].replace('_', ' '):<10} {fmt_time(e['t'])}  {e.get('reason') or e.get('note') or e.get('as') or ''}")
     if atts:
-        p(f"  log        {os.path.join(atts[-1]['dir'], 'output.log')}")
+        p(f"  log        {os.path.join(atts[-1]['dir'], 'output.log')}" + ("  (not shown: no-logs mode)" if _no_logs() else ""))
     return 0
 
 
@@ -454,10 +480,10 @@ def render_tree(store, ids: set[int], show_conditions: bool = True, width: int |
 
 
 def cmd_tree(args) -> int:
-    from .scheduler import tick
+    from .scheduler import refresh_or_tick
 
     store = _store(args)
-    tick(store)
+    refresh_or_tick(store)
     try:
         jid = _one(store, args.id)
         spec = store.spec(jid)
@@ -479,6 +505,9 @@ def cmd_tree(args) -> int:
 
 
 def cmd_logs(args) -> int:
+    from . import policy
+
+    policy.guard_logs()
     store = _store(args)
     try:
         jid = _one(store, args.id)
@@ -575,7 +604,7 @@ def cmd_cancel(args) -> int:
 
 def cmd_slots(args) -> int:
     from . import pools as SL
-    from .scheduler import tick
+    from .scheduler import refresh_or_tick
 
     store = _store(args)
     if args.limit is not None:
@@ -584,9 +613,9 @@ def cmd_slots(args) -> int:
             SL.set_limit(store, int(n) if n is not None else None, args.project)
         except ValueError as e:
             return die(str(e) if n is None or str(n).isdigit() else f"not a number: {n!r} (or 'off')")
-        tick(store)  # a higher limit may admit queued jobs now
+        refresh_or_tick(store)  # a higher limit may admit queued jobs now
     else:
-        tick(store)
+        refresh_or_tick(store)
     rows = SL.summary(store)
     if args.json:
         print(json.dumps(rows))
@@ -604,7 +633,7 @@ def cmd_slots(args) -> int:
 def cmd_resource(args) -> int:
     from . import registry as R
     from . import windows as W
-    from .scheduler import tick
+    from .scheduler import refresh_or_tick
 
     store = _store(args)
     action = args.action or "ls"
@@ -620,7 +649,7 @@ def cmd_resource(args) -> int:
             R.remove(store, args.name)
     except (R.ResourceError, W.WindowError) as e:
         return die(str(e))
-    tick(store)
+    refresh_or_tick(store)
     now = time.time()
     rows = R.summary(store, now)
     if args.json:
@@ -714,10 +743,14 @@ def cmd_rerun(args) -> int:
     store = _store(args)
     try:
         jid = _one(store, args.id)
-        n = rerun(jid, store)
+        st = rerun(jid, store, ignore_condition=args.ignore_condition)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
-    print(f"job {jid} attempt {n} started", file=sys.stderr)
+    if st["state"] == S.WAITING:
+        q = store.db.execute("SELECT queue FROM jobs WHERE id=?", (jid,)).fetchone()
+        print(f"job {jid}: rerun requested, waiting" + (f" ({q['queue']})" if q and q["queue"] else ""), file=sys.stderr)
+    else:
+        print(f"job {jid} attempt {st['attempt']} {st['state']}", file=sys.stderr)
     if args.wait:
         return exit_code_for(wait([jid], store)[jid])
     return 0
@@ -738,44 +771,71 @@ def cmd_resolve(args) -> int:
 # --------------------------------------------------------------------------- stats
 
 
+def _hours(sec: float | None) -> str:
+    if sec is None:
+        return "-"
+    if sec >= 3600:
+        return f"{sec / 3600:.2f} h"
+    if sec >= 60:
+        return f"{sec / 60:.1f} min"
+    return f"{sec:.2f} s"
+
+
 def cmd_stats(args) -> int:
-    from .scheduler import tick
+    """Usage per group of tasks (flows are counted through their tasks, never twice).
+    cpu/wall *_hours count every attempt; *_hours_latest only each job's latest attempt."""
+    from .scheduler import refresh_or_tick
 
     store = _store(args)
-    tick(store)
-    key = {"project": "project", "state": "state", "day": "date(created, 'unixepoch', 'localtime')",
-           "name": "name"}.get(args.by)
-    where, params = "kind='task'", []
+    refresh_or_tick(store)
+    key = {"project": "jobs.project", "state": "jobs.state", "name": "jobs.name", "flow": "jobs.parent",
+           "day": "date(jobs.created, 'unixepoch', 'localtime')"}.get(args.by)
+    where, params = "jobs.kind='task'", [time.time(), time.time()]
     if args.project:
-        where += " AND project=?"
-        params.append(args.project)
+        where += " AND jobs.project=?"
+        params.append(args.project.removeprefix("@"))
     if args.since:
         from .util import parse_duration
-        where += " AND created >= ?"
+        where += " AND jobs.created >= ?"
         params.append(time.time() - parse_duration(args.since))
+    cols = ("COUNT(*) n, SUM(jobs.state='succeeded') ok,"
+            " SUM(jobs.state IN ('failed','failed_to_start','timed_out','lost','dependency_failed')) bad,"
+            " SUM(jobs.cpu_s) cpu_latest, SUM(CASE WHEN jobs.started IS NOT NULL THEN"
+            " COALESCE(jobs.ended, ?) - jobs.started END) wall_latest,"
+            " SUM(a.k) k, SUM(a.cpu) cpu, SUM(a.wall) wall")
+    per_attempt = ("LEFT JOIN (SELECT job, COUNT(*) k, SUM(cpu_s) cpu, SUM(COALESCE(wall_s, CASE WHEN started"
+                   " IS NOT NULL THEN COALESCE(ended, ?) - started END)) wall FROM attempts GROUP BY job) a"
+                   " ON a.job = jobs.id")
     if args.by == "tag":
-        rows = store.db.execute(
-            f"SELECT j.value AS k, COUNT(*) n, SUM(state='succeeded') ok, SUM(state IN ('failed','failed_to_start','timed_out','lost')) bad,"
-            f" SUM(cpu_s) cpu, SUM(CASE WHEN started IS NOT NULL THEN COALESCE(ended, strftime('%s','now')) - started END) wall"
-            f" FROM jobs, json_each(jobs.tags) j WHERE {where} GROUP BY k ORDER BY k", params).fetchall()
+        rows = store.db.execute(f"SELECT t.value AS k_, {cols} FROM jobs {per_attempt}, json_each(jobs.tags) t"
+                                f" WHERE {where} GROUP BY k_ ORDER BY k_", params).fetchall()
     else:
-        rows = store.db.execute(
-            f"SELECT {key} AS k, COUNT(*) n, SUM(state='succeeded') ok, SUM(state IN ('failed','failed_to_start','timed_out','lost')) bad,"
-            f" SUM(cpu_s) cpu, SUM(CASE WHEN started IS NOT NULL THEN COALESCE(ended, strftime('%s','now')) - started END) wall"
-            f" FROM jobs WHERE {where} GROUP BY k ORDER BY k", params).fetchall()
-    data = [{"key": r["k"], "jobs": r["n"], "succeeded": r["ok"] or 0, "failed": r["bad"] or 0,
-             "cpu_hours": round((r["cpu"] or 0) / 3600, 4), "wall_hours": round((r["wall"] or 0) / 3600, 4)}
-            for r in rows]
+        rows = store.db.execute(f"SELECT {key} AS k_, {cols} FROM jobs {per_attempt} WHERE {where}"
+                                f" GROUP BY k_ ORDER BY k_", params).fetchall()
+
+    def label(k):
+        if args.by != "flow":
+            return k
+        return "(not in a flow)" if k is None else store.ref_of(int(k))
+
+    data = [{"key": label(r["k_"]), "jobs": r["n"], "attempts": r["k"] or 0, "succeeded": r["ok"] or 0,
+             "failed": r["bad"] or 0,
+             "cpu_hours": round((r["cpu"] or 0) / 3600, 4), "cpu_hours_latest": round((r["cpu_latest"] or 0) / 3600, 4),
+             "wall_hours": round((r["wall"] or 0) / 3600, 4),
+             "wall_hours_latest": round((r["wall_latest"] or 0) / 3600, 4)} for r in rows]
     if args.json:
         print(json.dumps(data))
         return 0
-    head = (args.by.upper(), "JOBS", "OK", "FAILED", "CPU-H", "WALL-H")
-    table = [(str(d["key"]), str(d["jobs"]), str(d["succeeded"]), str(d["failed"]),
-              f"{d['cpu_hours']:.3f}", f"{d['wall_hours']:.3f}") for d in data]
+    head = (args.by.upper(), "JOBS", "ATTEMPTS", "OK", "FAILED", "CPU-H", "(LATEST)", "WALL-H", "(LATEST)")
+    table = [(str(d["key"]), str(d["jobs"]), str(d["attempts"]), str(d["succeeded"]), str(d["failed"]),
+              f"{d['cpu_hours']:.3f}", f"{d['cpu_hours_latest']:.3f}", f"{d['wall_hours']:.3f}",
+              f"{d['wall_hours_latest']:.3f}") for d in data]
     widths = [max(len(head[i]), *(len(t[i]) for t in table)) if table else len(head[i]) for i in range(len(head))]
     print("  ".join(h.ljust(w) for h, w in zip(head, widths)))
     for t in table:
         print("  ".join(c.ljust(w) for c, w in zip(t, widths)))
+    print("CPU-H and WALL-H count every attempt; (LATEST) only each job's latest one. Flows count through their tasks.",
+          file=sys.stderr)
     return 0
 
 
@@ -830,6 +890,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--version", action="version", version=f"nodus {__version__}")
     p.add_argument("--home", help="store directory (default: $NODUS_HOME or ~/.local/state/nodus)")
+    p.add_argument("--read-only", action="store_true",
+                   help="inspect only: nothing is admitted, launched, stopped or changed ($NODUS_READ_ONLY=1)")
+    p.add_argument("--no-logs", action="store_true",
+                   help="never open a job's output, e.g. for blinded experiments ($NODUS_NO_LOGS=1)")
+    p.add_argument("--progress-only", action="store_true",
+                   help="read-only and no logs, and progress messages hidden: bars and counts only "
+                        "($NODUS_PROGRESS_ONLY=1)")
     sub = p.add_subparsers(dest="cmd", metavar="COMMAND")
 
     def submit_parser(name, help_, wait_default):
@@ -974,8 +1041,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--undo", action="store_true", help="unarchive")
     sp.set_defaults(func=cmd_archive)
 
-    sp = sub.add_parser("rerun", help="start a new attempt of a finished job")
+    sp = sub.add_parser("rerun", help="start a new attempt of a finished job (it waits for admission like a new job)",
+                        description="Request a new attempt. It goes through admission like a new job (slots, flow "
+                        "max_parallel, resources, priority, its condition) and runs with your current environment "
+                        "(the original one is not kept; differences are recorded, see `nodus show`). Refused for "
+                        "unknown jobs (resolve them first) and when the job's condition can no longer be met.")
     sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
+    sp.add_argument("--ignore-condition", action="store_true",
+                    help="run it even though its condition can no longer be met (recorded)")
     sp.add_argument("--wait", action="store_true")
     sp.set_defaults(func=cmd_rerun)
 
@@ -986,7 +1059,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_resolve)
 
     sp = sub.add_parser("stats", help="usage: jobs, CPU-hours and wall-hours")
-    sp.add_argument("--by", choices=["project", "tag", "day", "state", "name"], default="project")
+    sp.add_argument("--by", choices=["project", "flow", "tag", "day", "state", "name"], default="project")
     sp.add_argument("-p", "--project")
     sp.add_argument("--since", metavar="DUR", help="only jobs submitted in the last DUR (e.g. 7d)")
     sp.add_argument("--json", action="store_true")
@@ -1014,6 +1087,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    from . import policy
+
+    for flag, var in (("read_only", policy.READ_ONLY), ("no_logs", policy.NO_LOGS),
+                      ("progress_only", policy.PROGRESS_ONLY)):
+        if getattr(args, flag, False):
+            os.environ[var] = "1"  # also seen by everything this process runs
     if not getattr(args, "func", None):
         if sys.stdin.isatty() and sys.stdout.isatty():  # bare `nodus` in a terminal opens the panel
             args.project, args.interval, args.active = None, 1.0, False
@@ -1022,6 +1101,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return args.func(args) or 0
+    except (policy.ReadOnlyError, policy.LogsHiddenError) as e:
+        return die(str(e))
     except BrokenPipeError:
         return 0
     except KeyboardInterrupt:

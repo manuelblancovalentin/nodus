@@ -406,10 +406,12 @@ class Job(int):
 
         return api.cancel([int(self)], self.store)[0][1]
 
-    def rerun(self) -> int:
+    def rerun(self, ignore_condition: bool = False) -> str:
+        """Request a new attempt; it goes through admission like a new job. Returns the state
+        (``waiting`` until admitted). See :func:`nodus.api.rerun` for the rules."""
         from . import api
 
-        return api.rerun(int(self), self.store)
+        return api.rerun(int(self), self.store, ignore_condition=ignore_condition)["state"]
 
     @property
     def log_path(self) -> str | None:
@@ -417,6 +419,9 @@ class Job(int):
         return os.path.join(self.store.attempt_dir(int(self), atts[-1]), "output.log") if atts else None
 
     def logs(self) -> str:
+        from . import policy
+
+        policy.guard_logs()
         p = self.log_path
         if not p or not os.path.exists(p):
             return ""

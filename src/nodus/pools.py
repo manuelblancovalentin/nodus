@@ -35,6 +35,9 @@ def limits(store) -> dict[str, int]:
 
 def set_limit(store, n: int | None, project: str | None = None) -> dict[str, int]:
     """Set (or with n=None remove) the store-wide limit, or a project's limit."""
+    from . import policy
+
+    policy.guard("changing slot limits")
     if n is not None and (not isinstance(n, int) or n < 1):
         raise ValueError("a slot limit must be a whole number >= 1 (or none to remove it)")
     key = project or STORE
