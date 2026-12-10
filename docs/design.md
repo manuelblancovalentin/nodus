@@ -1,0 +1,127 @@
+# nodus design notes
+
+This document describes how nodus works as implemented, and why. It is meant for contributors
+and for users who want to know exactly what a state means.
+
+## Principles
+
+1. **Evidence over guesses.** A state is derived from durable records plus live OS evidence. When
+   evidence is missing, nodus says `lost` or `unknown`; it never invents `succeeded` or `failed`.
+2. **No daemon.** A per-job supervisor (the shim) plus short-lived admission ticks. Nothing
+   long-running can crash and take every job's state with it.
+3. **Files are the truth; the index is a cache.** Every state can be recomputed from the files.
+4. **Never signal what we did not start.** Signals go only to a job's own cgroup, or to processes
+   verified through a pidfd against their recorded start time.
+5. **No root, no system changes.** Everything runs as the user: a user systemd manager when there
+   is one, plain processes otherwise.
+
+## Components
+
+```
+nodus CLI / Python API ──► store (files + SQLite index) ◄── reconciler (records + /proc + cgroup)
+        │                         ▲
+        ▼                         │ shim.json / exit.json
+     tick (admission) ──► launcher ──► [systemd-run --user unit | detached] ──► shim ──► job tree
+        ▲                                                                      │
+        └──────────────────────────── on exit: detached tick ◄─────────────────┘
+```
+
+| Module | Role |
+|---|---|
+| `_shim.py` | The supervisor. Stdlib only and run with `python -I`. It is a child subreaper, starts the job in its own session, handles signal forwarding and escalation and time limits, kills leftovers, and writes the records. It also holds the `/proc` helpers. |
+| `launch.py` | Writes `intent.json`, `launch.json` and `env.json` (0600), then starts the shim. Tier A uses a `systemd-run --user` unit; Tier B uses a detached process, wrapped in its own scope when launched from inside a service. |
+| `reconcile.py` | Turns one attempt's records plus OS evidence into a `Verdict` (state + evidence). It has no side effects. |
+| `store.py` | The directory layout, id and attempt allocation (claimed by `mkdir`), the event log, the SQLite index, job and flow status, and `reindex`. |
+| `conditions.py` | The condition language: parser, three-valued evaluation and explanations. |
+| `scheduler.py` | The tick: launches waiting jobs whose condition is true, rules out those whose condition is false, and repeats to a fixed point. Also schedules one-shot ticks for time conditions. |
+| `jobspec.py` | Single commands and flows: validation, matrix expansion, name resolution, cycle check. |
+| `api.py` | Wait, cancel (including unsupervised jobs), rerun and resolve. |
+| `doctor.py` | Read-only environment facts and the choice of tier. |
+
+## Records
+
+```
+jobs/<id>/spec.json          immutable: argv, cwd, project, name, tags, condition, provenance
+jobs/<id>/env.json           0600; only while the job waits to launch (flows: one per flow)
+jobs/<id>/events.jsonl       cancel_requested, cancelled, dependency_failed, skipped, resolved, rerun
+jobs/<id>/attempts/<n>/
+  intent.json                written BEFORE anything starts: time, boot id, tier, unit name
+  launch.json                what the shim must run
+  launcher.json              tier B: shim pid + start time
+  shim.json                  shim and job identities (pid, start time), cgroup, boot id
+  exit.json                  exit code or signal, termination reason, rusage, cgroup cpu/memory
+  launch_error.json          the launcher could not start the shim
+  output.log                 stdout + stderr, appended
+```
+
+Attempt numbers are claimed with `mkdir`, so they are never reused, and a crash between claiming
+and launching cannot start the same attempt twice.
+
+## States
+
+| State | Meaning | Evidence |
+|---|---|---|
+| `waiting` | not launched; condition undecided | no attempt |
+| `starting` | launched, the shim has not recorded itself yet | intent; unit active or shim process alive |
+| `running` | the shim is alive | shim pid + start time match |
+| `stopping` | cancel requested, the shim is alive | as above, plus a `cancel_requested` event |
+| `running_unsupervised` | the shim died, but job processes are alive | job pid alive, or the cgroup is populated |
+| `succeeded` / `failed` | exit record: code 0 / anything else | `exit.json` |
+| `cancelled` | stopped at the user's request | `exit.json` + event, or waiting + event |
+| `timed_out` | stopped by its time limit | `exit.json` termination `time_limit` |
+| `failed_to_start` | exec failed, launch failed, or no shim record 30 s after launch | `exit.json`, `launch_error.json`, or intent age |
+| `lost` | processes gone and no exit record | boot id changed, or shim and job both gone |
+| `unknown` | evidence cannot be gathered (e.g. the user manager is unreachable) | re-checked on every reconcile |
+| `dependency_failed` | the condition became false because something it needed did not succeed | condition explanation |
+| `skipped` | the condition became false otherwise (branch not taken, `before()` passed) | condition explanation |
+
+A job stopped by SIGTERM from outside nodus (e.g. a shutdown) is `failed` with termination
+`stopped_externally`. `lost`, `unknown` and `running_unsupervised` can be **resolved**
+(`nodus resolve ID --as succeeded --note …`). This adds an overlay event; the recorded state and its
+evidence are kept.
+
+A flow's state aggregates its tasks:
+- `running` if any task is launched; otherwise `waiting` if any is waiting;
+- `cancelled` if the flow was cancelled;
+- `failed` if any task is `failed`, `timed_out`, `failed_to_start` or `lost`;
+- otherwise `succeeded`. Skipped and dependency-failed tasks are consequences, not causes.
+
+## Tier A unit properties
+
+`systemd-run --user --service-type=exec --slice=nodus.slice` with:
+
+- `ExitType=cgroup` (systemd ≥ 250): the unit lives until its cgroup is empty, so the job survives
+  a dying shim and becomes `running_unsupervised` instead of being killed.
+- `KillMode=mixed`: `systemctl stop` sends SIGTERM to the shim only. The shim forwards it, waits
+  `grace`, then SIGKILLs the tree. systemd SIGKILLs everything after `TimeoutStopSec = grace + 15`.
+- `OOMPolicy=continue`: an OOM kill inside the job doesn't stop the whole unit.
+- `TimeoutStopFailureMode=kill` (systemd ≥ 246): the default would SIGABRT and dump core.
+
+The shim exits 0 after writing `exit.json`, so systemd garbage-collects the unit. CPU is the
+cgroup's `usage_usec` minus the shim's own CPU. Memory is the cgroup's `memory.peak`, which includes
+the shim (about 10 MiB).
+
+## Admission (ticks)
+
+A tick takes the store lock (`flock` on local disk), refreshes every job that can still change,
+then repeats until nothing changes:
+- condition true → launch, if the flow's `max_parallel` allows;
+- condition false → `dependency_failed` or `skipped`.
+
+Ticks are triggered by:
+- every submit;
+- the shim after a job ends (a detached process);
+- a one-shot transient timer (Tier A) or sleeper process (Tier B) for each future `after(…)` time;
+- every `ls`, `show`, `tree`, `stats` and `wait`.
+
+`started(x)` is true as soon as `x` has an attempt, so jobs that depend on it start in the same
+tick that launched `x`.
+
+## Known limitations (0.2.0a)
+
+- **Tier B:**
+  - descendants that leave the job's session can only be found while the shim lives;
+  - CPU used by children that a `SIGCHLD=SIG_IGN` parent auto-reaps is not counted.
+- There are no store-wide slots yet: jobs outside flows start as soon as their condition holds.
+- Flows can't be rerun as a whole yet; rerun individual tasks.
+- `ls` and ticks re-evaluate every non-terminal job. That is fine for thousands, untested beyond.

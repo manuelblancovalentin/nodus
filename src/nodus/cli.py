@@ -1,0 +1,676 @@
+"""The `nodus` command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+from . import __version__
+from . import conditions as C
+from . import states as S
+from .util import fmt_duration, fmt_time, read_json
+
+SYM = {
+    S.WAITING: "…", S.STARTING: "◌", S.RUNNING: "▶", S.STOPPING: "■", S.RUNNING_UNSUPERVISED: "▶!",
+    S.SUCCEEDED: "✓", S.FAILED: "✗", S.CANCELLED: "⊘", S.TIMED_OUT: "⏱", S.FAILED_TO_START: "✗",
+    S.LOST: "?", S.UNKNOWN: "?", S.DEPENDENCY_FAILED: "⊘", S.SKIPPED: "↷",
+}
+COLOR = {
+    S.SUCCEEDED: "32", S.FAILED: "31", S.FAILED_TO_START: "31", S.TIMED_OUT: "31", S.RUNNING: "36",
+    S.STARTING: "36", S.STOPPING: "33", S.RUNNING_UNSUPERVISED: "35", S.LOST: "35", S.UNKNOWN: "35",
+    S.CANCELLED: "90", S.DEPENDENCY_FAILED: "90", S.SKIPPED: "90", S.WAITING: "33",
+}
+
+
+def _use_color(stream=sys.stdout) -> bool:
+    return stream.isatty() and os.environ.get("NO_COLOR") is None and os.environ.get("TERM") != "dumb"
+
+
+def paint(state: str, text: str | None = None) -> str:
+    text = state if text is None else text
+    if not _use_color():
+        return text
+    return f"\033[{COLOR.get(state, '0')}m{text}\033[0m"
+
+
+def die(msg: str, code: int = 2) -> int:
+    print(f"nodus: {msg}", file=sys.stderr)
+    return code
+
+
+def _store(args):
+    from .store import Store
+
+    return Store(args.home)
+
+
+def _ids(values: list[str]) -> list[int]:
+    out = []
+    for v in values:
+        if not v.isdigit():
+            raise ValueError(f"not a job id: {v!r}")
+        out.append(int(v))
+    return out
+
+
+def _one_line(cmd: str | None) -> str:
+    lines = (cmd or "").strip().splitlines() or [""]
+    return lines[0] + (" …" if len(lines) > 1 else "")
+
+
+def _elapsed(row) -> float | None:
+    if not row["started"]:
+        return None
+    return (row["ended"] or time.time()) - row["started"]
+
+
+# --------------------------------------------------------------------------- submit / run
+
+
+def cmd_submit(args) -> int:
+    from .api import exit_code_for, wait
+    from .jobspec import SubmitError, submit_command, submit_flow
+
+    store = _store(args)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    try:
+        if not command:
+            if sys.stdin.isatty():
+                return die("nothing to submit: give a command (nodus submit -- CMD ...) "
+                           "or pipe a flow on stdin (nodus submit < flow.toml)")
+            text = sys.stdin.read()
+            jid = submit_flow(store, text, project=args.project, name=args.name, tier=args.tier,
+                              max_parallel=args.max_parallel)
+        else:
+            if len(command) == 1 and not args.shell and any(c in command[0] for c in " |&;<>$`*?"):
+                return die(f"{command[0]!r} looks like a shell command line. Use --shell to run it "
+                           "through /bin/sh, or pass the arguments separately")
+            after = [("ok", a) for a in args.after] + [("done", a) for a in args.after_any] + \
+                    [("failed", a) for a in args.after_fail]
+            jid = submit_command(store, command, shell=args.shell, project=args.project, name=args.name,
+                                 tags=args.tag, when=args.when, after=after, time_limit=args.time_limit,
+                                 grace=args.grace, tier=args.tier, allow_daemons=args.allow_daemons,
+                                 cwd=args.cwd)
+    except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
+        return die(str(e))
+    st = store.refresh(jid)
+    if args.json and not args.wait:
+        print(json.dumps({"id": jid, "state": st["state"]}))
+    elif not args.quiet:
+        pretty = f"job {jid} {paint(st['state'])}" + (f" ({st['tasks']} tasks)" if st.get("kind") == "flow" else "")
+        if args.wait:
+            print(pretty, file=sys.stderr)
+        else:  # scripts get the bare id: A=$(nodus submit -- ...)
+            print(pretty if sys.stdout.isatty() else jid)
+    if not args.wait:
+        return 0
+    res = wait([jid], store, on_change=None)[jid]
+    if args.json:
+        print(json.dumps(res, default=str))
+    elif not args.quiet:
+        print(f"job {jid} {paint(res['state'])}" + (f": {'; '.join(res['evidence'])}" if res["evidence"] else ""),
+              file=sys.stderr)
+    return exit_code_for(res)
+
+
+# --------------------------------------------------------------------------- ls
+
+
+def _rows(store, args):
+    q, params = "SELECT * FROM jobs WHERE 1=1", []
+    if not args.all:
+        q += " AND parent IS NULL"
+    if args.project:
+        q += " AND project=?"
+        params.append(args.project)
+    if args.state:
+        wanted = args.state.split(",")
+        if "active" in wanted:
+            wanted = [w for w in wanted if w != "active"] + list(S.ACTIVE)
+        q += " AND state IN (%s)" % ",".join("?" * len(wanted))
+        params += wanted
+    if args.tag:
+        q += " AND tags LIKE ?"
+        params.append(f'%"{args.tag}"%')
+    q += " ORDER BY id DESC LIMIT ?"
+    params.append(args.limit)
+    return list(reversed(store.db.execute(q, params).fetchall()))
+
+
+def cmd_ls(args) -> int:
+    from .scheduler import tick
+
+    store = _store(args)
+    tick(store)
+    rows = _rows(store, args)
+    if args.json:
+        print(json.dumps([dict(r) | {"tags": json.loads(r["tags"]), "evidence": json.loads(r["evidence"] or "[]")}
+                          for r in rows], default=str))
+        return 0
+    if not rows:
+        print("no jobs" + (" (use --all to include flow tasks)" if not args.all else ""), file=sys.stderr)
+        return 0
+    head = ("ID", "STATE", "PROJECT", "NAME", "SUBMITTED", "ELAPSED", "CPU", "COMMAND")
+    table = []
+    for r in rows:
+        state = r["state"] + ("*" if r["resolved"] else "")
+        table.append((str(r["id"]), state, r["project"], r["name"] or "-",
+                      fmt_time(r["created"])[5:16], fmt_duration(_elapsed(r)),
+                      fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-", _one_line(r["cmd"])))
+    widths = [max(len(head[i]), *(len(t[i]) for t in table)) for i in range(len(head) - 1)]
+    cols = os.get_terminal_size().columns if sys.stdout.isatty() else 10_000
+    print("  ".join(h.ljust(w) for h, w in zip(head, widths)) + "  " + head[-1])
+    for t, r in zip(table, rows):
+        line = "  ".join(c.ljust(w) for c, w in zip(t, widths)) + "  " + t[-1]
+        line = line[:cols]
+        if _use_color():
+            line = line.replace(t[1], paint(r["state"], t[1]), 1)
+        print(line)
+    return 0
+
+
+# --------------------------------------------------------------------------- show
+
+
+def _lookup_fn(store):
+    def lookup(jid):
+        r = store.db.execute("SELECT state, attempts FROM jobs WHERE id=?", (jid,)).fetchone()
+        return (r["state"], r["attempts"] > 0) if r else (S.LOST, False)
+    return lookup
+
+
+def cmd_show(args) -> int:
+    from .scheduler import tick
+
+    store = _store(args)
+    tick(store)
+    try:
+        jid = _ids([args.id])[0]
+        spec = store.spec(jid)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    st = store.refresh(jid, spec)
+    atts = []
+    for n in store.attempts(jid):
+        ad = store.attempt_dir(jid, n)
+        atts.append({"attempt": n, "dir": ad, "intent": read_json(os.path.join(ad, "intent.json")),
+                     "shim": read_json(os.path.join(ad, "shim.json")), "exit": read_json(os.path.join(ad, "exit.json"))})
+    if args.json:
+        print(json.dumps({"spec": {k: v for k, v in spec.items() if k != "source"}, "status": st,
+                          "attempts": atts, "events": store.events(jid)}, default=str, indent=1))
+        return 0
+    p = print
+    kind = "flow" if spec.get("kind") == "flow" else "job"
+    p(f"{kind} {jid}{' ' + spec['name'] if spec.get('name') else ''}   {paint(st['state'])}"
+      + ("   (resolved by user; recorded: " + st["recorded_state"] + ")" if st.get("resolved") else ""))
+    p(f"  project    {spec['project']}" + (f"   tags: {', '.join(spec['tags'])}" if spec.get("tags") else ""))
+    if spec.get("parent"):
+        p(f"  flow       {spec['parent']}")
+    p(f"  command    {spec.get('display')}")
+    if spec.get("cwd"):
+        p(f"  cwd        {spec['cwd']}")
+    if spec.get("when"):
+        p(f"  condition  {C.explain(C.parse(spec['when']), _lookup_fn(store))}")
+    p(f"  submitted  {fmt_time(spec['created'])}")
+    if st.get("started"):
+        p(f"  started    {fmt_time(st['started'])}")
+    if st.get("ended"):
+        p(f"  ended      {fmt_time(st['ended'])}   elapsed {fmt_duration(st['ended'] - (st.get('started') or st['ended']))}")
+    if st.get("cpu_s") is not None:
+        mem = ""
+        if st.get("memory_peak_bytes"):
+            mem = f"   memory peak {st['memory_peak_bytes'] / 2**20:.1f} MiB"
+        elif st.get("maxrss_kb"):
+            mem = f"   max RSS {st['maxrss_kb'] / 1024:.1f} MiB"
+        p(f"  cpu        {st['cpu_s']:.2f} s ({st.get('cpu_source')}){mem}")
+    for e in st.get("evidence", []):
+        p(f"  evidence   {e}")
+    if kind == "flow":
+        p(f"  tasks      {st.get('tasks')}" + (f"   max_parallel {spec['max_parallel']}" if spec.get("max_parallel") else ""))
+        p(f"  (see `nodus tree {jid}`)")
+        return 0
+    pv = spec.get("provenance") or {}
+    g = pv.get("git")
+    if g:
+        p(f"  git        {g.get('commit', '')[:12]} on {g.get('branch')}{' (dirty ' + g.get('diff_sha256', '') + ')' if g.get('dirty') else ''}  {g.get('root')}")
+    p(f"  host       {pv.get('host')} as {pv.get('user')}")
+    for a in atts:
+        i, ex = a["intent"] or {}, a["exit"] or {}
+        tier = i.get("tier", "?") + (f" {i['unit']}" if i.get("unit") else "")
+        outcome = (f"exit {ex.get('exit_code')}" if ex.get("signal") is None else f"signal {ex.get('signal')}") if ex else "-"
+        p(f"  attempt {a['attempt']}  {fmt_time(i.get('t'))}  {tier}  {outcome}")
+    if atts:
+        p(f"  log        {os.path.join(atts[-1]['dir'], 'output.log')}")
+    return 0
+
+
+# --------------------------------------------------------------------------- tree
+
+
+def _graph(store, ids: set[int]):
+    """Edges among *ids*: parents[child] = [(dep, func)], kids[dep] = [(child, func)]."""
+    parents: dict[int, list] = {i: [] for i in ids}
+    kids: dict[int, list] = {i: [] for i in ids}
+    if not ids:
+        return parents, kids
+    q = "SELECT job, dep, type FROM deps WHERE job IN (%s)" % ",".join("?" * len(ids))
+    for r in store.db.execute(q, tuple(ids)):
+        if r["dep"] in ids:
+            parents[r["job"]].append((r["dep"], r["type"]))
+            kids[r["dep"]].append((r["job"], r["type"]))
+    return parents, kids
+
+
+def _component(store, start: int) -> set[int]:
+    seen, todo = set(), [start]
+    while todo:
+        j = todo.pop()
+        if j in seen:
+            continue
+        seen.add(j)
+        for r in store.db.execute("SELECT dep FROM deps WHERE job=?", (j,)):
+            todo.append(r["dep"])
+        for r in store.db.execute("SELECT job FROM deps WHERE dep=?", (j,)):
+            todo.append(r["job"])
+    return seen
+
+
+def render_tree(store, ids: set[int], show_conditions: bool = True) -> list[str]:
+    rows = {r["id"]: r for r in store.db.execute(
+        "SELECT * FROM jobs WHERE id IN (%s)" % ",".join("?" * len(ids)), tuple(ids))} if ids else {}
+    parents, kids = _graph(store, ids)
+    lookup = _lookup_fn(store)
+    roots = sorted(i for i in ids if not parents[i])
+    # Each job hangs under one parent only (its latest-submitted dependency); the full
+    # condition is printed under it when it has several. Keeps fan-in graphs readable.
+    primary = {c: max(p for p, _ in ps) for c, ps in parents.items() if ps}
+    printed: set[int] = set()
+    out: list[str] = []
+
+    def label(j: int, func: str | None) -> str:
+        r = rows[j]
+        st = r["state"]
+        edge = f"[{func}] " if func and func != "ok" else ""
+        name = r["name"] or (r["cmd"] or "")[:40]
+        extra = ""
+        el = _elapsed(r)
+        if el is not None:
+            extra = f"  {fmt_duration(el)}"
+        return f"{edge}{paint(st, SYM.get(st, '?'))} {j} {name}  {paint(st)}{extra}"
+
+    def walk(j: int, prefix: str, last: bool, func: str | None, depth: int):
+        conn = "└─ " if last else "├─ "
+        if depth == 0:
+            conn = ""
+        if j in printed:
+            out.append(f"{prefix}{conn}↑ {j} {rows[j]['name'] or ''} (shown above)")
+            return
+        printed.add(j)
+        out.append(f"{prefix}{conn}{label(j, func)}")
+        child_prefix = prefix + ("" if depth == 0 else ("   " if last else "│  "))
+        spec_when = store.spec(j).get("when")
+        if show_conditions and spec_when and len(parents[j]) > 1:
+            out.append(f"{child_prefix}   when: {C.explain(C.parse(spec_when), lookup)}")
+        ch = sorted((c, f) for c, f in kids[j] if primary.get(c) == j)
+        for k, (c, f) in enumerate(ch):
+            walk(c, child_prefix, k == len(ch) - 1, f, depth + 1)
+
+    for r in roots:
+        walk(r, "", True, None, 0)
+    for j in sorted(ids - printed):  # cycles cannot happen, but never drop a node silently
+        walk(j, "", True, None, 0)
+    return out
+
+
+def cmd_tree(args) -> int:
+    from .scheduler import tick
+
+    store = _store(args)
+    tick(store)
+    try:
+        jid = _ids([args.id])[0]
+        spec = store.spec(jid)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    if spec.get("kind") == "flow":
+        st = store.refresh(jid, spec)
+        ids = set(store.children(jid))
+        print(f"flow {jid} {spec.get('name') or ''}  {paint(st['state'])}  ({'; '.join(st['evidence'])})")
+    else:
+        ids = _component(store, jid)
+    for line in render_tree(store, ids, show_conditions=not args.no_conditions):
+        print(line)
+    return 0
+
+
+# --------------------------------------------------------------------------- logs
+
+
+def cmd_logs(args) -> int:
+    store = _store(args)
+    try:
+        jid = _ids([args.id])[0]
+        spec = store.spec(jid)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    if spec.get("kind") == "flow":
+        return die("a flow has no log of its own; use `nodus tree` and `nodus logs <task id>`")
+    atts = store.attempts(jid)
+    if not atts:
+        return die(f"job {jid} has not started yet", 1)
+    n = args.attempt or atts[-1]
+    path = os.path.join(store.attempt_dir(jid, n), "output.log")
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return die(f"no log yet for job {jid} attempt {n}", 1)
+    out = sys.stdout.buffer
+    with f:
+        if args.lines is not None:
+            f.seek(0, os.SEEK_END)
+            size, block, data = f.tell(), 65536, b""
+            pos = size
+            while pos > 0 and data.count(b"\n") <= args.lines:
+                pos = max(0, pos - block)
+                f.seek(pos)
+                data = f.read(size - pos)
+            lines = data.splitlines(keepends=True)[-args.lines:] if args.lines else []
+            out.write(b"".join(lines))
+            f.seek(size)
+        else:
+            while chunk := f.read(1 << 20):
+                out.write(chunk)
+        out.flush()
+        if not args.follow:
+            return 0
+        try:
+            while True:
+                chunk = f.read(1 << 16)
+                if chunk:
+                    out.write(chunk)
+                    out.flush()
+                    continue
+                st = store.refresh(jid, spec)
+                if st["state"] not in S.ACTIVE or st.get("attempt") != n:
+                    out.write(f.read())
+                    out.flush()
+                    return 0
+                time.sleep(0.3)
+        except KeyboardInterrupt:
+            return 130
+
+
+# --------------------------------------------------------------------------- wait / cancel / rerun / resolve
+
+
+def cmd_wait(args) -> int:
+    from .api import exit_code_for, wait
+
+    store = _store(args)
+    try:
+        ids = _ids(args.ids)
+        for j in ids:
+            store.spec(j)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+
+    def on_change(j, st):
+        if not args.quiet and st["state"] in S.TERMINAL | {S.UNKNOWN}:
+            print(f"job {j} {paint(st['state'])}", file=sys.stderr)
+
+    try:
+        res = wait(ids, store, timeout=args.timeout, on_change=on_change)
+    except TimeoutError:
+        return die("timed out", 124)
+    except KeyboardInterrupt:
+        return 130
+    if args.json:
+        print(json.dumps(res, default=str))
+    codes = [exit_code_for(res[j]) for j in ids]
+    return next((c for c in codes if c != 0), 0)
+
+
+def cmd_cancel(args) -> int:
+    from .api import cancel
+
+    store = _store(args)
+    try:
+        ids = _ids(args.ids)
+        for j in ids:
+            store.spec(j)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    for jid, msg in cancel(ids, store):
+        print(f"job {jid}: {msg}")
+    return 0
+
+
+def cmd_rerun(args) -> int:
+    from .api import exit_code_for, rerun, wait
+
+    store = _store(args)
+    try:
+        jid = _ids([args.id])[0]
+        n = rerun(jid, store)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    print(f"job {jid} attempt {n} started", file=sys.stderr)
+    if args.wait:
+        return exit_code_for(wait([jid], store)[jid])
+    return 0
+
+
+def cmd_resolve(args) -> int:
+    from .api import resolve
+
+    try:
+        st = resolve(_ids([args.id])[0], args.as_state, args.note or "", _store(args))
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    print(f"job {args.id} resolved as {paint(st['state'])} (recorded: {st.get('recorded_state')})")
+    return 0
+
+
+# --------------------------------------------------------------------------- stats
+
+
+def cmd_stats(args) -> int:
+    from .scheduler import tick
+
+    store = _store(args)
+    tick(store)
+    key = {"project": "project", "state": "state", "day": "date(created, 'unixepoch', 'localtime')",
+           "name": "name"}.get(args.by)
+    where, params = "kind='task'", []
+    if args.project:
+        where += " AND project=?"
+        params.append(args.project)
+    if args.since:
+        from .util import parse_duration
+        where += " AND created >= ?"
+        params.append(time.time() - parse_duration(args.since))
+    if args.by == "tag":
+        rows = store.db.execute(
+            f"SELECT j.value AS k, COUNT(*) n, SUM(state='succeeded') ok, SUM(state IN ('failed','failed_to_start','timed_out','lost')) bad,"
+            f" SUM(cpu_s) cpu, SUM(CASE WHEN started IS NOT NULL THEN COALESCE(ended, strftime('%s','now')) - started END) wall"
+            f" FROM jobs, json_each(jobs.tags) j WHERE {where} GROUP BY k ORDER BY k", params).fetchall()
+    else:
+        rows = store.db.execute(
+            f"SELECT {key} AS k, COUNT(*) n, SUM(state='succeeded') ok, SUM(state IN ('failed','failed_to_start','timed_out','lost')) bad,"
+            f" SUM(cpu_s) cpu, SUM(CASE WHEN started IS NOT NULL THEN COALESCE(ended, strftime('%s','now')) - started END) wall"
+            f" FROM jobs WHERE {where} GROUP BY k ORDER BY k", params).fetchall()
+    data = [{"key": r["k"], "jobs": r["n"], "succeeded": r["ok"] or 0, "failed": r["bad"] or 0,
+             "cpu_hours": round((r["cpu"] or 0) / 3600, 4), "wall_hours": round((r["wall"] or 0) / 3600, 4)}
+            for r in rows]
+    if args.json:
+        print(json.dumps(data))
+        return 0
+    head = (args.by.upper(), "JOBS", "OK", "FAILED", "CPU-H", "WALL-H")
+    table = [(str(d["key"]), str(d["jobs"]), str(d["succeeded"]), str(d["failed"]),
+              f"{d['cpu_hours']:.3f}", f"{d['wall_hours']:.3f}") for d in data]
+    widths = [max(len(head[i]), *(len(t[i]) for t in table)) if table else len(head[i]) for i in range(len(head))]
+    print("  ".join(h.ljust(w) for h, w in zip(head, widths)))
+    for t in table:
+        print("  ".join(c.ljust(w) for c, w in zip(t, widths)))
+    return 0
+
+
+# --------------------------------------------------------------------------- doctor / tick / reindex
+
+
+def cmd_doctor(args) -> int:
+    from .doctor import facts, report
+
+    f = facts(_store(args))
+    if args.json:
+        print(json.dumps(f, indent=1))
+        return 0
+    lines, status = report(f)
+    print("\n".join(lines))
+    return status
+
+
+def cmd_tick(args) -> int:
+    from .scheduler import tick
+
+    res = tick(_store(args))
+    if not args.quiet and (res["launched"] or res["ruled_out"]):
+        print(f"launched {res['launched']} ruled out {res['ruled_out']}")
+    return 0
+
+
+def cmd_reindex(args) -> int:
+    n = _store(args).reindex()
+    print(f"reindexed {n} jobs")
+    return 0
+
+
+# --------------------------------------------------------------------------- parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="nodus",
+        description="Project-oriented job manager and process monitor for shared Linux servers.",
+        epilog="Run `nodus <command> -h` for details. Docs: https://github.com/manuelblancovalentin/nodus",
+    )
+    p.add_argument("--version", action="version", version=f"nodus {__version__}")
+    p.add_argument("--home", help="store directory (default: $NODUS_HOME or ~/.local/state/nodus)")
+    sub = p.add_subparsers(dest="cmd", metavar="COMMAND")
+
+    def submit_parser(name, help_, wait_default):
+        sp = sub.add_parser(name, help=help_, description=help_ + (
+            "\n\nWith no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml"
+            "\n\nConditions (--when) combine ok(ID), failed(ID), done(ID), started(ID), after(\"HH:MM\"),"
+            " before(...), with &&, ||, ^ (xor), ! and parentheses."), formatter_class=argparse.RawDescriptionHelpFormatter)
+        sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
+        sp.add_argument("-n", "--name", help="job name")
+        sp.add_argument("-t", "--tag", action="append", default=[], help="tag (repeatable)")
+        sp.add_argument("--when", action="append", default=[], metavar="COND",
+                        help="launch condition, e.g. 'ok(12) && (failed(13) || done(14))' (repeatable: ANDed)")
+        sp.add_argument("--after", action="append", default=[], metavar="ID", help="start after job ID succeeds (= ok(ID))")
+        sp.add_argument("--after-any", action="append", default=[], metavar="ID", help="start after job ID ends either way")
+        sp.add_argument("--after-fail", action="append", default=[], metavar="ID", help="start only if job ID fails")
+        sp.add_argument("--shell", action="store_true", help="run the command line through /bin/sh -c")
+        sp.add_argument("--time-limit", metavar="DUR", help="stop the job after DUR (90s, 15m, 2h, 1d)")
+        sp.add_argument("--grace", type=float, default=30.0, metavar="SEC", help="seconds between SIGTERM and SIGKILL (default 30)")
+        sp.add_argument("--tier", choices=["auto", "systemd", "detached"], help="isolation tier (default: auto)")
+        sp.add_argument("--allow-daemons", action="store_true", help="do not kill processes the job leaves behind")
+        sp.add_argument("--cwd", help="working directory (default: current)")
+        sp.add_argument("--max-parallel", type=int, help="flows: at most N tasks running at once")
+        sp.add_argument("--wait", action="store_true", default=wait_default, help="wait and exit with the job's exit code")
+        sp.add_argument("--json", action="store_true", help="machine-readable output")
+        sp.add_argument("-q", "--quiet", action="store_true")
+        sp.add_argument("command", nargs=argparse.REMAINDER, help="command and arguments (use -- before it)")
+        sp.set_defaults(func=cmd_submit)
+
+    submit_parser("submit", "submit a command or a flow; prints the job id", False)
+    submit_parser("run", "submit a command and wait for it (exit code is the job's)", True)
+
+    sp = sub.add_parser("ls", help="list jobs")
+    sp.add_argument("-p", "--project")
+    sp.add_argument("-s", "--state", help="comma-separated states, or 'active'")
+    sp.add_argument("-t", "--tag")
+    sp.add_argument("-a", "--all", action="store_true", help="include tasks of flows")
+    sp.add_argument("-n", "--limit", type=int, default=50)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_ls)
+
+    sp = sub.add_parser("show", help="details, evidence and provenance of a job")
+    sp.add_argument("id")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_show)
+
+    sp = sub.add_parser("tree", help="dependency graph of a flow, or of the jobs connected to a job")
+    sp.add_argument("id")
+    sp.add_argument("--no-conditions", action="store_true", help="do not print multi-dependency conditions")
+    sp.set_defaults(func=cmd_tree)
+
+    sp = sub.add_parser("logs", help="print (or follow) a job's output")
+    sp.add_argument("id")
+    sp.add_argument("-f", "--follow", action="store_true")
+    sp.add_argument("-n", "--lines", type=int, metavar="N", help="only the last N lines")
+    sp.add_argument("--attempt", type=int)
+    sp.set_defaults(func=cmd_logs)
+
+    sp = sub.add_parser("wait", help="wait for jobs; exit code of the first that did not succeed")
+    sp.add_argument("ids", nargs="+")
+    sp.add_argument("--timeout", type=float)
+    sp.add_argument("--json", action="store_true")
+    sp.add_argument("-q", "--quiet", action="store_true")
+    sp.set_defaults(func=cmd_wait)
+
+    sp = sub.add_parser("cancel", help="cancel jobs or flows (whole process tree)")
+    sp.add_argument("ids", nargs="+")
+    sp.set_defaults(func=cmd_cancel)
+
+    sp = sub.add_parser("rerun", help="start a new attempt of a finished job")
+    sp.add_argument("id")
+    sp.add_argument("--wait", action="store_true")
+    sp.set_defaults(func=cmd_rerun)
+
+    sp = sub.add_parser("resolve", help="record what really happened to a lost/unknown job")
+    sp.add_argument("id")
+    sp.add_argument("--as", dest="as_state", required=True, choices=sorted(S.RESOLVE_TARGETS))
+    sp.add_argument("--note")
+    sp.set_defaults(func=cmd_resolve)
+
+    sp = sub.add_parser("stats", help="usage: jobs, CPU-hours and wall-hours")
+    sp.add_argument("--by", choices=["project", "tag", "day", "state", "name"], default="project")
+    sp.add_argument("-p", "--project")
+    sp.add_argument("--since", metavar="DUR", help="only jobs submitted in the last DUR (e.g. 7d)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_stats)
+
+    sp = sub.add_parser("doctor", help="check this machine and report the isolation tier")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_doctor)
+
+    sp = sub.add_parser("tick", help="run one admission pass (normally automatic)")
+    sp.add_argument("-q", "--quiet", action="store_true")
+    sp.set_defaults(func=cmd_tick)
+
+    sp = sub.add_parser("reindex", help="rebuild the index from the job files")
+    sp.set_defaults(func=cmd_reindex)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 2
+    try:
+        return args.func(args) or 0
+    except BrokenPipeError:
+        return 0
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

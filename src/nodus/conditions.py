@@ -1,0 +1,362 @@
+"""Launch conditions: boolean expressions over other jobs' states and over time.
+
+Grammar::
+
+    expr  := or
+    or    := xor (('||' | 'or') xor)*
+    xor   := and (('^' | 'xor') and)*
+    and   := not (('&&' | 'and') not)*
+    not   := ('!' | 'not') not | atom
+    atom  := '(' expr ')' | 'true' | 'false' | FUNC '(' arg ')'
+    FUNC  := ok | succeeded | failed | done | ended | finished | started | after | before
+    arg   := job id (12) | task name in a flow (prep, "train[lr=0.1]") | time string ("02:00")
+
+Evaluation uses Kleene three-valued logic: every atom is True, False, or None (not decided
+yet). A job launches when its condition is True and is ruled out (``dependency_failed``) when
+it is False; while it is None the job waits. ``ok(a) || ok(b)`` therefore fires as soon as
+either succeeds, and ``ok(a) && ok(b)`` gives up as soon as either fails. ``a ^ b`` (exclusive
+or) is decided only once both sides are. Precedence, tightest first: ``!``, ``&&``, ``^``, ``||``.
+
+Atoms over job states:
+
+========= ==================================== ======================================
+atom      True when                            False when
+========= ==================================== ======================================
+ok        the job succeeded                    it ended any other way
+failed    it ended without success             it succeeded
+done      it ended (any terminal state)        never
+started   it was launched                      it ended without ever being launched
+========= ==================================== ======================================
+
+Time atoms: ``after(T)`` is None before T and True from T on; ``before(T)`` is True before T and
+False from T on. T is an absolute time ("2026-12-11 02:00", "2026-12-11T02:00") or a time of
+day ("02:00", the next occurrence after submission), resolved to epoch seconds at submit time.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from . import states as S
+
+JOB_FUNCS = {"ok": "ok", "succeeded": "ok", "failed": "failed", "done": "done", "ended": "done",
+             "finished": "done", "started": "started"}
+TIME_FUNCS = {"after", "before"}
+
+
+class ConditionError(ValueError):
+    pass
+
+
+# --------------------------------------------------------------------------- AST
+
+
+@dataclass(frozen=True)
+class Const:
+    value: bool
+
+
+@dataclass(frozen=True)
+class JobAtom:
+    func: str  # ok | failed | done | started
+    ref: str  # job id as text, or a task name before resolution
+
+
+@dataclass(frozen=True)
+class TimeAtom:
+    func: str  # after | before
+    when: float  # epoch seconds
+
+
+@dataclass(frozen=True)
+class Not:
+    arg: object
+
+
+@dataclass(frozen=True)
+class And:
+    args: tuple
+
+
+@dataclass(frozen=True)
+class Or:
+    args: tuple
+
+
+@dataclass(frozen=True)
+class Xor:
+    args: tuple
+
+
+# --------------------------------------------------------------------------- parsing
+
+_TOKEN = re.compile(
+    r"\s*(?:(?P<op>&&|\|\||\^|!|\(|\))|(?P<str>\"[^\"]*\"|'[^']*')|(?P<word>[A-Za-z0-9_.:\-\[\]=*/+@]+))"
+)
+
+
+def _tokens(text: str) -> list[str]:
+    out, pos = [], 0
+    text = text.strip()
+    while pos < len(text):
+        m = _TOKEN.match(text, pos)
+        if not m or m.end() == pos:
+            raise ConditionError(f"unexpected character at {pos}: {text[pos:pos + 10]!r}")
+        tok = m.group("op") or m.group("str") or m.group("word")
+        out.append(tok)
+        pos = m.end()
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    return out
+
+
+class _Parser:
+    def __init__(self, text: str, now: float):
+        self.toks = _tokens(text)
+        self.i = 0
+        self.now = now
+        self.text = text
+
+    def peek(self):
+        return self.toks[self.i] if self.i < len(self.toks) else None
+
+    def take(self, expected: str | None = None):
+        tok = self.peek()
+        if tok is None or (expected is not None and tok != expected):
+            raise ConditionError(f"expected {expected or 'more input'!r} in condition {self.text!r}")
+        self.i += 1
+        return tok
+
+    def parse(self):
+        if not self.toks:
+            raise ConditionError("empty condition")
+        node = self.or_()
+        if self.peek() is not None:
+            raise ConditionError(f"unexpected {self.peek()!r} in condition {self.text!r}")
+        return node
+
+    def or_(self):
+        args = [self.xor_()]
+        while self.peek() in ("||", "or"):
+            self.take()
+            args.append(self.xor_())
+        return args[0] if len(args) == 1 else Or(tuple(args))
+
+    def xor_(self):
+        args = [self.and_()]
+        while self.peek() in ("^", "xor"):
+            self.take()
+            args.append(self.and_())
+        return args[0] if len(args) == 1 else Xor(tuple(args))
+
+    def and_(self):
+        args = [self.not_()]
+        while self.peek() in ("&&", "and"):
+            self.take()
+            args.append(self.not_())
+        return args[0] if len(args) == 1 else And(tuple(args))
+
+    def not_(self):
+        if self.peek() in ("!", "not"):
+            self.take()
+            return Not(self.not_())
+        return self.atom()
+
+    def atom(self):
+        tok = self.take()
+        if tok == "(":
+            node = self.or_()
+            self.take(")")
+            return node
+        low = tok.lower()
+        if low in ("true", "false"):
+            return Const(low == "true")
+        if low in JOB_FUNCS or low in TIME_FUNCS:
+            self.take("(")
+            arg = self.take()
+            if arg in ("(", ")", "&&", "||", "^", "!"):
+                raise ConditionError(f"{tok}() needs an argument")
+            self.take(")")
+            arg = arg[1:-1] if arg[:1] in "\"'" else arg
+            if low in TIME_FUNCS:
+                return TimeAtom(low, parse_time(arg, self.now))
+            return JobAtom(JOB_FUNCS[low], arg)
+        raise ConditionError(
+            f"unknown term {tok!r} in condition {self.text!r}; use ok(), failed(), done(), started(), after(), before(), "
+            "&&, ||, ^, ! and parentheses"
+        )
+
+
+def parse(text: str, now: float | None = None):
+    return _Parser(text, time.time() if now is None else now).parse()
+
+
+def parse_time(text: str, now: float) -> float:
+    t = text.strip()
+    if re.fullmatch(r"\d+(\.\d+)?", t) and float(t) > 1e9:
+        return float(t)  # already epoch seconds (normalised form)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(t, fmt).timestamp()
+        except ValueError:
+            pass
+    for fmt in ("%H:%M:%S", "%H:%M"):
+        try:
+            tod = datetime.strptime(t, fmt).time()
+        except ValueError:
+            continue
+        base = datetime.fromtimestamp(now)
+        cand = datetime.combine(base.date(), tod)
+        if cand.timestamp() <= now:
+            cand += timedelta(days=1)
+        return cand.timestamp()
+    raise ConditionError(f"cannot parse time {text!r} (use 'HH:MM', 'YYYY-MM-DD HH:MM' or ISO 8601)")
+
+
+# --------------------------------------------------------------------------- transforms
+
+
+def resolve(node, resolver):
+    """Replace JobAtom refs using *resolver(ref) -> list[int]* (a name may expand to many jobs,
+    meaning all of them). Raises ConditionError for unknown refs."""
+    if isinstance(node, JobAtom):
+        ids = resolver(node.ref)
+        if not ids:
+            raise ConditionError(f"unknown job {node.ref!r} in condition")
+        atoms = tuple(JobAtom(node.func, str(i)) for i in ids)
+        return atoms[0] if len(atoms) == 1 else And(atoms)
+    if isinstance(node, Not):
+        return Not(resolve(node.arg, resolver))
+    if isinstance(node, (And, Or, Xor)):
+        return type(node)(tuple(resolve(a, resolver) for a in node.args))
+    return node
+
+
+def job_atoms(node) -> list[JobAtom]:
+    if isinstance(node, JobAtom):
+        return [node]
+    if isinstance(node, Not):
+        return job_atoms(node.arg)
+    if isinstance(node, (And, Or, Xor)):
+        return [a for x in node.args for a in job_atoms(x)]
+    return []
+
+
+def time_atoms(node) -> list[TimeAtom]:
+    if isinstance(node, TimeAtom):
+        return [node]
+    if isinstance(node, Not):
+        return time_atoms(node.arg)
+    if isinstance(node, (And, Or, Xor)):
+        return [a for x in node.args for a in time_atoms(x)]
+    return []
+
+
+_SEP = {And: " && ", Or: " || ", Xor: " ^ "}
+
+
+def unparse(node, top: bool = True) -> str:
+    if isinstance(node, Const):
+        return "true" if node.value else "false"
+    if isinstance(node, JobAtom):
+        return f"{node.func}({node.ref})"
+    if isinstance(node, TimeAtom):
+        return f"{node.func}({node.when:.0f})"
+    if isinstance(node, Not):
+        return "!" + unparse(node.arg, False)
+    s = _SEP[type(node)].join(unparse(a, False) for a in node.args)
+    return s if top else f"({s})"
+
+
+def pretty(node, top: bool = True) -> str:
+    """Human form: like unparse, but with readable times."""
+    if isinstance(node, TimeAtom):
+        return f'{node.func}("{datetime.fromtimestamp(node.when):%Y-%m-%d %H:%M}")'
+    if isinstance(node, Not):
+        return "!" + pretty(node.arg, False)
+    if isinstance(node, (And, Or, Xor)):
+        s = _SEP[type(node)].join(pretty(a, False) for a in node.args)
+        return s if top else f"({s})"
+    return unparse(node, top)
+
+
+# --------------------------------------------------------------------------- evaluation
+
+
+def atom_value(func: str, state: str, launched: bool) -> bool | None:
+    terminal = state in S.TERMINAL
+    if func == "started":
+        if launched:
+            return True
+        return False if terminal else None
+    if not terminal:
+        return None
+    if func == "done":
+        return True
+    ok = state == S.SUCCEEDED
+    return ok if func == "ok" else not ok
+
+
+def evaluate(node, lookup, now: float | None = None):
+    """Kleene evaluation. *lookup(job_id:int) -> (state, launched: bool)*."""
+    now = time.time() if now is None else now
+    if isinstance(node, Const):
+        return node.value
+    if isinstance(node, JobAtom):
+        state, launched = lookup(int(node.ref))
+        return atom_value(node.func, state, launched)
+    if isinstance(node, TimeAtom):
+        if node.func == "after":
+            return True if now >= node.when else None
+        return now < node.when
+    if isinstance(node, Not):
+        v = evaluate(node.arg, lookup, now)
+        return None if v is None else not v
+    vals = [evaluate(a, lookup, now) for a in node.args]
+    if isinstance(node, Xor):
+        if any(v is None for v in vals):
+            return None
+        return sum(vals) % 2 == 1
+    if isinstance(node, And):
+        if any(v is False for v in vals):
+            return False
+        return True if all(v is True for v in vals) else None
+    if any(v is True for v in vals):
+        return True
+    return False if all(v is False for v in vals) else None
+
+
+def blames_failure(node, lookup) -> bool:
+    """True if the condition is false because a job it needed to succeed did not:
+    some ok(x) atom that is False in a position where it counts positively."""
+
+    def go(n, positive):
+        if isinstance(n, JobAtom):
+            if n.func != "ok" or not positive:
+                return False
+            return atom_value("ok", *lookup(int(n.ref))) is False
+        if isinstance(n, Not):
+            return go(n.arg, not positive)
+        if isinstance(n, (And, Or, Xor)):
+            return any(go(a, positive) for a in n.args)
+        return False
+
+    return go(node, True)
+
+
+def explain(node, lookup, now: float | None = None) -> str:
+    """Condition annotated with each atom's current value, for `nodus show`/`tree`."""
+    mark = {True: "✓", False: "✗", None: "…"}
+
+    def go(n, top):
+        if isinstance(n, (JobAtom, TimeAtom, Const)):
+            return f"{pretty(n)}{mark[evaluate(n, lookup, now)]}"
+        if isinstance(n, Not):
+            return "!" + go(n.arg, False)
+        s = _SEP[type(n)].join(go(a, False) for a in n.args)
+        return s if top else f"({s})"
+
+    return go(node, True)

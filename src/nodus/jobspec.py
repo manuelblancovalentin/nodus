@@ -1,0 +1,330 @@
+"""Turning user input into job specs: single commands and flow files.
+
+A **flow** is one job whose children are tasks with conditions between them. It is read from
+stdin (``nodus submit < flow.toml``, ``generate.py | nodus submit``) in TOML or JSON::
+
+    name = "sweep-v3"            # flow name (optional)
+    project = "wsbmr"            # optional; default: NODUS_PROJECT, git repo name, "default"
+    max_parallel = 8             # at most 8 tasks of this flow running at once (optional)
+
+    [defaults]                   # applied to every task (each task may override)
+    cwd = "."                    # relative to the directory nodus submit runs in
+    time_limit = "2h"
+    tags = ["sweep"]
+
+    [[task]]
+    name = "prep"
+    cmd = ["python", "prep.py"]  # a list runs directly; a string runs through /bin/sh -c
+
+    [[task]]
+    name = "train"
+    cmd = "python train.py --lr {lr} --seed {seed}"
+    matrix = { lr = [0.1, 0.01], seed = [1, 2] }   # 4 tasks: train[lr=0.1,seed=1], ...
+    after = ["prep"]                               # shorthand for when = "ok(prep)"
+
+    [[task]]
+    name = "report"
+    cmd = ["python", "report.py"]
+    when = "done(train) && !failed(prep)"          # any condition; names may be groups
+
+A name that expands to several tasks (a matrix) means all of them in conditions.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import re
+import shlex
+import time
+
+from . import conditions as C
+from . import provenance
+from . import states as S
+from .util import parse_duration
+
+NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+class SubmitError(ValueError):
+    pass
+
+
+def default_project(cwd: str) -> str:
+    if os.environ.get("NODUS_PROJECT"):
+        return os.environ["NODUS_PROJECT"]
+    g = provenance._git(cwd, "rev-parse", "--show-toplevel")
+    return os.path.basename(g) if g else "default"
+
+
+def _duration(v) -> float | None:
+    if v is None or v == "":
+        return None
+    return float(v) if isinstance(v, (int, float)) else parse_duration(str(v))
+
+
+def command_argv(cmd, shell: bool) -> tuple[list[str], str]:
+    """Return (argv, display string)."""
+    if isinstance(cmd, str):
+        return ["/bin/sh", "-c", cmd], cmd
+    if not cmd or not all(isinstance(a, str) for a in cmd):
+        raise SubmitError("a command must be a non-empty string or list of strings")
+    if shell:
+        text = " ".join(cmd)
+        return ["/bin/sh", "-c", text], text
+    return list(cmd), shlex.join(cmd)
+
+
+def build_condition(when: list[str], after: list[tuple[str, str]], resolver) -> str | None:
+    for w in when:  # parse each on its own first: errors then point at the user's own text
+        C.parse(w)
+    parts = [f"({w})" for w in when] + [f"{func}({ref})" for func, ref in after]
+    if not parts:
+        return None
+    node = C.resolve(C.parse(" && ".join(parts)), resolver)
+    return C.unparse(node)
+
+
+def deps_of(cond: str | None) -> list[dict]:
+    if not cond:
+        return []
+    seen, out = set(), []
+    for a in C.job_atoms(C.parse(cond)):
+        key = (int(a.ref), a.func)
+        if key not in seen:
+            seen.add(key)
+            out.append({"job": int(a.ref), "type": a.func})
+    return out
+
+
+def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
+              grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
+              env_overrides=None, git_cache=None) -> dict:
+    if name is not None and not NAME_RE.match(name.split("[", 1)[0]):
+        raise SubmitError(f"invalid name {name!r}: use letters, digits, '_', '.', '-'")
+    return {
+        "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project,
+        "name": name, "tags": list(tags), "when": when, "deps": deps_of(when),
+        "time_limit": time_limit, "grace": grace, "tier": tier, "allow_daemons": allow_daemons,
+        "parent": parent, "key": key, "env_overrides": env_overrides or {},
+        "provenance": provenance.capture(argv, cwd, env or {}, git_cache),
+    }
+
+
+def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None, tags=(),
+                   when=(), after=(), time_limit=None, grace=30.0, tier=None,
+                   allow_daemons=False, env=None) -> int:
+    """Submit one command. Returns its job id (the job may wait for its condition)."""
+    from .scheduler import schedule_tick, tick
+
+    cwd = os.path.abspath(cwd or os.getcwd())
+    env = dict(os.environ if env is None else env)
+    argv, display = command_argv(cmd, shell)
+
+    def resolver(ref: str):
+        if not ref.isdigit() or not store.exists(int(ref)):
+            raise C.ConditionError(f"no such job: {ref}" + ("" if ref.isdigit() else " (use a job id)"))
+        return [int(ref)]
+
+    cond = build_condition(list(when), list(after), resolver)
+    spec = task_spec(argv=argv, display=display, cwd=cwd, project=project or default_project(cwd),
+                     name=name, tags=tags, when=cond, time_limit=_duration(time_limit),
+                     grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env)
+    jid = store.create_job(spec, env=env)
+    for t in C.time_atoms(C.parse(cond)) if cond else []:
+        if t.when > time.time():
+            schedule_tick(store, t.when)
+    tick(store)
+    return jid
+
+
+# --------------------------------------------------------------------------- flows
+
+
+def parse_flow_text(text: str) -> dict:
+    stripped = text.lstrip()
+    if not stripped:
+        raise SubmitError("empty flow on stdin")
+    data = None
+    if stripped[0] == "{" or (stripped[0] == "[" and not stripped.startswith("[[")
+                              and not re.match(r"\[\s*[A-Za-z_][\w.-]*\s*\]", stripped)):
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise SubmitError(f"invalid JSON flow: {e}") from None
+    if data is None:
+        try:
+            import tomllib  # Python 3.11+
+        except ImportError:  # pragma: no cover - 3.10
+            try:
+                import tomli as tomllib  # type: ignore
+            except ImportError:
+                raise SubmitError("TOML flows need Python 3.11+ or `pip install tomli`; JSON works everywhere") from None
+        try:
+            data = tomllib.loads(text)
+        except Exception as e:  # noqa: BLE001
+            raise SubmitError(f"invalid TOML flow: {e}") from None
+    if isinstance(data, list):
+        data = {"task": data}
+    if not isinstance(data, dict):
+        raise SubmitError("a flow must be a table/object with a 'task' list")
+    tasks = data.get("task", data.get("tasks"))
+    if not isinstance(tasks, list) or not tasks:
+        raise SubmitError("a flow needs at least one [[task]]")
+    return data
+
+
+_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _fmt_value(v) -> str:
+    return json.dumps(v) if isinstance(v, (dict, list)) else str(v)
+
+
+def _substitute(obj, values: dict):
+    if isinstance(obj, str):
+        return _PLACEHOLDER.sub(lambda m: _fmt_value(values[m.group(1)]) if m.group(1) in values else m.group(0), obj)
+    if isinstance(obj, list):
+        return [_substitute(x, values) for x in obj]
+    return obj
+
+
+def expand_tasks(data: dict) -> list[dict]:
+    """Expand matrices. Returns tasks with keys: key, group, cmd, when-sources, options."""
+    defaults = data.get("defaults", {}) or {}
+    out, groups = [], {}
+    allowed = {"name", "cmd", "after", "after_any", "after_fail", "when", "matrix", "cwd", "time_limit",
+               "grace", "tags", "env", "tier", "allow_daemons", "shell"}
+    for i, t in enumerate(data.get("task", data.get("tasks"))):
+        if not isinstance(t, dict):
+            raise SubmitError(f"task #{i + 1} must be a table")
+        unknown = set(t) - allowed
+        if unknown:
+            raise SubmitError(f"task #{i + 1}: unknown field(s) {sorted(unknown)}")
+        name = t.get("name") or f"task{i + 1}"
+        if not NAME_RE.match(name):
+            raise SubmitError(f"invalid task name {name!r}: use letters, digits, '_', '.', '-'")
+        if name in groups:
+            raise SubmitError(f"duplicate task name {name!r}")
+        if "cmd" not in t:
+            raise SubmitError(f"task {name!r} has no cmd")
+        merged = {**defaults, **t}
+        merged["tags"] = list(defaults.get("tags", [])) + [x for x in t.get("tags", []) if x not in defaults.get("tags", [])]
+        merged["env"] = {**defaults.get("env", {}), **t.get("env", {})}
+        matrix = t.get("matrix") or {}
+        if not isinstance(matrix, dict) or not all(isinstance(v, list) and v for v in matrix.values()):
+            raise SubmitError(f"task {name!r}: matrix must map names to non-empty lists")
+        combos = [dict(zip(matrix, vals)) for vals in itertools.product(*matrix.values())] if matrix else [{}]
+        keys = []
+        for combo in combos:
+            key = name if not combo else name + "[" + ",".join(f"{k}={_fmt_value(v)}" for k, v in combo.items()) + "]"
+            keys.append(key)
+            out.append({**merged, "key": key, "group": name, "cmd": _substitute(merged["cmd"], combo),
+                        "env": {k: _substitute(v, combo) for k, v in merged["env"].items()}, "params": combo})
+        groups[name] = keys
+    return out, groups
+
+
+def submit_flow(store, text: str, *, cwd=None, project=None, name=None, tier=None, env=None,
+                max_parallel=None) -> int:
+    from .scheduler import schedule_tick, tick
+
+    data = parse_flow_text(text)
+    cwd = os.path.abspath(cwd or os.getcwd())
+    env = dict(os.environ if env is None else env)
+    tasks, groups = expand_tasks(data)
+    by_key = {t["key"]: t for t in tasks}
+
+    def names_for(ref: str) -> list[str]:
+        if ref in groups:
+            return groups[ref]
+        if ref in by_key:
+            return [ref]
+        raise C.ConditionError(f"unknown task {ref!r} in condition")
+
+    # Parse every condition against task keys, then check the graph is acyclic.
+    parsed: dict[str, object] = {}
+    edges: dict[str, set[str]] = {}
+    for t in tasks:
+        parts = []
+        if t.get("when"):
+            parts.append(f"({t['when']})")
+        for field, func in (("after", "ok"), ("after_any", "done"), ("after_fail", "failed")):
+            refs = t.get(field) or []
+            if isinstance(refs, str):
+                refs = [refs]
+            parts += [f"{func}({r})" for r in refs]
+        if parts:
+            try:
+                node = C.resolve(C.parse(" && ".join(parts)), names_for)
+            except C.ConditionError as e:
+                raise SubmitError(f"task {t['key']!r}: {e}") from None
+            # resolve() above maps names -> keys; JobAtom.ref now holds keys
+            parsed[t["key"]] = node
+            edges[t["key"]] = {a.ref for a in C.job_atoms(node)}
+        else:
+            edges[t["key"]] = set()
+        if t["key"] in edges[t["key"]]:
+            raise SubmitError(f"task {t['key']!r} depends on itself")
+    order = _toposort(edges)
+
+    project = project or data.get("project") or default_project(cwd)
+    flow_name = name or data.get("name")
+    mp = max_parallel if max_parallel is not None else data.get("max_parallel")
+    git_cache: dict = {}
+    with store.lock():
+        flow_id = store.create_job({
+            "kind": "flow", "project": project, "name": flow_name, "tags": data.get("tags", []),
+            "display": f"flow: {len(tasks)} tasks", "max_parallel": mp, "cwd": cwd,
+            "provenance": provenance.capture([], cwd, env, git_cache), "source": text,
+        }, env=env)
+        ids: dict[str, int] = {}
+        for key in order:
+            t = by_key[key]
+            shell = bool(t.get("shell")) or isinstance(t["cmd"], str)
+            argv, display = command_argv(t["cmd"], shell)
+            tcwd = os.path.abspath(os.path.join(cwd, t.get("cwd") or "."))
+            cond = None
+            if key in parsed:
+                node = C.resolve(parsed[key], lambda k: [ids[k]])
+                cond = C.unparse(node)
+            spec = task_spec(argv=argv, display=display, cwd=tcwd, project=project, name=key,
+                             tags=t.get("tags", []), when=cond, time_limit=_duration(t.get("time_limit")),
+                             grace=float(t.get("grace", 30)), tier=t.get("tier") or tier,
+                             allow_daemons=bool(t.get("allow_daemons", False)), env=env,
+                             parent=flow_id, key=key, env_overrides=t.get("env") or {},
+                             git_cache=git_cache)
+            spec["params"] = t.get("params") or {}
+            ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
+            for ta in C.time_atoms(parsed[key]) if key in parsed else []:
+                if ta.when > time.time():
+                    schedule_tick(store, ta.when)
+        store.refresh(flow_id)
+    tick(store)
+    return flow_id
+
+
+def _toposort(edges: dict[str, set[str]]) -> list[str]:
+    indeg = {k: len(v) for k, v in edges.items()}
+    users: dict[str, list[str]] = {k: [] for k in edges}
+    for k, deps in edges.items():
+        for d in deps:
+            users[d].append(k)
+    ready = [k for k in edges if indeg[k] == 0]
+    order = []
+    while ready:
+        k = ready.pop(0)
+        order.append(k)
+        for u in users[k]:
+            indeg[u] -= 1
+            if indeg[u] == 0:
+                ready.append(u)
+    if len(order) != len(edges):
+        cyc = sorted(k for k in edges if indeg[k] > 0)
+        raise SubmitError(f"the flow has a dependency cycle among: {', '.join(cyc[:10])}")
+    return order
+
+
+def is_terminal(state: str) -> bool:
+    return state in S.TERMINAL

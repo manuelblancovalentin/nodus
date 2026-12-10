@@ -1,0 +1,85 @@
+import json
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+from nodus import launch as L
+from nodus.store import Store
+
+HAS_SYSTEMD = L.systemd_available()
+
+TIERS = ["detached"] + (["systemd"] if HAS_SYSTEMD else [])
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    h = tmp_path / "store"
+    monkeypatch.setenv("NODUS_HOME", str(h))
+    monkeypatch.delenv("NODUS_INDEX_DIR", raising=False)
+    monkeypatch.delenv("NODUS_TIER", raising=False)
+    monkeypatch.setenv("NODUS_PROJECT", "test")
+    yield str(h)
+    _cleanup(str(h))
+
+
+def _cleanup(h: str) -> None:
+    """Never leave units or processes behind: stop this store's units, kill its shims."""
+    meta = os.path.join(h, "store.json")
+    if not os.path.exists(meta):
+        return
+    sid = json.load(open(meta))["store_id"]
+    if HAS_SYSTEMD:
+        subprocess.run(["systemctl", "--user", "stop", f"nodus-{sid}-*"], capture_output=True, timeout=60)
+        subprocess.run(["systemctl", "--user", "reset-failed", f"nodus-{sid}-*"], capture_output=True, timeout=30)
+    from nodus import api
+
+    st = Store(h)
+    st.refresh_active()
+    active = [r["id"] for r in st.db.execute("SELECT id FROM jobs WHERE kind='task' AND state IN "
+                                             "('starting','running','stopping','running_unsupervised')")]
+    if active:
+        api.cancel(active, st)
+        try:
+            api.wait(active, st, timeout=20)
+        except TimeoutError:
+            pass
+    st.close()
+
+
+@pytest.fixture
+def store(home):
+    st = Store(home)
+    yield st
+    st.close()
+
+
+def nodus(*args, home=None, input=None, check=False, timeout=120):
+    env = dict(os.environ)
+    if home:
+        env["NODUS_HOME"] = home
+    r = subprocess.run([sys.executable, "-m", "nodus.cli", *args], capture_output=True, text=True,
+                       input=input, env=env, timeout=timeout)
+    if check and r.returncode != 0:
+        raise AssertionError(f"nodus {args} -> {r.returncode}\n{r.stdout}\n{r.stderr}")
+    return r
+
+
+def wait_for(pred, timeout=15.0, step=0.05):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        v = pred()
+        if v:
+            return v
+        time.sleep(step)
+    raise AssertionError("condition not reached in time")
+
+
+def proc_alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except OSError:
+        return False
