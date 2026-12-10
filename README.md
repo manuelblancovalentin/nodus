@@ -1,12 +1,28 @@
-<img src="imgs/logo.png" alt="nodus" width="160"/>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/logo.png" alt="nodus" width="140"/>
+</p>
 
-# nodus
+<h1 align="center">nodus</h1>
 
-**A project-oriented job manager and process monitor for shared Linux servers. No root, no daemon.**
+<p align="center">
+  <b>A job manager and live process monitor for shared Linux servers.</b><br/>
+  No root. No daemon. Every job supervised, accounted for and remembered.
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/nodus/"><img src="https://img.shields.io/pypi/v/nodus?include_prereleases" alt="PyPI"/></a>
+  <a href="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml"><img src="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"/>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/demo-watch.gif" alt="The nodus monitor panel: a live tree of projects, flows and jobs with CPU and memory, streaming logs, process trees and dependency graphs" width="100%"/>
+</p>
 
 You run many long jobs on a machine you share and don't administer: parameter sweeps, training runs,
-simulations, EDA tool flows. nodus runs them, keeps them alive after you log out, and keeps a durable
-record you can query at any later moment:
+simulations, EDA tool flows. nodus runs them, keeps them alive after you log out, shows them live,
+and keeps a durable record you can query at any later moment:
 
 - **What exactly ran:** command, working directory, interpreter, git commit and dirty state, captured
   automatically.
@@ -14,32 +30,45 @@ record you can query at any later moment:
   wall time.
 - **What happened:** an evidence-based state per attempt. After a crash or a reboot nodus says `lost`
   or `running_unsupervised`. It never guesses `failed` or `succeeded`.
-- **What runs next:** jobs start when a **condition** over other jobs (and time) becomes true.
-  Whole graphs of jobs can be submitted as one *flow* through stdin.
+- **What runs next:** jobs start when a **condition** over other jobs (and time) becomes true, in
+  **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
+  *flow*.
 
 > **Status: alpha (0.2.0a1), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
+**Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
+[Referring to jobs](#referring-to-jobs) · [Conditions](#conditions-jobs-that-start-on-logic) ·
+[Flows](#flows-a-whole-graph-as-one-job) · [Slots and priorities](#slots-and-priorities) ·
+[Python API](#python-api) · [How it works](#how-it-works-short-version) · [Exit codes](#exit-codes)
+
 ## Install
 
 ```bash
-pip install nodus            # Python >= 3.10, no other dependencies
-pip install 'nodus[tui]'     # ...plus the live monitor panel (adds Textual)
+pip install nodus            # Python >= 3.10, the CLI, the Python API and the monitor panel
 nodus doctor                 # what this machine supports, and how nodus will isolate jobs
 ```
 
 ## Quick start
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/demo-cli.gif" alt="Submitting named jobs with dependencies and conditions, piping in a sweep, listing, drawing the tree and reading logs" width="85%"/>
+</p>
+
 ```bash
-nodus submit -n prep -- python prep.py         # name your jobs...
+nodus submit -n prep -- python prep.py                  # name your jobs...
 nodus submit -n train --after prep -- python train.py   # ...and refer to them by name
-nodus run -- python quick_check.py             # submit and wait; exits with the job's exit code
-nodus ls                                       # jobs, states, elapsed and CPU time
-nodus show train                               # details, evidence, provenance
-nodus logs -f train                            # follow output
-nodus cancel train                             # stops the whole process tree, daemons included
-nodus stats --by project                       # jobs, CPU-hours and wall-hours
-nodus                                          # the live monitor panel (same as `nodus watch`)
+nodus submit --when 'ok(train) || failed(prep)' -- python report.py
+nodus submit < sweep.toml                               # a whole graph, piped in
+nodus run -- python quick_check.py      # submit and wait; exits with the job's exit code
+nodus ls                                # jobs, states, elapsed and CPU time
+nodus tree sweep                        # the dependency graph
+nodus show train                        # details, evidence, provenance
+nodus logs -f train                     # follow output
+nodus cancel train                      # stops the whole process tree, daemons included
+nodus slots 8                           # at most 8 jobs at once; the rest queue by priority
+nodus stats --by project                # jobs, CPU-hours and wall-hours
+nodus                                   # the live monitor panel (same as `nodus watch`)
 ```
 
 ## The monitor panel
@@ -47,19 +76,26 @@ nodus                                          # the live monitor panel (same as
 Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to show one project,
 `-a` to start with active jobs only). It works over SSH and inside tmux.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/watch.png" alt="The monitor panel" width="100%"/>
+</p>
+
 - **Jobs table (top).** A tree: projects, then scopes, then jobs, newest first. Flows contain their
-  tasks, and a job that waits on another sits under it. Each row has its state, runtime, live CPU%,
-  memory and CPU time; projects, scopes and flows show totals and state counts.
+  tasks, and a job that waits on another sits under it. Each row has its state (`queued` when it is
+  ready but waiting for a slot), priority, runtime, live CPU%, memory and CPU time. Projects, scopes
+  and flows show totals and state counts; the header shows slot usage.
 - **Details (bottom left).** Command, working directory, PID, attempt and tier, git commit, tags,
-  live CPU and memory, and the job's condition with each part marked as met or not.
-- **Right-hand tabs.** `l` the live log with line numbers (`f` pauses following), `p` the job's
-  process tree with per-process CPU and memory, `g` the dependency graph.
+  live CPU and memory, why a job is queued, and its condition with each part marked as met or not.
+- **Right-hand tabs.** `l` the live log with line numbers (`f` pauses following), `p` the process
+  tree with per-process CPU and memory (for a flow: all its running tasks), `g` the dependency graph.
 
 | Key | Action |
 |---|---|
 | `↑` `↓`, `enter`/`space` | move, fold or unfold a branch (`+`/`-`: all) |
+| `l` `p` `g` | log, processes, graph |
 | `k` | cancel the job, flow, or every active job under a project or scope (asks first) |
 | `r` | rerun the selected finished job |
+| `]` `[` | raise or lower the priority of a waiting job (or a flow's waiting tasks) |
 | `d` | archive finished jobs (asks first; hidden, not deleted: `nodus archive --undo JOB`) |
 | `a` | active jobs only / all jobs |
 | `/`, `esc` | filter by id, name, command, project or state; clear |
@@ -176,6 +212,36 @@ flow 1 sweep-v3  succeeded  (10 tasks: 1 skipped, 9 succeeded)
       └─ [failed] ↷ 10 alert  skipped
 ```
 
+## Slots and priorities
+
+By default every job starts as soon as its condition holds. To keep a shared machine usable, cap
+how many run at once, for the whole store or per project:
+
+```bash
+nodus slots 14                 # at most 14 jobs at once (store-wide)
+nodus slots 4 -p wsbmr         # and at most 4 of project wsbmr
+nodus slots                    # pools, limits, slots in use, jobs queued
+nodus slots off -p wsbmr       # remove a limit
+```
+
+```text
+POOL                       LIMIT   IN USE   QUEUED
+store                         14       14        6
+project wsbmr                  4        4        3
+```
+
+- **Priority** (`-P N`, default 0) decides which ready job starts next: higher first, then the
+  oldest. Change it while the job waits with `nodus priority N JOB...` (or `]`/`[` in the panel).
+- **Weight** (`--slots N`, default 1) is how many slots a job takes, e.g. `--slots 4` for a job
+  that uses four cores. `--slots 0` jobs never wait for a slot.
+- **No starvation:** once a job doesn't fit, lower-priority jobs can't overtake it in that pool,
+  so a wide job is never starved by a stream of narrow ones.
+- **No preemption:** limits only gate admission. Lowering a limit never stops running jobs.
+- A job that is ready but held back shows as **`queued`**, with the reason in `nodus show` and the
+  panel (`waiting for 1 slot in the store pool (14/14 in use)`).
+- In flows, `priority` and `slots` are task fields (or `[defaults]`); `nodus submit -P 5 < flow.toml`
+  gives every task that priority. A flow's `max_parallel` still applies on top.
+
 ## How it works (short version)
 
 **There is no daemon.** Every job gets its own small supervisor process, the *shim*:
@@ -251,6 +317,9 @@ with JobManager():                                   # the store (default ~/.loc
 - **`and`/`or`/`not` and `if job:`** raise an error instead of silently ignoring the job's state.
 - **A `Job` is an `int`** (its id) with `.state`, `.wait()`, `.cancel()`, `.logs()`, `.rerun()` and
   `.children()`.
+- **Slots and priorities:** `nodus.set_slots(14)`, `nodus.set_slots(4, project="wsbmr")`,
+  `nodus.slots()`; `submit(..., priority=5, slots=2)` (also as context defaults);
+  `job.set_priority(9)` and `job.queue` (why it is waiting).
 - **Looking jobs up:** `nodus.job("prep")` (or `"wsbmr::sweep::prep"`) returns one job and `nodus.jobs(state="failed")`
   returns a list.
 
@@ -260,12 +329,12 @@ lazily loaded.
 ## Roadmap
 
 1. **Now (0.2.0a):**
-   - supervisor, ledger, evidence-based states, conditions, flows;
+   - supervisor, ledger, evidence-based states, conditions, flows, names and scopes;
+   - slot pools and priorities;
    - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `archive`,
-     `resolve`, `stats`, `doctor`;
+     `slots`, `priority`, `resolve`, `stats`, `doctor`;
    - the live monitor panel (`nodus watch`).
 2. **Next:**
-   - store-wide concurrency slots and priorities;
    - resources (GPUs, licences, FPGA boards) with time windows and per-user schedules;
    - budgets;
    - a progress protocol and campaign ETA.
@@ -277,7 +346,9 @@ lazily loaded.
 - `man nodus` (installed with the package, or `man -l man/nodus.1` from a checkout);
 - a [tldr page](docs/tldr/nodus.md);
 - [agent skills](skills/README.md) that teach coding agents to run, chain and debug nodus jobs;
-- [design notes](docs/design.md).
+- [design notes](docs/design.md);
+- the demos above are recorded with [docs/demo/record.py](docs/demo/record.py) (real shell, real
+  panel), so they can be regenerated after UI changes.
 
 ## License
 

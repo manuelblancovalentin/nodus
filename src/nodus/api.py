@@ -238,3 +238,28 @@ def archive(job_ids, store=None, undo: bool = False) -> list[tuple[int, str]]:
         st.refresh(jid)
         out.append((jid, "unarchived" if undo else "archived"))
     return out
+
+
+def set_priority(job_ids, priority: int, store=None) -> list[tuple[int, str]]:
+    """Change the priority of waiting jobs (a flow: its waiting tasks). Takes effect at the next
+    admission; running jobs are never affected."""
+    from .jobspec import check_int
+    from .scheduler import tick
+
+    priority = check_int(priority, "priority")
+    st = _store(store)
+    out = []
+    for jid in job_ids:
+        targets = st.children(jid) if st.spec(jid).get("kind") == "flow" else [jid]
+        n = 0
+        for t in targets:
+            if st.refresh(t)["state"] == S.WAITING:
+                st.add_event(t, "priority", value=priority)
+                st.refresh(t)
+                n += 1
+        if st.spec(jid).get("kind") == "flow":
+            out.append((jid, f"priority {priority} for {n} waiting task(s)"))
+        else:
+            out.append((jid, f"priority {priority}" if n else f"not changed: {st.refresh(jid)['state']}"))
+    tick(st)
+    return out

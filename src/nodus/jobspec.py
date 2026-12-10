@@ -128,10 +128,11 @@ def deps_of(cond: str | None) -> list[dict]:
 
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
-              env_overrides=None, git_cache=None, scope="") -> dict:
+              env_overrides=None, git_cache=None, scope="", priority=0, slots=1) -> dict:
     if name is not None and key is None:
         check_name(name)
     return {
+        "priority": check_int(priority, "priority"), "slots": check_int(slots, "slots", minimum=0),
         "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project, "scope": scope,
         "name": name, "tags": list(tags), "when": when, "deps": deps_of(when),
         "time_limit": time_limit, "grace": grace, "tier": tier, "allow_daemons": allow_daemons,
@@ -140,9 +141,21 @@ def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, tim
     }
 
 
+def check_int(v, what: str, minimum: int | None = None) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, str)):
+        raise SubmitError(f"{what} must be a whole number, not {v!r}")
+    try:
+        n = int(v)
+    except ValueError:
+        raise SubmitError(f"{what} must be a whole number, not {v!r}") from None
+    if minimum is not None and n < minimum:
+        raise SubmitError(f"{what} must be >= {minimum}")
+    return n
+
+
 def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None, tags=(),
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
-                   allow_daemons=False, env=None, scope=None, env_overrides=None) -> int:
+                   allow_daemons=False, env=None, scope=None, env_overrides=None, priority=0, slots=1) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
 
@@ -157,7 +170,8 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
         env.update({k: str(v) for k, v in env_overrides.items()})
     spec = task_spec(argv=argv, display=display, cwd=cwd, project=project, scope=scope,
                      name=name, tags=tags, when=cond, time_limit=_duration(time_limit),
-                     grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env)
+                     grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env,
+                     priority=priority, slots=slots)
     jid = store.create_job(spec, env=env)
     for t in C.time_atoms(C.parse(cond)) if cond else []:
         if t.when > time.time():
@@ -222,7 +236,7 @@ def expand_tasks(data: dict) -> list[dict]:
     defaults = data.get("defaults", {}) or {}
     out, groups = [], {}
     allowed = {"name", "cmd", "after", "after_any", "after_fail", "when", "matrix", "cwd", "time_limit",
-               "grace", "tags", "env", "tier", "allow_daemons", "shell"}
+               "grace", "tags", "env", "tier", "allow_daemons", "shell", "priority", "slots"}
     for i, t in enumerate(data.get("task", data.get("tasks"))):
         if not isinstance(t, dict):
             raise SubmitError(f"task #{i + 1} must be a table")
@@ -253,7 +267,7 @@ def expand_tasks(data: dict) -> list[dict]:
 
 
 def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, env=None,
-                max_parallel=None, scope=None) -> int:
+                max_parallel=None, scope=None, priority=None) -> int:
     """Submit a flow given as TOML/JSON text or as an already-parsed dict."""
     from .scheduler import schedule_tick, tick
 
@@ -333,7 +347,8 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
                              grace=float(t.get("grace", 30)), tier=t.get("tier") or tier,
                              allow_daemons=bool(t.get("allow_daemons", False)), env=env,
                              parent=flow_id, key=key, env_overrides=t.get("env") or {},
-                             git_cache=git_cache, scope=scope)
+                             git_cache=git_cache, scope=scope, priority=t.get("priority", priority or 0),
+                             slots=t.get("slots", 1))
             spec["params"] = t.get("params") or {}
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
             for ta in C.time_atoms(parsed[key]) if key in parsed else []:

@@ -35,7 +35,7 @@ from datetime import datetime
 from . import conditions as C
 from . import states as S
 
-_DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell")
+_DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell", "priority", "slots")
 _stack: contextvars.ContextVar[tuple] = contextvars.ContextVar("nodus_context", default=())
 _default_store = None
 
@@ -368,6 +368,22 @@ class Job(int):
     def state(self) -> str:
         return self.status()["state"]
 
+    @property
+    def priority(self) -> int:
+        return self.store.priority(int(self))
+
+    def set_priority(self, n: int) -> str:
+        """Change the priority while the job waits (a flow: its waiting tasks)."""
+        from . import api
+
+        return api.set_priority([int(self)], n, self.store)[0][1]
+
+    @property
+    def queue(self) -> str | None:
+        """Why a ready job is still waiting (no free slot, flow at max_parallel), else None."""
+        r = self.store.db.execute("SELECT queue FROM jobs WHERE id=?", (int(self),)).fetchone()
+        return r["queue"] if r else None
+
     def wait(self, timeout: float | None = None) -> dict:
         from . import api
 
@@ -437,19 +453,22 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
         tags=opts.get("tags", ()), when=_when_list(when), after=[("ok", _ref(a)) for a in afters],
         time_limit=opts.get("time_limit"), grace=opts.get("grace", 30.0), tier=opts.get("tier"),
         allow_daemons=bool(opts.get("allow_daemons", False)), env_overrides=opts.get("env"),
+        priority=opts.get("priority", 0), slots=opts.get("slots", 1),
     )
     return Job(jid, ctx.store)
 
 
 def flow(spec, *, name: str | None = None, project: str | None = None, scope: str | None = None,
-         max_parallel: int | None = None, tier: str | None = None, cwd: str | None = None) -> Job:
+         max_parallel: int | None = None, tier: str | None = None, cwd: str | None = None,
+         priority: int | None = None) -> Job:
     """Submit a flow: a dict (same schema as the TOML/JSON files) or TOML/JSON text."""
     from .jobspec import submit_flow
 
     ctx = current()
     fid = submit_flow(ctx.store, spec, project=project or ctx.project, name=name,
                       scope=scope if scope is not None else ctx.scope, max_parallel=max_parallel,
-                      tier=tier or ctx.defaults.get("tier"), cwd=cwd or ctx.defaults.get("cwd"))
+                      tier=tier or ctx.defaults.get("tier"), cwd=cwd or ctx.defaults.get("cwd"),
+                      priority=priority if priority is not None else ctx.defaults.get("priority"))
     return Job(fid, ctx.store)
 
 
@@ -534,3 +553,22 @@ def status(j) -> dict:
 __all__ = ["JobManager", "Project", "Scope", "Job", "Cond", "submit", "flow", "job", "jobs", "wait",
            "cancel", "status", "ok", "failed", "done", "started", "after", "before", "NOT", "AND", "OR",
            "XOR", "S"]
+
+
+def set_slots(n: int | None, *, project: str | None = None) -> dict[str, int]:
+    """Limit how many jobs run at once: store-wide, or for one project (n=None removes the limit).
+    Returns all limits ({'': store-wide, 'project': ...})."""
+    from . import pools as SL
+    from .scheduler import tick
+
+    ctx = current()
+    out = SL.set_limit(ctx.store, n, project)
+    tick(ctx.store)
+    return out
+
+
+def slots() -> list[dict]:
+    """Slot pools: [{'pool', 'label', 'limit', 'used', 'queued'}, ...]."""
+    from . import pools as SL
+
+    return SL.summary(current().store)

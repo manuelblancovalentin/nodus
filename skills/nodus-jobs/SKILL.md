@@ -58,6 +58,14 @@ The job's own code for succeeded/failed (128+N if killed by signal N); otherwise
 usage error, such as an unknown job name. `wait --timeout` also exits 124 when it times out, so use
 `--json` to tell the two apart.
 
+## Slots and queueing
+
+If the user has set limits (`nodus slots` shows them), a ready job may wait for a free slot: `ls`
+shows it as `queued` (the state is still `waiting`), and `nodus show JOB` says why, e.g.
+`waiting for 1 slot in the store pool (14/14 in use)`. That is normal, not an error. Raise a job's
+priority with `nodus priority N JOB`. Don't change the user's slot limits (`nodus slots N`) unless
+they ask; it affects everyone's jobs in the store.
+
 ## Stopping and retrying
 
 ```bash
@@ -70,7 +78,8 @@ Only cancel jobs you or the user started. Cancelling a flow cancels its tasks.
 
 ## Useful submit options
 
-`--time-limit 2h`, `--grace SEC`, `--cwd DIR`, `-t TAG` (repeatable), `-s SCOPE` (namespace inside
+`-P N` (priority: higher starts first when slots are limited), `--slots N` (weight; 0 never
+waits), `--time-limit 2h`, `--grace SEC`, `--cwd DIR`, `-t TAG` (repeatable), `-s SCOPE` (namespace inside
 the project), `--wait`, and dependencies: `--after JOB`, `--after-any JOB`, `--after-fail JOB` or
 `--when 'COND'`. For conditions and whole graphs, see the `nodus-flows` skill.
 

@@ -211,6 +211,13 @@ working directory.
 .BI \-\-max\-parallel " N"
 flows: at most N tasks running at once.
 .TP
+.BI \-P ", " \-\-priority " N"
+admission order when slots are limited: higher first, then oldest (default 0; for a flow: every
+task).
+.TP
+.BI \-\-slots " N"
+slots the job takes from its pools while running (default 1; 0: never waits for a slot).
+.TP
 .B \-\-wait
 wait and exit with the job's exit code.
 .TP
@@ -239,6 +246,21 @@ Print or follow a job's output.
 Wait for jobs; exit with the code of the first that did not succeed.
 .SS "cancel JOB..."
 Cancel jobs or flows: SIGTERM to the whole process tree, SIGKILL after the grace period.
+.SS "slots [N|off] [\-p PROJECT] [\-\-json]"
+Show the slot pools (limit, slots in use, jobs queued), or set a limit:
+.B "nodus slots 14"
+for the whole store,
+.B "nodus slots 4 \-p wsbmr"
+for one project,
+.B "nodus slots off"
+to remove one.
+Ready jobs start by priority, then age, while they fit in every pool that applies to them; once a
+job does not fit, lower\-priority jobs cannot overtake it in that pool.
+Limits never stop running jobs.
+Held\-back jobs are shown as
+.BR queued .
+.SS "priority N JOB..."
+Change the priority of waiting jobs (for a flow: its waiting tasks).
 .SS "archive [\-\-undo] JOB..."
 Hide finished jobs from
 .B ls
@@ -257,8 +279,7 @@ Jobs, CPU\-hours and wall\-hours.
 .SS "doctor [\-\-json]"
 Check this machine and report the isolation tier.
 .SS "watch [\-p PROJECT] [\-n SEC] [\-a]"
-The live monitor panel (needs
-.BR "pip install 'nodus[tui]'" ).
+The live monitor panel.
 A tree of projects, scopes, flows and jobs with live CPU%, memory and runtime; job details with
 the condition evaluated; the live log; the process tree; the dependency graph.
 Keys:
@@ -270,6 +291,8 @@ rerun,
 archive,
 .B a
 active/all,
+.BR ] " / " [
+raise/lower priority,
 .B /
 filter,
 .B enter
@@ -333,7 +356,9 @@ Task fields:
 .BR tags ,
 .BR tier ,
 .BR allow_daemons ,
-.BR shell .
+.BR shell ,
+.BR priority ,
+.BR slots .
 Cycles, unknown or duplicate names and unknown fields are rejected before anything starts.
 The flow has one id;
 .BR wait ,

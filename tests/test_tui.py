@@ -12,8 +12,7 @@ from nodus.store import Store
 
 from .conftest import TIERS, nodus as run_cli, wait_for
 
-textual = pytest.importorskip("textual")
-from nodus.tui import NodusApp  # noqa: E402
+from nodus.tui import NodusApp
 
 
 def drive(store, steps, size=(160, 45), **kw):

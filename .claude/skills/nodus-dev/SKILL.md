@@ -14,18 +14,19 @@ description: Conventions for changing the nodus source code itself — module ma
 | `reconcile.py` | Records + OS evidence → `Verdict`. Pure: no side effects. |
 | `store.py` | Files (the truth), SQLite index (rebuildable), references and scopes, status. |
 | `conditions.py` | Condition language: parse, three-valued evaluation, explain. |
-| `scheduler.py` | `tick`: admission to a fixed point under the store lock. |
+| `pools.py` | Slot pools: limits file, usage, summary. |
+| `scheduler.py` | `tick`: admission (conditions, priority order, flow and slot limits) to a fixed point under the store lock. |
 | `jobspec.py` | Submit, flows, validation, matrix expansion. |
 | `api.py`, `session.py` | Python API: functions, and the contexts, `Job` and `Cond`. |
 | `cli.py` | argparse CLI. |
-| `monitor.py`, `tui.py` | Live process data, and the Textual panel (optional extra). |
+| `monitor.py`, `tui.py` | Live process data, and the Textual panel. |
 
 Design notes are in `docs/design.md`; keep them in step with behaviour changes.
 
 ## Invariants
 
-- **The core has no dependencies.** The only exception is `tomli` on Python 3.10. Textual is
-  imported only by `tui.py` (the `nodus[tui]` extra).
+- **Few dependencies.** Textual (for the panel, always installed) and `tomli` on Python 3.10.
+  Only `tui.py` imports Textual, so the CLI, the Python API and the shim never pay for it.
 - **States need evidence.** Never report `succeeded` or `failed` without an `exit.json`. When in
   doubt the answer is `lost` or `unknown`, with evidence lines saying why.
 - **Signal safely.** Only signal a job's own cgroup, or PIDs verified against their recorded start
@@ -56,6 +57,9 @@ ruff check src tests
 
 ## Changes and commits
 
+- If the panel or CLI output changes visibly, regenerate the README demos:
+  `pip install -e '.[demo]'` then `python docs/demo/record.py` (needs ffmpeg). Look at the frames
+  before committing.
 - Add a `CHANGELOG.md` entry under the unreleased version, and update the `README.md` and
   `docs/design.md` sections the change touches. For CLI changes, also update `man/nodus.1`,
   `docs/tldr/nodus.md` and the agent skills in `skills/`.

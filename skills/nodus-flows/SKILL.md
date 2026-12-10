@@ -74,7 +74,8 @@ when = "done(train) && !failed(prep)"            # train = all 4 members
 
 **Task fields:** `name` and `cmd` are required. The optional ones are `after`, `after_any`,
 `after_fail` (lists of names), `when`, `matrix`, `time_limit`, `grace`, `cwd`, `env` (a table),
-`tags`, `tier`, `allow_daemons` and `shell`.
+`tags`, `tier`, `allow_daemons`, `shell`, `priority` (higher starts first when slots are limited)
+and `slots` (weight in the slot pools).
 
 - **References inside a flow:** names refer to sibling tasks first, then to jobs outside the flow
   (`proj::name` works too).

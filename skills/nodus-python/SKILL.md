@@ -38,7 +38,7 @@ with JobManager():                                  # store: $NODUS_HOME or ~/.l
 `JobManager(home=None, project=None, **defaults)`, `Project(name, **defaults)` and
 `Scope(name, **defaults)` all accept these defaults: `cwd`, `tags`, `time_limit` (`"2h"` or
 seconds), `grace`, `tier` (`"systemd"` or `"detached"`), `allow_daemons`, `env` (extra variables,
-a dict) and `shell`. Inner contexts override outer ones, and keyword arguments to `submit`
+a dict), `shell`, `priority` and `slots`. Inner contexts override outer ones, and keyword arguments to `submit`
 override all of them.
 
 Contexts can be omitted entirely: `nodus.submit(...)` then uses the default store and project.
@@ -60,6 +60,9 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
   files: see the `nodus-flows` skill). It returns a `Job` for the flow.
 - `nodus.job("prep")` or `nodus.job("wsbmr::sweep::prep")`: look up one job by reference.
 - `nodus.jobs(project=..., scope=..., state="failed")`: a list of `Job`s.
+- `nodus.set_slots(14)` / `nodus.set_slots(4, project="p")` / `nodus.set_slots(None)` caps how
+  many jobs run at once; `nodus.slots()` lists the pools. `job.set_priority(n)` reorders a waiting
+  job and `job.queue` says why a ready job is still waiting. Only change limits if the user asks.
 - `nodus.wait([a, b], timeout=...)` returns `{id: status}`; `nodus.cancel([...])` stops several
   jobs.
 

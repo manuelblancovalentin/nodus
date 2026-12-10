@@ -19,6 +19,7 @@ import time
 
 from . import conditions as C
 from . import launch as L
+from . import pools as SL
 from . import states as S
 
 
@@ -34,51 +35,83 @@ def _lookup(store):
     return lookup, cache
 
 
-def _flow_has_room(store, flow_id: int, cache: dict) -> bool:
+def _flow_room(store, flow_id: int, cache: dict) -> list:
+    """[limit, running] for a flow's max_parallel (limit None = unlimited)."""
     if flow_id not in cache:
-        sp = store.spec(flow_id)
-        cache[flow_id] = [sp.get("max_parallel"), None]
-    limit, used = cache[flow_id]
-    if not limit:
-        return True
-    if used is None:
-        q = "SELECT COUNT(*) FROM jobs WHERE parent=? AND state IN (%s)" % ",".join("?" * len(S.LAUNCHED))
-        used = store.db.execute(q, (flow_id, *S.LAUNCHED)).fetchone()[0]
-        cache[flow_id][1] = used
-    return used < limit
+        limit = store.spec(flow_id).get("max_parallel")
+        used = 0
+        if limit:
+            q = "SELECT COUNT(*) FROM jobs WHERE parent=? AND state IN (%s)" % ",".join("?" * len(S.LAUNCHED))
+            used = store.db.execute(q, (flow_id, *S.LAUNCHED)).fetchone()[0]
+        cache[flow_id] = [limit, used]
+    return cache[flow_id]
 
 
 def tick(store, max_rounds: int = 1000) -> dict:
+    """Admission. Each round: rule out jobs whose condition became false; collect the ready ones
+    (condition true); admit them by priority then id while their flow and slot pools have room.
+    Repeat until nothing changes, so failures propagate down a whole chain in one tick."""
     launched, ruled_out = [], []
     with store.lock():
         store.refresh_active()
+        lim = SL.limits(store)
         for _ in range(max_rounds):
             changed = False
             lookup, state_cache = _lookup(store)
-            room: dict = {}
             rows = store.db.execute(
-                "SELECT id, parent FROM jobs WHERE kind='task' AND state=? AND attempts=0 ORDER BY id",
+                "SELECT id, parent, project, priority, slots FROM jobs WHERE kind='task' AND state=? AND attempts=0",
                 (S.WAITING,)).fetchall()
+            ready = []
             for r in rows:
                 jid = r["id"]
                 spec = store.spec(jid)
                 cond = spec.get("when")
                 verdict = True if not cond else C.evaluate(C.parse(cond), lookup)
                 if verdict is None:
-                    continue
-                if verdict is False:
+                    store.set_queue(jid, None)
+                elif verdict is False:
                     node = C.parse(cond)
                     kind = "dependency_failed" if C.blames_failure(node, lookup) else "skipped"
                     why = "condition can no longer be met: " + C.explain(node, lookup, label=store.label)
                     store.add_event(jid, kind, reason=why)
                     ruled_out.append(jid)
-                elif r["parent"] is not None and not _flow_has_room(store, r["parent"], room):
-                    continue
+                    store.refresh(jid, spec)
+                    state_cache.pop(jid, None)
+                    changed = True
                 else:
-                    L.launch(store, jid, spec)
-                    launched.append(jid)
-                    if r["parent"] is not None and room.get(r["parent"], [None, None])[1] is not None:
-                        room[r["parent"]][1] += 1
+                    ready.append((r, spec))
+            ready.sort(key=lambda x: (-x[0]["priority"], x[0]["id"]))
+            used = SL.usage(store) if lim else {}
+            blocked: set[str] = set()  # pools where a higher-priority job is already waiting
+            room: dict = {}
+            for r, spec in ready:
+                jid, need = r["id"], r["slots"]
+                if r["parent"] is not None:
+                    limit, running = _flow_room(store, r["parent"], room)
+                    if limit and running >= limit:
+                        store.set_queue(jid, f"flow is at its max_parallel ({running}/{limit} running)")
+                        continue
+                ps = SL.pools(r["project"], lim) if need else []
+                too_big = [p for p in ps if need > lim[p]]
+                if too_big:
+                    p = too_big[0]
+                    store.set_queue(jid, f"needs {need} slots but the {SL.pool_label(p)} limit is {lim[p]}")
+                    continue
+                full = [p for p in ps if p in blocked or used.get(p, 0) + need > lim[p]]
+                if full:
+                    blocked.update(full)
+                    p = full[0]
+                    store.set_queue(jid, f"waiting for {need} slot{'s' if need != 1 else ''} in the "
+                                         f"{SL.pool_label(p)} pool ({used.get(p, 0)}/{lim[p]} in use)"
+                                    + (", behind higher-priority jobs" if used.get(p, 0) + need <= lim[p] else ""))
+                    continue
+                L.launch(store, jid, spec)
+                launched.append(jid)
+                for p in ps:
+                    used[p] = used.get(p, 0) + need
+                if r["parent"] is not None:
+                    room[r["parent"]][1] += 1
+                store.set_queue(jid, None)
                 store.refresh(jid, spec)
                 state_cache.pop(jid, None)
                 changed = True

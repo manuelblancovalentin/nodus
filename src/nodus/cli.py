@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -100,7 +101,7 @@ def cmd_submit(args) -> int:
                            "or pipe a flow on stdin (nodus submit < flow.toml)")
             text = sys.stdin.read()
             jid = submit_flow(store, text, project=args.project, name=args.name, tier=args.tier,
-                              max_parallel=args.max_parallel, scope=args.scope)
+                              max_parallel=args.max_parallel, scope=args.scope, priority=args.priority)
         else:
             if len(command) == 1 and not args.shell and any(c in command[0] for c in " |&;<>$`*?"):
                 return die(f"{command[0]!r} looks like a shell command line. Use --shell to run it "
@@ -110,7 +111,8 @@ def cmd_submit(args) -> int:
             jid = submit_command(store, command, shell=args.shell, project=args.project, name=args.name,
                                  tags=args.tag, when=args.when, after=after, time_limit=args.time_limit,
                                  grace=args.grace, tier=args.tier, allow_daemons=args.allow_daemons,
-                                 cwd=args.cwd, scope=args.scope)
+                                 cwd=args.cwd, scope=args.scope, priority=args.priority or 0,
+                                 slots=args.slots)
     except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     st = store.refresh(jid)
@@ -162,6 +164,13 @@ def _rows(store, args):
     return list(reversed(store.db.execute(q, params).fetchall()))
 
 
+def _shown_state(r) -> str:
+    """'queued' for a ready job held back by slots or max_parallel (the state is still waiting)."""
+    if r["state"] == S.WAITING and r["queue"]:
+        return "queued"
+    return r["state"] + ("*" if r["resolved"] else "")
+
+
 def cmd_ls(args) -> int:
     from .scheduler import tick
 
@@ -175,11 +184,14 @@ def cmd_ls(args) -> int:
     if not rows:
         print("no jobs" + (" (use --all to include flow tasks)" if not args.all else ""), file=sys.stderr)
         return 0
+    show_pri = any(r["priority"] for r in rows)
     head = ("ID", "STATE", "PROJECT", "NAME", "SUBMITTED", "ELAPSED", "CPU", "COMMAND")
     table = []
     for r in rows:
-        state = r["state"] + ("*" if r["resolved"] else "")
+        state = _shown_state(r)
         name = "::".join(x for x in (r["scope"], r["name"]) if x) or "-"
+        if show_pri and r["priority"]:
+            name += f" (p{r['priority']})"
         table.append((str(r["id"]), state, r["project"], name,
                       fmt_time(r["created"])[5:16], fmt_duration(_elapsed(r)),
                       fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-", _one_line(r["cmd"])))
@@ -237,6 +249,11 @@ def cmd_show(args) -> int:
         p(f"  cwd        {spec['cwd']}")
     if spec.get("when"):
         p(f"  condition  {C.explain(C.parse(spec['when']), _lookup_fn(store), label=store.label)}")
+    if kind == "job" and (st.get("priority") or spec.get("slots", 1) != 1):
+        p(f"  priority   {st.get('priority', 0)}   slots {spec.get('slots', 1)}")
+    q = store.db.execute("SELECT queue FROM jobs WHERE id=?", (jid,)).fetchone()
+    if q and q["queue"]:
+        p(f"  queued     {q['queue']}")
     p(f"  submitted  {fmt_time(spec['created'])}")
     if st.get("started"):
         p(f"  started    {fmt_time(st['started'])}")
@@ -301,7 +318,24 @@ def _component(store, start: int) -> set[int]:
     return seen
 
 
-def render_tree(store, ids: set[int], show_conditions: bool = True) -> list[str]:
+def _fit(line: str, width: int | None) -> str:
+    """Cut *line* to *width* visible characters (ANSI colour codes don't count), ending in '…'."""
+    if not width or len(re.sub(r"\x1b\[[0-9;]*m", "", line)) <= width:
+        return line
+    out, seen, i = [], 0, 0
+    while i < len(line) and seen < width - 1:
+        m = re.match(r"\x1b\[[0-9;]*m", line[i:])
+        if m:
+            out.append(m.group())
+            i += len(m.group())
+            continue
+        out.append(line[i])
+        seen += 1
+        i += 1
+    return "".join(out) + "…" + ("\x1b[0m" if "\x1b[" in line else "")
+
+
+def render_tree(store, ids: set[int], show_conditions: bool = True, width: int | None = None) -> list[str]:
     rows = {r["id"]: r for r in store.db.execute(
         "SELECT * FROM jobs WHERE id IN (%s)" % ",".join("?" * len(ids)), tuple(ids))} if ids else {}
     parents, kids = _graph(store, ids)
@@ -322,7 +356,8 @@ def render_tree(store, ids: set[int], show_conditions: bool = True) -> list[str]
         el = _elapsed(r)
         if el is not None:
             extra = f"  {fmt_duration(el)}"
-        return f"{edge}{paint(st, SYM.get(st, '?'))} {j} {name}  {paint(st)}{extra}"
+        shown = paint(st, "queued") if st == S.WAITING and r["queue"] else paint(st)
+        return f"{edge}{paint(st, SYM.get(st, '?'))} {j} {name}  {shown}{extra}"
 
     def walk(j: int, prefix: str, last: bool, func: str | None, depth: int):
         conn = "└─ " if last else "├─ "
@@ -336,7 +371,8 @@ def render_tree(store, ids: set[int], show_conditions: bool = True) -> list[str]
         child_prefix = prefix + ("" if depth == 0 else ("   " if last else "│  "))
         spec_when = store.spec(j).get("when")
         if show_conditions and spec_when and len(parents[j]) > 1:
-            out.append(f"{child_prefix}   when: {C.explain(C.parse(spec_when), lookup, label=store.label)}")
+            out.append(_fit(f"{child_prefix}   when: {C.explain(C.parse(spec_when), lookup, label=store.label)}",
+                            width))
         ch = sorted((c, f) for c, f in kids[j] if primary.get(c) == j)
         for k, (c, f) in enumerate(ch):
             walk(c, child_prefix, k == len(ch) - 1, f, depth + 1)
@@ -364,7 +400,8 @@ def cmd_tree(args) -> int:
         print(f"flow {jid} {spec.get('name') or ''}  {paint(st['state'])}  ({'; '.join(st['evidence'])})")
     else:
         ids = _component(store, jid)
-    for line in render_tree(store, ids, show_conditions=not args.no_conditions):
+    width = os.get_terminal_size().columns if sys.stdout.isatty() else None
+    for line in render_tree(store, ids, show_conditions=not args.no_conditions, width=width):
         print(line)
     return 0
 
@@ -464,6 +501,48 @@ def cmd_cancel(args) -> int:
         return die(str(e))
     for jid, msg in cancel(ids, store):
         print(f"job {jid}: {msg}")
+    return 0
+
+
+def cmd_slots(args) -> int:
+    from . import pools as SL
+    from .scheduler import tick
+
+    store = _store(args)
+    if args.limit is not None:
+        n = None if args.limit in ("off", "none", "unlimited") else args.limit
+        try:
+            SL.set_limit(store, int(n) if n is not None else None, args.project)
+        except ValueError as e:
+            return die(str(e) if n is None or str(n).isdigit() else f"not a number: {n!r} (or 'off')")
+        tick(store)  # a higher limit may admit queued jobs now
+    else:
+        tick(store)
+    rows = SL.summary(store)
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    print(f"{'POOL':<24}{'LIMIT':>8}{'IN USE':>9}{'QUEUED':>9}")
+    for r in rows:
+        print(f"{r['label']:<24}{r['limit'] if r['limit'] is not None else 'none':>8}{r['used']:>9}{r['queued']:>9}")
+    if all(r["limit"] is None for r in rows):
+        sys.stdout.flush()
+        print("\nno limits: jobs start as soon as their condition holds. Set one with `nodus slots N` "
+              "(store-wide) or `nodus slots N -p PROJECT`.", file=sys.stderr)
+    return 0
+
+
+def cmd_priority(args) -> int:
+    from .api import set_priority
+
+    store = _store(args)
+    try:
+        ids = _resolve(store, args.ids)
+        res = set_priority(ids, args.priority, store)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    for jid, msg in res:
+        print(f"job {store.label(jid)}: {msg}")
     return 0
 
 
@@ -567,10 +646,8 @@ def cmd_doctor(args) -> int:
 
 
 def cmd_watch(args) -> int:
-    try:
-        from . import tui
-    except ImportError:
-        return die("the monitor panel needs Textual: pip install 'nodus[tui]'", 1)
+    from . import tui
+
     return tui.run(_store(args), project=args.project, interval=args.interval, active_only=args.active)
 
 
@@ -625,6 +702,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--allow-daemons", action="store_true", help="do not kill processes the job leaves behind")
         sp.add_argument("--cwd", help="working directory (default: current)")
         sp.add_argument("--max-parallel", type=int, help="flows: at most N tasks running at once")
+        sp.add_argument("-P", "--priority", type=int, metavar="N",
+                        help="admission order when slots are limited: higher first (default 0; flows: every task)")
+        sp.add_argument("--slots", type=int, default=1, metavar="N",
+                        help="slots this job takes from its pools while running (default 1; 0: never waits for one)")
         sp.add_argument("--wait", action="store_true", default=wait_default, help="wait and exit with the job's exit code")
         sp.add_argument("--json", action="store_true", help="machine-readable output")
         sp.add_argument("-q", "--quiet", action="store_true")
@@ -673,6 +754,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("ids", nargs="+", metavar="JOB")
     sp.set_defaults(func=cmd_cancel)
 
+    sp = sub.add_parser("slots", help="show or set how many jobs may run at once (store-wide or per project)",
+                        description="Show slot pools, or set a limit: `nodus slots 14` (store-wide), "
+                                    "`nodus slots 4 -p wsbmr` (one project), `nodus slots off [-p P]` (remove). "
+                                    "Each running job takes its --slots (default 1) from every pool that applies "
+                                    "to it. Limits only gate admission: running jobs are never stopped.")
+    sp.add_argument("limit", nargs="?", help="new limit (a number, or 'off')")
+    sp.add_argument("-p", "--project", help="the project's pool instead of the store-wide one")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_slots)
+
+    sp = sub.add_parser("priority", help="change the priority of waiting jobs (higher starts first)")
+    sp.add_argument("priority", type=int, metavar="N")
+    sp.add_argument("ids", nargs="+", metavar="JOB")
+    sp.set_defaults(func=cmd_priority)
+
     sp = sub.add_parser("archive", help="hide finished jobs from ls and watch (records are kept)")
     sp.add_argument("ids", nargs="+", metavar="JOB")
     sp.add_argument("--undo", action="store_true", help="unarchive")
@@ -720,14 +816,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         if sys.stdin.isatty() and sys.stdout.isatty():  # bare `nodus` in a terminal opens the panel
-            import importlib.util
-
-            if importlib.util.find_spec("textual") is not None:
-                args.project, args.interval, args.active = None, 1.0, False
-                return cmd_watch(args)
-            parser.print_help()
-            print("\n(install the monitor panel with: pip install 'nodus[tui]', then run `nodus`)")
-            return 0
+            args.project, args.interval, args.active = None, 1.0, False
+            return cmd_watch(args)
         parser.print_help()
         return 2
     try:

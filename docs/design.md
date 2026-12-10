@@ -33,13 +33,14 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 | `reconcile.py` | Turns one attempt's records plus OS evidence into a `Verdict` (state + evidence). It has no side effects. |
 | `store.py` | The directory layout, id and attempt allocation (claimed by `mkdir`), the event log, the SQLite index, job and flow status, and `reindex`. |
 | `conditions.py` | The condition language: parser, three-valued evaluation and explanations. |
+| `pools.py` | Slot pools: limits in `limits.json`, usage per pool, the `nodus slots` summary. |
 | `scheduler.py` | The tick: launches waiting jobs whose condition is true, rules out those whose condition is false, and repeats to a fixed point. Also schedules one-shot ticks for time conditions. |
 | `jobspec.py` | Single commands and flows: validation, matrix expansion, name resolution, cycle check. |
 | `api.py` | Wait, cancel (including unsupervised jobs), rerun and resolve. |
 | `session.py` | The Python API: `JobManager`, `Project` and `Scope` contexts, `Job` handles and composable `Cond`itions. |
 | `doctor.py` | Read-only environment facts and the choice of tier. |
 | `monitor.py` | Live process data for running jobs: the process tree (the cgroup in Tier A, the shim's descendants in Tier B), CPU and memory. Read-only, stdlib only. |
-| `tui.py` | `nodus watch`, the Textual monitor panel. Optional (`nodus[tui]`); nothing else imports it. |
+| `tui.py` | `nodus watch`, the Textual monitor panel. Only this module imports Textual, and only when the panel opens. |
 
 ## Records
 
@@ -118,6 +119,28 @@ Conditions are stored with the resolved ids (`ok(12)`), so a later job reusing a
 what an existing condition means. Inside a flow file, sibling task names take precedence over the
 store.
 
+## Slot pools and priorities
+
+Limits live in `<store>/limits.json` (`{"slots": {"": 14, "wsbmr": 4}}`; `""` is the store-wide
+pool); every change is also appended to `<store>/events.jsonl`. A job's `priority` and `slots` come
+from its spec; a later `priority` event in its own `events.jsonl` overrides the priority, so the
+index stays rebuildable.
+
+Each round of the tick first evaluates every waiting job's condition and rules out the impossible
+ones, then sorts the *ready* ones by `(-priority, id)` and admits them in that order while each one
+fits:
+
+1. its flow's `max_parallel`;
+2. every pool that applies to it (store-wide and its project's, when they have a limit), counting
+   the `slots` of jobs in `starting`, `running`, `stopping` and `running_unsupervised`.
+
+When a job doesn't fit a pool, that pool is *blocked* for the rest of the round: lower-priority jobs
+can't overtake it even if they would fit, so wide jobs aren't starved. A job wider than a pool's
+limit can never fit; it stays waiting with that reason and does not block the pool. The reason a
+ready job is held back is stored in the index's `queue` column (derived data, recomputed by every
+tick) and shown as `queued`. Slots free up when a job ends: the shim's exit tick admits the next
+ones. Limits never preempt.
+
 ## Admission (ticks)
 
 A tick takes the store lock (`flock` on local disk), refreshes every job that can still change,
@@ -151,6 +174,7 @@ column; `ls` and the panel skip archived jobs. Nothing is deleted.
 - **Tier B:**
   - descendants that leave the job's session can only be found while the shim lives;
   - CPU used by children that a `SIGCHLD=SIG_IGN` parent auto-reaps is not counted.
-- There are no store-wide slots yet: jobs outside flows start as soon as their condition holds.
+- Slot pools count jobs, weighted by `--slots`; they don't measure CPU or memory. Named resources
+  (GPUs, licences, boards) and time windows are next on the roadmap.
 - Flows can't be rerun as a whole yet; rerun individual tasks.
 - `ls` and ticks re-evaluate every non-terminal job. That is fine for thousands, untested beyond.

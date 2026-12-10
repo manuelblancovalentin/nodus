@@ -20,9 +20,9 @@
 
 `nodus submit < {{path/to/flow.toml}}`
 
-- Run a job and wait for it, exiting with its exit code:
+- Allow at most 8 jobs at once and submit an urgent one (higher priority starts first):
 
-`nodus run -- {{command}}`
+`nodus slots 8 && nodus submit -P {{10}} -n {{name}} -- {{command}}`
 
 - List active jobs of a project:
 

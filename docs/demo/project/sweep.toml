@@ -1,0 +1,15 @@
+name = "sweep"
+max_parallel = 4
+
+[defaults]
+time_limit = "1h"
+
+[[task]]
+name = "train"
+cmd = "python train.py --lr {lr} --epochs 4"
+matrix = { lr = [0.1, 0.03, 0.01, 0.003] }
+
+[[task]]
+name = "compare"
+cmd = "python report.py"
+when = "done(train)"

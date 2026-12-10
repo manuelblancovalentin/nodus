@@ -29,6 +29,7 @@ from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Ric
 from . import api, cli
 from . import conditions as C
 from . import monitor as M
+from . import pools as SL
 from . import states as S
 from .scheduler import tick
 from .util import fmt_duration, fmt_time
@@ -42,6 +43,13 @@ STATE_STYLE = {
 ACTIVE_VIEW = S.ACTIVE | {S.UNKNOWN}
 LOG_TAIL_BYTES = 256 * 1024
 LINE_COUNT_LIMIT = 200 * 2**20  # don't count lines of logs bigger than this (numbers become +n)
+
+
+def tilde(path: str | None) -> str:
+    home = os.path.expanduser("~")
+    if path and home != "/" and (path == home or path.startswith(home + os.sep)):
+        return "~" + path[len(home):]
+    return path or ""
 
 
 def state_text(state: str, resolved: bool = False) -> Text:
@@ -134,6 +142,8 @@ class NodusApp(App):
         Binding("g", "tab('graph')", "Graph"),
         Binding("f", "toggle_follow", "Follow", show=False),
         Binding("t", "tick", "Tick", show=False),
+        Binding("right_square_bracket", "priority(1)", "Priority +", show=False),
+        Binding("left_square_bracket", "priority(-1)", "Priority -", show=False),
     ]
 
     COLUMNS = (("", "dot", 1), ("ID", "id", 6), ("NAME", "name", 34), ("STATE", "state", 18),
@@ -187,7 +197,7 @@ class NodusApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#top").border_title = f"Jobs @ {self.store.home}"
+        self.query_one("#top").border_title = f"Jobs @ {tilde(self.store.home)}"
         self.query_one("#details_box").border_title = "Details"
         self.query_one("#right").border_title = "Job"
         t = self.query_one("#jobs", DataTable)
@@ -198,8 +208,12 @@ class NodusApp(App):
                            ("ST", "st"), ("COMMAND", "cmd")):
             pt.add_column(label, key=key)
         self.refresh_all(force_tick=True)
-        first_active = next((i for i, k in enumerate(self.row_keys) if k.startswith("j:")
-                             and self.row_cells[k][3].plain.rstrip("*") in ACTIVE_VIEW), None)
+        def first(states):
+            return next((i for i, k in enumerate(self.row_keys) if k.startswith("j:")
+                         and self.nodes[k].row["state"] in states), None)
+
+        first_active = first(S.LAUNCHED)
+        first_active = first(ACTIVE_VIEW) if first_active is None else first_active
         if first_active is not None:
             t.move_cursor(row=first_active, animate=False)
         self.set_interval(self.interval, self.refresh_all)
@@ -210,7 +224,7 @@ class NodusApp(App):
     def _query_rows(self) -> list[dict]:
         db = self.store.db
         cols = ("id, kind, parent, project, scope, name, key, state, resolved, attempts, created, started, ended,"
-                " cpu_s, maxrss_kb, cmd")
+                " cpu_s, maxrss_kb, cmd, priority, slots, queue")
         q = f"SELECT {cols} FROM jobs WHERE parent IS NULL AND archived=0"
         args: list = []
         if self.project_filter:
@@ -376,12 +390,16 @@ class NodusApp(App):
         lv = self.live.get(r["id"]) or {}
         elapsed = (r["ended"] or now) - r["started"] if r["started"] else None
         name = Text(prefix) + Text(n.label or "-", style="bold" if n.kind == "flow" else "")
+        if r["priority"]:
+            name.append(f" p{r['priority']}", style="magenta")
         if n.kind == "flow":
             acc = self._agg(n, {"counts": {}, "cpu_pct": 0.0, "mem": 0, "cpu_s": 0.0})
             name.append(f"  ({sum(acc['counts'].values())} tasks)", style="dim")
             lv = {"cpu_pct": acc["cpu_pct"], "mem_bytes": acc["mem"]}
         cpu_pct = lv.get("cpu_pct")
-        return (dot(st), Text(str(r["id"]), style="dim"), name, state_text(st, bool(r["resolved"])),
+        shown = Text("queued", style="yellow italic") if st == S.WAITING and r["queue"] else \
+            state_text(st, bool(r["resolved"]))
+        return (dot(st), Text(str(r["id"]), style="dim"), name, shown,
                 Text(fmt_duration(elapsed) if elapsed is not None else "-"),
                 Text(f"{cpu_pct:.0f}" if cpu_pct else ("" if st in S.TERMINAL else "-")),
                 Text(M.fmt_bytes(lv.get("mem_bytes")) if lv.get("mem_bytes") else ""),
@@ -447,6 +465,10 @@ class NodusApp(App):
         for r in self.store.db.execute("SELECT state, COUNT(*) n FROM jobs WHERE kind='task' AND archived=0 GROUP BY state"):
             counts[r["state"]] = r["n"]
         parts = [f"{counts[s]} {s}" for s in (S.RUNNING, S.WAITING, S.FAILED, S.SUCCEEDED) if counts.get(s)]
+        pools = [p for p in SL.summary(self.store) if p["limit"] is not None]
+        if pools:
+            parts.append(" ".join(f"{'slots' if p['pool'] == '' else p['pool']} {p['used']}/{p['limit']}"
+                                  for p in pools))
         mode = "active only" if self.active_only else "all"
         filt = f" · filter '{self.search}'" if self.search else ""
         self.sub_title = f"{' · '.join(parts) or 'no jobs'} · {mode}{filt} · every {self.interval:g}s"
@@ -500,6 +522,10 @@ class NodusApp(App):
         path = "::".join(x for x in (spec["project"], spec.get("scope"), spec.get("name") or spec.get("key")) if x)
         line("Job", f"{jid}  {path}")
         line("State", state_text(st["state"], st.get("resolved")))
+        if n.row.get("queue") and st["state"] == S.WAITING:
+            line("Queued", Text(n.row["queue"], style="yellow"))
+        if spec.get("kind") != "flow" and (n.row.get("priority") or n.row.get("slots", 1) != 1):
+            line("Priority", f"{n.row.get('priority', 0)}   slots {n.row.get('slots', 1)}")
         for ev in st.get("evidence", [])[:4]:
             line("", Text(ev, style="dim"))
         if spec.get("kind") == "flow":
@@ -510,7 +536,7 @@ class NodusApp(App):
                 line("Parallel", f"at most {spec['max_parallel']}")
         else:
             line("Command", spec.get("display") or "")
-            line("Cwd", spec.get("cwd") or "")
+            line("Cwd", tilde(spec.get("cwd")))
             if spec.get("when"):
                 lookup = cli._lookup_fn(self.store)
                 line("Condition", Text.from_ansi(C.explain(C.parse(spec["when"]), lookup, label=self.store.label)))
@@ -558,15 +584,25 @@ class NodusApp(App):
     def update_procs(self) -> None:
         pt = self.query_one("#proctable", DataTable)
         jid = self._selected_job()
-        procs = M.job_processes(self.store, jid) if jid is not None else []
+        procs = []
+        if jid is not None:
+            node = self.nodes.get(f"j:{jid}")
+            if node and node.kind == "flow":  # a flow: the processes of each of its running tasks
+                for c in self.store.children(jid):
+                    if c in self.live:
+                        procs += [dict(p, task=self.store.label(c), owner=c) for p in M.job_processes(self.store, c)]
+            else:
+                procs = [dict(p, owner=jid) for p in M.job_processes(self.store, jid)]
         rows = []
         for p in procs:
-            pct = self.proc_rates.rate((jid, p["pid"], p["starttime"]), p["cpu_s"])
+            pct = self.proc_rates.rate((p["owner"], p["pid"], p["starttime"]), p["cpu_s"])
             role_style = {"supervisor": "dim", "job": "bold"}.get(p["role"], "")
+            role = p["task"] if p.get("task") and p["role"] == "supervisor" else p["role"]
             rows.append((str(p["pid"]), (Text(str(p["pid"]), style=role_style), Text(str(p["ppid"]), style="dim"),
-                         Text(p["role"], style=role_style), Text(f"{pct:.0f}" if pct is not None else "-"),
+                         Text(role, style=role_style), Text(f"{pct:.0f}" if pct is not None else "-"),
                          Text(M.fmt_bytes(p["rss_bytes"])), Text(p["state"]),
-                         Text("  " * p["depth"] + p["cmd"].replace("\n", " ")[:300]))))
+                         Text("  " * p["depth"] + ("nodus supervisor" if p["role"] == "supervisor"
+                                                   else p["cmd"].replace("\n", " ")[:300])))))
         pt.clear()
         for k, cells in rows:
             pt.add_row(*cells, key=k)
@@ -784,6 +820,16 @@ class NodusApp(App):
                 self.refresh_view()
 
         self.push_screen(Confirm(f"Archive {what}? They are hidden, not deleted."), done)
+
+    def action_priority(self, delta: int) -> None:
+        jid = self._selected_job()
+        if jid is None:
+            return
+        n = self.store.priority(jid) + delta if self.store.spec(jid).get("kind") != "flow" else \
+            max([self.store.priority(c) for c in self.store.children(jid)] or [0]) + delta
+        res = api.set_priority([jid], n, self.store)[0][1]
+        self.notify(f"{self.store.label(jid)}: {res}", title="priority")
+        self.refresh_all()
 
     def action_toggle_active(self) -> None:
         self.active_only = not self.active_only

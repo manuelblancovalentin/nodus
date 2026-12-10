@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   state TEXT NOT NULL,
   resolved INTEGER NOT NULL DEFAULT 0,
   archived INTEGER NOT NULL DEFAULT 0,  -- hidden from ls/watch (nodus archive); files are kept
+  priority INTEGER NOT NULL DEFAULT 0,  -- admission order (higher first); spec + 'priority' events
+  slots INTEGER NOT NULL DEFAULT 1,     -- units taken from each slot pool while running
+  queue TEXT,                           -- why a ready job is still waiting (set by the tick)
   attempts INTEGER NOT NULL DEFAULT 0,
   created REAL NOT NULL,
   started REAL,
@@ -151,7 +154,9 @@ class Store:
             db.execute("PRAGMA synchronous=NORMAL")
             db.executescript(_INDEX_SQL)
             cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
-            for col, decl in (("scope", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0")):
+            for col, decl in (("scope", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
+                              ("priority", "INTEGER NOT NULL DEFAULT 0"), ("slots", "INTEGER NOT NULL DEFAULT 1"),
+                              ("queue", "TEXT")):
                 if col not in cols:  # index created by an older version
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_name ON jobs(project, scope, name)")
@@ -195,12 +200,13 @@ class Store:
     def _index_spec(self, spec: dict) -> None:
         db = self.db
         db.execute(
-            "INSERT OR REPLACE INTO jobs(id, kind, parent, key, project, scope, name, tags, cmd, state, created)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO jobs(id, kind, parent, key, project, scope, name, tags, cmd, state, created,"
+            " priority, slots) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (spec["id"], spec.get("kind", "task"), spec.get("parent"), spec.get("key"), spec["project"],
              spec.get("scope") or "",
              spec.get("name"), json.dumps(spec.get("tags", [])), spec.get("display"),
-             S.WAITING, spec["created"]),
+             S.WAITING, spec["created"], int(spec.get("priority") or 0),
+             int(spec["slots"]) if spec.get("slots") is not None else 1),
         )
         db.execute("DELETE FROM deps WHERE job=?", (spec["id"],))
         for d in spec.get("deps", []):
@@ -238,6 +244,21 @@ class Store:
 
     def add_event(self, job_id: int, type_: str, **data) -> None:
         append_jsonl(os.path.join(self.job_dir(job_id), "events.jsonl"), {"t": time.time(), "type": type_, **data})
+
+    def add_store_event(self, type_: str, **data) -> None:
+        """Store-wide changes (slot limits, ...): <home>/events.jsonl."""
+        append_jsonl(os.path.join(self.home, "events.jsonl"), {"t": time.time(), "type": type_, **data})
+
+    def priority(self, job_id: int, spec: dict | None = None, events: list | None = None) -> int:
+        """Effective priority: the latest 'priority' event, else the spec's."""
+        events = self.events(job_id) if events is None else events
+        changes = [e["value"] for e in events if e["type"] == "priority"]
+        if changes:
+            return int(changes[-1])
+        return int((spec or self.spec(job_id)).get("priority") or 0)
+
+    def set_queue(self, job_id: int, note: str | None) -> None:
+        self.db.execute("UPDATE jobs SET queue=? WHERE id=? AND queue IS NOT ?", (note, job_id, note))
 
     # ------------------------------------------------------------------ references
     def resolve_ref(self, ref: str, project: str | None, scope: str = "") -> list[int]:
@@ -410,16 +431,21 @@ class Store:
         }
 
     def refresh(self, job_id: int, spec: dict | None = None) -> dict:
+        spec = spec or self.spec(job_id)
         st = self.status(job_id, spec)
-        marks = [e["type"] for e in self.events(job_id) if e["type"] in ("archived", "unarchived")]
+        events = self.events(job_id)
+        marks = [e["type"] for e in events if e["type"] in ("archived", "unarchived")]
         st["archived"] = bool(marks) and marks[-1] == "archived"
+        st["priority"] = self.priority(job_id, spec, events)
         self.db.execute(
-            "UPDATE jobs SET state=?, resolved=?, archived=?, attempts=?, started=?, ended=?, exit_code=?, signal=?,"
-            " termination=?, cpu_s=?, wall_s=?, maxrss_kb=?, evidence=? WHERE id=?",
-            (st["state"], int(st.get("resolved", False)), int(st["archived"]), st.get("attempt") or 0, st.get("started"),
+            "UPDATE jobs SET state=?, resolved=?, archived=?, priority=?, attempts=?, started=?, ended=?, exit_code=?,"
+            " signal=?, termination=?, cpu_s=?, wall_s=?, maxrss_kb=?, evidence=?,"
+            " queue=CASE WHEN ?='waiting' THEN queue END WHERE id=?",
+            (st["state"], int(st.get("resolved", False)), int(st["archived"]), st["priority"],
+             st.get("attempt") or 0, st.get("started"),
              st.get("ended"), st.get("exit_code"), st.get("signal"), st.get("termination"),
              st.get("cpu_s"), st.get("wall_s"), st.get("maxrss_kb"), json.dumps(st.get("evidence", [])),
-             job_id),
+             st["state"], job_id),
         )
         return st
 

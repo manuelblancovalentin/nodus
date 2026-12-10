@@ -21,7 +21,7 @@ __version__ = "0.2.0a1"
 
 _SESSION = ("JobManager", "Project", "Scope", "Job", "Cond", "submit", "flow", "job", "jobs", "wait",
             "cancel", "status", "ok", "failed", "done", "started", "after", "before", "NOT", "AND", "OR",
-            "XOR")
+            "XOR", "set_slots", "slots")
 
 __all__ = ["Store", "submit_flow", "__version__", *_SESSION]
 
