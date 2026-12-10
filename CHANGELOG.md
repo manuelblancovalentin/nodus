@@ -59,6 +59,8 @@
 
 ### Fixed
 
+- **Install instructions:** `pip install nodus` installs the legacy 0.1.1 from PyPI. The README now
+  says so and installs from GitHub pinned to a commit (`pip install "nodus @ git+...@<COMMIT>"`).
 - Cancelling a job in its first instant now gives `cancelled` immediately. It used to show
   `starting`, then `failed_to_start` after 30 s.
 - Times in stored conditions are written as `@epoch`, so dates before 2001 round-trip.

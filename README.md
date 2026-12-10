@@ -46,10 +46,29 @@ and keeps a durable record you can query at any later moment:
 
 ## Install
 
+> **Not from PyPI yet.** `pip install nodus` currently installs **0.1.1, the legacy code** this
+> rewrite replaces (different commands, different store). Until 0.2.0 is released there, install
+> from GitHub, pinned to a commit.
+
+Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
+
+**Pinned to a commit** (recommended: every machine and every run gets exactly the same code):
+
 ```bash
-pip install nodus            # Python >= 3.10, the CLI, the Python API and the monitor panel
-nodus doctor                 # what this machine supports, and how nodus will isolate jobs
+# 1. pick the commit: the latest on main, or one you have tested
+git ls-remote https://github.com/manuelblancovalentin/nodus refs/heads/main
+# 2. install that exact commit, as a tool (pipx) or into the environment you run from (pip)
+pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
+pip install "nodus @ git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
+# 3. check: the version must be 0.2.x, and doctor reports the isolation tier
+nodus --version
+nodus doctor
 ```
+
+`<COMMIT>` is the full 40-character hash (a branch name such as `main` would move under you). To
+record what is installed: `pip show nodus` and `pip freeze | grep nodus` show the URL and commit
+(`nodus @ git+https://...@<hash>`). To upgrade, install again with the new hash; the store on disk
+is kept across versions.
 
 ## Quick start
 
