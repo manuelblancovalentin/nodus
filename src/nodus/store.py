@@ -1,0 +1,360 @@
+"""The nodus store: durable files (the truth) plus a rebuildable SQLite index.
+
+Layout::
+
+    $NODUS_HOME/                     default: $XDG_STATE_HOME/nodus (~/.local/state/nodus)
+      store.json                     store id + schema version
+      next_id                        job id counter (ids are also claimed with mkdir)
+      jobs/<id>/spec.json            immutable job specification (+ provenance)
+      jobs/<id>/env.json             0600, only while the job waits to be launched
+      jobs/<id>/events.jsonl         append-only: cancel, dependency_failed, resolve, ...
+      jobs/<id>/attempts/<n>/        intent.json launch.json launcher.json shim.json
+                                     exit.json output.log
+    $NODUS_INDEX_DIR/                local disk; default $NODUS_HOME, or
+                                     /var/tmp/nodus-<uid>/<store_id> if $NODUS_HOME is on NFS etc.
+      index.sqlite                   WAL; `nodus reindex` rebuilds it from the files
+      lock                           flock for id allocation and admission ticks
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import secrets
+import sqlite3
+import time
+
+from . import reconcile
+from . import states as S
+from .util import append_jsonl, is_network_fs, read_json, read_jsonl, write_json_atomic
+
+SCHEMA = 1
+
+_INDEX_SQL = """
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,            -- 'task' | 'flow'
+  parent INTEGER,               -- flow id for tasks of a flow
+  key TEXT,                     -- task key within its flow
+  project TEXT NOT NULL,
+  name TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  cmd TEXT,
+  state TEXT NOT NULL,
+  resolved INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created REAL NOT NULL,
+  started REAL,
+  ended REAL,
+  exit_code INTEGER,
+  signal TEXT,
+  termination TEXT,
+  cpu_s REAL,
+  wall_s REAL,
+  maxrss_kb INTEGER,
+  evidence TEXT
+);
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
+CREATE INDEX IF NOT EXISTS jobs_project ON jobs(project);
+CREATE INDEX IF NOT EXISTS jobs_parent ON jobs(parent);
+CREATE TABLE IF NOT EXISTS deps (
+  job INTEGER NOT NULL,
+  dep INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  PRIMARY KEY (job, dep)
+);
+CREATE INDEX IF NOT EXISTS deps_dep ON deps(dep);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+
+def default_home() -> str:
+    if os.environ.get("NODUS_HOME"):
+        return os.path.abspath(os.path.expanduser(os.environ["NODUS_HOME"]))
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "nodus")
+
+
+class StoreError(Exception):
+    pass
+
+
+class Store:
+    def __init__(self, home: str | None = None):
+        self.home = os.path.abspath(home or default_home())
+        os.makedirs(os.path.join(self.home, "jobs"), mode=0o700, exist_ok=True)
+        meta_path = os.path.join(self.home, "store.json")
+        meta = read_json(meta_path)
+        if meta is None:
+            meta = {"schema": SCHEMA, "store_id": secrets.token_hex(4), "created": time.time()}
+            try:  # first writer wins
+                fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                os.write(fd, (json.dumps(meta, indent=1) + "\n").encode())
+                os.close(fd)
+            except FileExistsError:
+                time.sleep(0.05)
+                meta = read_json(meta_path) or meta
+        self.store_id: str = meta["store_id"]
+        self.index_dir = self._index_dir()
+        os.makedirs(self.index_dir, mode=0o700, exist_ok=True)
+        self._db: sqlite3.Connection | None = None
+        self._lock_depth = 0
+        self._lock_fd: int | None = None
+
+    # ------------------------------------------------------------------ paths
+    def _index_dir(self) -> str:
+        if os.environ.get("NODUS_INDEX_DIR"):
+            return os.path.abspath(os.path.expanduser(os.environ["NODUS_INDEX_DIR"]))
+        if is_network_fs(self.home):
+            return os.path.join("/var/tmp", f"nodus-{os.getuid()}", self.store_id)
+        return self.home
+
+    def job_dir(self, job_id: int) -> str:
+        return os.path.join(self.home, "jobs", str(job_id))
+
+    def attempt_dir(self, job_id: int, n: int) -> str:
+        return os.path.join(self.job_dir(job_id), "attempts", str(n))
+
+    def unit_name(self, job_id: int, n: int) -> str:
+        return f"nodus-{self.store_id}-{job_id}-{n}.service"
+
+    # ------------------------------------------------------------------ locking
+    @contextlib.contextmanager
+    def lock(self):
+        """Re-entrant exclusive store lock (flock on local disk; released if we die)."""
+        if self._lock_depth == 0:
+            fd = os.open(os.path.join(self.index_dir, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self._lock_fd = fd
+        self._lock_depth += 1
+        try:
+            yield
+        finally:
+            self._lock_depth -= 1
+            if self._lock_depth == 0 and self._lock_fd is not None:
+                os.close(self._lock_fd)  # closing releases the flock
+                self._lock_fd = None
+
+    # ------------------------------------------------------------------ index
+    @property
+    def db(self) -> sqlite3.Connection:
+        if self._db is None:
+            path = os.path.join(self.index_dir, "index.sqlite")
+            db = sqlite3.connect(path, timeout=30, isolation_level=None)
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA busy_timeout=30000")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.executescript(_INDEX_SQL)
+            self._db = db
+        return self._db
+
+    def close(self) -> None:
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+
+    # ------------------------------------------------------------------ jobs
+    def _alloc_id(self) -> int:
+        path = os.path.join(self.home, "next_id")
+        try:
+            with open(path) as f:
+                nid = int(f.read().strip() or 1)
+        except (FileNotFoundError, ValueError):
+            nid = 1
+        while True:
+            try:
+                os.mkdir(self.job_dir(nid), 0o700)
+                break
+            except FileExistsError:
+                nid += 1
+        write_json_atomic(path, nid + 1)  # a bare JSON integer
+        return nid
+
+    def create_job(self, spec: dict, env: dict | None = None) -> int:
+        """Persist a job spec and index it. Caller must hold the lock."""
+        with self.lock():
+            jid = self._alloc_id()
+            spec = dict(spec, id=jid, created=spec.get("created") or time.time(), schema=SCHEMA)
+            d = self.job_dir(jid)
+            if env is not None:
+                write_json_atomic(os.path.join(d, "env.json"), env, mode=0o600)
+            write_json_atomic(os.path.join(d, "spec.json"), spec)
+            self._index_spec(spec)
+            return jid
+
+    def _index_spec(self, spec: dict) -> None:
+        db = self.db
+        db.execute(
+            "INSERT OR REPLACE INTO jobs(id, kind, parent, key, project, name, tags, cmd, state, created)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (spec["id"], spec.get("kind", "task"), spec.get("parent"), spec.get("key"), spec["project"],
+             spec.get("name"), json.dumps(spec.get("tags", [])), spec.get("display"),
+             S.WAITING, spec["created"]),
+        )
+        db.execute("DELETE FROM deps WHERE job=?", (spec["id"],))
+        for d in spec.get("deps", []):
+            db.execute("INSERT OR REPLACE INTO deps(job, dep, type) VALUES (?,?,?)", (spec["id"], d["job"], d["type"]))
+
+    def spec(self, job_id: int) -> dict:
+        sp = read_json(os.path.join(self.job_dir(job_id), "spec.json"))
+        if sp is None:
+            raise StoreError(f"no such job: {job_id}")
+        return sp
+
+    def exists(self, job_id: int) -> bool:
+        return os.path.exists(os.path.join(self.job_dir(job_id), "spec.json"))
+
+    def attempts(self, job_id: int) -> list[int]:
+        try:
+            names = os.listdir(os.path.join(self.job_dir(job_id), "attempts"))
+        except FileNotFoundError:
+            return []
+        return sorted(int(n) for n in names if n.isdigit())
+
+    def new_attempt(self, job_id: int) -> tuple[int, str]:
+        base = os.path.join(self.job_dir(job_id), "attempts")
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        n = (self.attempts(job_id) or [0])[-1] + 1
+        while True:  # mkdir is the atomic claim: attempt numbers are never reused
+            try:
+                os.mkdir(os.path.join(base, str(n)), 0o700)
+                return n, os.path.join(base, str(n))
+            except FileExistsError:
+                n += 1
+
+    def events(self, job_id: int) -> list[dict]:
+        return read_jsonl(os.path.join(self.job_dir(job_id), "events.jsonl"))
+
+    def add_event(self, job_id: int, type_: str, **data) -> None:
+        append_jsonl(os.path.join(self.job_dir(job_id), "events.jsonl"), {"t": time.time(), "type": type_, **data})
+
+    def children(self, flow_id: int) -> list[int]:
+        return [r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (flow_id,))]
+
+    # ------------------------------------------------------------------ state
+    def status(self, job_id: int, spec: dict | None = None) -> dict:
+        """Compute a job's current state from files + OS evidence (no side effects on processes)."""
+        spec = spec or self.spec(job_id)
+        events = self.events(job_id)
+        if spec.get("kind") == "flow":
+            return self._flow_status(job_id, spec, events)
+        out: dict = {"id": job_id, "kind": "task", "attempt": None, "resolved": False, "evidence": []}
+        atts = self.attempts(job_id)
+        if not atts:
+            ev = [e for e in events if e["type"] in ("cancelled", "dependency_failed", "skipped")]
+            if ev:
+                e = ev[-1]
+                out["state"] = {"cancelled": S.CANCELLED, "skipped": S.SKIPPED}.get(e["type"], S.DEPENDENCY_FAILED)
+                out["evidence"] = [e.get("reason") or e["type"]]
+                out["termination"] = e["type"]
+                out["ended"] = e["t"]
+            else:
+                out["state"] = S.WAITING
+                out["evidence"] = ["not launched yet"]
+            return out
+        n = atts[-1]
+        cancel = any(e["type"] == "cancel_requested" and e.get("attempt") == n for e in events)
+        v = reconcile.attempt_state(self.attempt_dir(job_id, n), cancel_requested=cancel)
+        if cancel and v.state == S.LOST and v.termination == "supervisor_died":
+            v.state, v.termination = S.CANCELLED, "cancelled"
+            v.evidence = v.evidence + ["cancelled by user while unsupervised"]
+        out.update(state=v.state, attempt=n, evidence=v.evidence, termination=v.termination)
+        ex, sh = v.exit or {}, v.shim or read_json(os.path.join(self.attempt_dir(job_id, n), "shim.json")) or {}
+        out["started"] = ex.get("started_at") or sh.get("started_at")
+        out["ended"] = ex.get("ended_at")
+        out["exit_code"] = ex.get("exit_code")
+        out["signal"] = ex.get("signal")
+        out["wall_s"] = ex.get("wall_s")
+        cg = ex.get("cgroup") or {}
+        ru = ex.get("rusage") or {}
+        if cg.get("job_cpu_s") is not None:
+            out["cpu_s"], out["cpu_source"] = cg["job_cpu_s"], "cgroup"
+        elif ru:
+            out["cpu_s"], out["cpu_source"] = ru.get("user_s", 0) + ru.get("sys_s", 0), "rusage"
+        out["maxrss_kb"] = ru.get("maxrss_kb")
+        out["memory_peak_bytes"] = cg.get("memory_peak_bytes")
+        res = [e for e in events if e["type"] == "resolved" and e.get("attempt") == n]
+        if res and v.state in S.RESOLVABLE:
+            out["recorded_state"] = v.state
+            out["state"] = res[-1]["as"]
+            out["resolved"] = True
+            out["evidence"] = v.evidence + [f"resolved by user as {res[-1]['as']}: {res[-1].get('note') or ''}".rstrip(": ")]
+        return out
+
+    def _flow_status(self, job_id: int, spec: dict, events: list[dict]) -> dict:
+        kids = self.children(job_id)
+        counts: dict[str, int] = {}
+        rows = {r["id"]: r for r in self.db.execute(
+            "SELECT id, state, started, ended, cpu_s FROM jobs WHERE parent=?", (job_id,))}
+        for k in kids:
+            st = rows[k]["state"] if k in rows else S.WAITING
+            counts[st] = counts.get(st, 0) + 1
+        n = len(kids)
+        launched = sum(counts.get(s, 0) for s in S.LAUNCHED)
+        if launched:
+            state = S.RUNNING
+        elif counts.get(S.WAITING):
+            state = S.WAITING
+        elif counts.get(S.UNKNOWN):
+            state = S.UNKNOWN
+        elif any(e["type"] == "cancel_requested" for e in events):
+            state = S.CANCELLED
+        elif any(counts.get(s) for s in S.FAILURES):
+            state = S.FAILED
+        else:  # every task succeeded, or was skipped / ruled out as a consequence
+            state = S.SUCCEEDED
+        starts = [r["started"] for r in rows.values() if r["started"]]
+        ends = [r["ended"] for r in rows.values() if r["ended"]]
+        cpu = [r["cpu_s"] for r in rows.values() if r["cpu_s"] is not None]
+        summary = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+        return {
+            "id": job_id, "kind": "flow", "state": state, "attempt": None, "resolved": False,
+            "evidence": [f"{n} tasks: {summary}" if n else "empty flow"],
+            "started": min(starts) if starts else None,
+            "ended": max(ends) if state in S.TERMINAL and ends else None,
+            "cpu_s": sum(cpu) if cpu else None, "cpu_source": "sum of tasks",
+            "counts": counts, "tasks": n,
+        }
+
+    def refresh(self, job_id: int, spec: dict | None = None) -> dict:
+        st = self.status(job_id, spec)
+        self.db.execute(
+            "UPDATE jobs SET state=?, resolved=?, attempts=?, started=?, ended=?, exit_code=?, signal=?,"
+            " termination=?, cpu_s=?, wall_s=?, maxrss_kb=?, evidence=? WHERE id=?",
+            (st["state"], int(st.get("resolved", False)), st.get("attempt") or 0, st.get("started"),
+             st.get("ended"), st.get("exit_code"), st.get("signal"), st.get("termination"),
+             st.get("cpu_s"), st.get("wall_s"), st.get("maxrss_kb"), json.dumps(st.get("evidence", [])),
+             job_id),
+        )
+        return st
+
+    def refresh_active(self) -> None:
+        """Re-evaluate every job whose state can still change (tasks first, then flows)."""
+        rows = self.db.execute(
+            "SELECT id, kind FROM jobs WHERE state IN (%s) ORDER BY kind DESC, id"
+            % ",".join("?" * len(S.NEEDS_RECONCILE)), tuple(S.NEEDS_RECONCILE)).fetchall()
+        for r in rows:  # 'task' sorts after 'flow' with DESC -> tasks first
+            self.refresh(r["id"])
+
+    def reindex(self) -> int:
+        with self.lock():
+            self.close()
+            for suffix in ("", "-wal", "-shm"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(self.index_dir, "index.sqlite" + suffix))
+            n = 0
+            ids = sorted(int(x) for x in os.listdir(os.path.join(self.home, "jobs")) if x.isdigit())
+            specs = []
+            for jid in ids:
+                sp = read_json(os.path.join(self.job_dir(jid), "spec.json"))
+                if sp is None:
+                    continue  # an id claimed by a submit that crashed before writing its spec
+                self._index_spec(sp)
+                specs.append(sp)
+                n += 1
+            for sp in sorted(specs, key=lambda s: s.get("kind") == "flow"):
+                self.refresh(sp["id"], sp)
+            return n

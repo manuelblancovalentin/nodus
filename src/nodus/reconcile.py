@@ -1,0 +1,128 @@
+"""Evidence-based state of one attempt.
+
+Inputs are the attempt's own records (``intent.json``, ``launcher.json``, ``shim.json``,
+``exit.json``), the job's event log, and live OS evidence (/proc, cgroup, boot id). The output
+is a state plus the evidence behind it. Nothing here ever signals or modifies a process.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+from dataclasses import dataclass, field
+
+from . import _shim as proc
+from . import states as S
+from .util import read_json
+
+START_GRACE_S = 30.0  # how long an attempt may stay without shim.json before we judge it
+
+
+@dataclass
+class Verdict:
+    state: str
+    evidence: list[str] = field(default_factory=list)
+    termination: str | None = None
+    exit: dict | None = None
+    shim: dict | None = None
+
+
+def _cgroup_populated(path: str | None) -> bool | None:
+    if not path:
+        return None
+    try:
+        with open(f"/sys/fs/cgroup{path}/cgroup.procs") as f:
+            return bool(f.read().strip())
+    except FileNotFoundError:
+        return False  # the unit (and its cgroup) is gone
+    except OSError:
+        return None
+
+
+def unit_active(unit: str) -> bool | None:
+    """True/False if systemd answers, None if the user manager cannot be asked."""
+    try:
+        r = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p", "ActiveState", "--value"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() in ("active", "activating", "deactivating", "reloading")
+
+
+def from_exit(ex: dict, cancel_requested: bool) -> Verdict:
+    term = ex.get("termination")
+    code, sig = ex.get("exit_code"), ex.get("signal")
+    outcome = f"exit code {code}" if sig is None else f"killed by {sig}"
+    if ex.get("status") == "exec_failed":
+        return Verdict(S.FAILED_TO_START, [f"exec failed: {ex.get('error')}"], "exec_failed", ex)
+    if term == "time_limit":
+        return Verdict(S.TIMED_OUT, [f"time limit reached; {outcome}"], "time_limit", ex)
+    if cancel_requested:
+        return Verdict(S.CANCELLED, [f"cancelled by user; {outcome}"], "cancelled", ex)
+    if term == "stop_signal":
+        why = f"stopped from outside nodus ({ex.get('stop_signal')}); {outcome}"
+        return Verdict(S.FAILED, [why], "stopped_externally", ex)
+    if code == 0 and sig is None:
+        return Verdict(S.SUCCEEDED, [outcome], "exit", ex)
+    return Verdict(S.FAILED, [outcome], "exit", ex)
+
+
+def attempt_state(adir: str, cancel_requested: bool = False, now: float | None = None) -> Verdict:
+    now = time.time() if now is None else now
+    ex = read_json(os.path.join(adir, "exit.json"))
+    if ex is not None:
+        return from_exit(ex, cancel_requested)
+
+    intent = read_json(os.path.join(adir, "intent.json")) or {}
+    shim = read_json(os.path.join(adir, "shim.json"))
+    boot = proc.boot_id()
+    tier = intent.get("tier")
+
+    launch_err = read_json(os.path.join(adir, "launch_error.json"))
+    if launch_err is not None:
+        return Verdict(S.FAILED_TO_START, [f"launch failed: {launch_err.get('error')}"], "launch_failed")
+
+    if shim is not None:
+        if shim.get("boot_id") and boot and shim["boot_id"] != boot:
+            return Verdict(S.LOST, ["host rebooted since the attempt started (boot_id changed)"], "reboot", shim=shim)
+        s = shim["shim"]
+        if proc.is_alive(s["pid"], s.get("starttime")):
+            st = S.STOPPING if cancel_requested else S.RUNNING
+            return Verdict(st, [f"supervisor pid {s['pid']} alive"], shim=shim)
+        # Supervisor is gone. It may have just written exit.json: look again.
+        ex = read_json(os.path.join(adir, "exit.json"))
+        if ex is not None:
+            return from_exit(ex, cancel_requested)
+        j = shim["job"]
+        job_alive = proc.is_alive(j["pid"], j.get("starttime"))
+        populated = _cgroup_populated(shim.get("cgroup")) if tier == "systemd" else None
+        if job_alive or populated:
+            ev = ["supervisor died without an exit record"]
+            ev.append(f"job pid {j['pid']} still alive" if job_alive else "job's cgroup still has processes")
+            return Verdict(S.RUNNING_UNSUPERVISED, ev, shim=shim)
+        return Verdict(S.LOST, ["supervisor died without an exit record; job processes are gone"], "supervisor_died", shim=shim)
+
+    # No shim.json yet: the attempt is starting, or failed before the shim could record itself.
+    if intent.get("boot_id") and boot and intent["boot_id"] != boot:
+        return Verdict(S.LOST, ["host rebooted before the attempt finished starting"], "reboot")
+    age = now - float(intent.get("t", now))
+    if tier == "detached":
+        launcher = read_json(os.path.join(adir, "launcher.json"))
+        if launcher and proc.is_alive(launcher["shim_pid"], launcher.get("shim_starttime")):
+            return Verdict(S.STARTING, ["supervisor process alive, not yet recorded"])
+    elif tier == "systemd" and intent.get("unit"):
+        active = unit_active(intent["unit"])
+        if active:
+            if age > START_GRACE_S:
+                return Verdict(S.RUNNING_UNSUPERVISED, [f"unit {intent['unit']} active but supervisor never recorded itself"])
+            return Verdict(S.STARTING, [f"unit {intent['unit']} active"])
+        if active is None and age > START_GRACE_S:
+            return Verdict(S.UNKNOWN, ["systemd user manager unreachable; cannot inspect the unit"])
+    if age <= START_GRACE_S:
+        return Verdict(S.STARTING, [f"launched {age:.1f}s ago"])
+    return Verdict(S.FAILED_TO_START, [f"no supervisor record {age:.0f}s after launch"], "launch_failed")
