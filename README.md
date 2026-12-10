@@ -17,7 +17,7 @@ record you can query at any later moment:
 - **What runs next:** jobs start when a **condition** over other jobs (and time) becomes true.
   Whole graphs of jobs can be submitted as one *flow* through stdin.
 
-> **Status: alpha (0.2.0a0), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: alpha (0.2.0a1), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 ## Install
@@ -30,42 +30,58 @@ nodus doctor                 # what this machine supports, and how nodus will is
 ## Quick start
 
 ```bash
-nodus submit -- python prep.py                 # prints the job id, e.g. 1
-nodus submit --after 1 -- python train.py      # waits for 1 to succeed
+nodus submit -n prep -- python prep.py         # name your jobs...
+nodus submit -n train --after prep -- python train.py   # ...and refer to them by name
 nodus run -- python quick_check.py             # submit and wait; exits with the job's exit code
 nodus ls                                       # jobs, states, elapsed and CPU time
-nodus show 2                                   # details, evidence, provenance
-nodus logs -f 2                                # follow output
-nodus cancel 2                                 # stops the whole process tree, daemons included
+nodus show train                               # details, evidence, provenance
+nodus logs -f train                            # follow output
+nodus cancel train                             # stops the whole process tree, daemons included
 nodus stats --by project                       # jobs, CPU-hours and wall-hours
 ```
 
-Scripts get the bare id on stdout: `A=$(nodus submit -- ./step1.sh)`.
+## Referring to jobs
+
+Every command, condition and flow file accepts any of these forms:
+
+| Reference | Means |
+|---|---|
+| `12` | job 12 (scripts get the bare id: `A=$(nodus submit -- ./step1.sh)`) |
+| `prep` | the latest job named `prep` in the current project (`-p`, `$NODUS_PROJECT`, or the git repo's name) and scope |
+| `wsbmr::prep` | the latest `prep` in project `wsbmr` |
+| `wsbmr::sweep::prep` | the same, inside scope `sweep` of that project. Scopes (`--scope`) are namespaces and can nest. |
+| `sweep/train` | task `train` of the latest flow named `sweep` (a matrix group means all of its members) |
+| `wsbmr::sweep/train` | the same, in another project |
+
+A name is bound to a job id when you submit, so a typo fails immediately, with a hint if the name
+exists in another project. A bare name looks in the current scope first, then in each enclosing
+scope. Names can't consist only of digits, because they would read as ids.
 
 ## Conditions: jobs that start on logic
 
 `--when` takes a boolean expression over other jobs' outcomes and over time:
 
 ```bash
-nodus submit --when 'ok(12) && (failed(13) || done(14))' -- python report.py
-nodus submit --when 'ok(7) ^ ok(8)'     -- ./exactly_one_worked.sh      # xor
-nodus submit --when 'started(20)'       -- python monitor.py 20         # run alongside 20
-nodus submit --when '!ok(7)'            -- ./cleanup.sh                 # only if 7 did not succeed
-nodus submit --when 'ok(7) && after("02:00")' -- python heavy.py        # and not before 2 am
+nodus submit --when 'ok(train) && (failed(check) || done(wsbmr::baseline))' -- python report.py
+nodus submit --when 'ok(run_a) ^ ok(run_b)'  -- ./exactly_one_worked.sh      # xor
+nodus submit --when 'started(train)'         -- python monitor.py           # run alongside train
+nodus submit --when '!ok(train)'             -- ./cleanup.sh                # only if train did not succeed
+nodus submit --when 'ok(prep) && after("02:00")' -- python heavy.py         # and not before 2 am
 ```
 
 | Atom | True when | False when |
 |---|---|---|
-| `ok(id)` | the job succeeded | it ended any other way |
-| `failed(id)` | it ended without success | it succeeded |
-| `done(id)` | it ended, either way | never |
-| `started(id)` | it was launched | it ended without ever launching |
+| `ok(job)` | the job succeeded | it ended any other way |
+| `failed(job)` | it ended without success | it succeeded |
+| `done(job)` | it ended, either way | never |
+| `started(job)` | it was launched | it ended without ever launching |
 | `after("T")` | from time T on | never |
 | `before("T")` | until time T | from T on |
 
 Operators: `!`, `&&`, `^` (xor), `||`, in that order of precedence, plus parentheses.
-`not`, `and`, `xor` and `or` also work. `--after ID` is shorthand for `ok(ID)`,
-`--after-any ID` for `done(ID)` and `--after-fail ID` for `failed(ID)`. Repeated options are ANDed.
+`not`, `and`, `xor` and `or` also work. `--after JOB` is shorthand for `ok(JOB)`,
+`--after-any JOB` for `done(JOB)` and `--after-fail JOB` for `failed(JOB)`. Repeated options are
+ANDed.
 
 Evaluation uses three-valued logic: each atom is true, false, or not decided yet.
 - `ok(a) || ok(b)` starts the job as soon as either succeeds.
@@ -76,7 +92,7 @@ A job whose condition can no longer become true ends as:
   chain in one step.
 - **`skipped`** when its branch simply wasn't taken.
 
-Unknown job ids are rejected at submit time.
+Unknown jobs are rejected at submit time.
 
 ## Flows: a whole graph as one job
 
@@ -187,11 +203,30 @@ signal N). Other states have fixed codes:
 
 ```python
 import nodus
+from nodus import JobManager, Project, Scope
 
-a = nodus.submit(["python", "prep.py"], project="demo")
-b = nodus.submit("python train.py --lr 0.1", when=f"ok({a})", time_limit="2h")
-result = nodus.wait([b])[b]          # {'state': 'succeeded', 'cpu_s': ..., 'evidence': [...], ...}
+with JobManager():                                   # the store (default ~/.local/state/nodus)
+    with Project("wsbmr", tags=["v3"]):              # project + defaults for everything inside
+        with Scope("sweep", time_limit="2h"):        # a namespace inside the project; scopes nest
+            a = nodus.submit(["python", "prep.py"], name="prep")
+            b = nodus.submit("python check.py", name="check")
+            c = nodus.submit("python train.py", when=a & ~b)           # ok(prep) && !ok(check)
+            d = nodus.submit("python report.py", when=c.done | b.failed)
+            e = nodus.submit("python heavy.py", when=a & nodus.after("02:00"))
+            sweep = nodus.flow({"name": "grid", "task": [               # same schema as flow files
+                {"name": "run", "cmd": "python run.py --lr {lr}", "matrix": {"lr": [0.1, 0.01]}}]})
+            result = d.wait()        # {'state': 'succeeded', 'cpu_s': ..., 'evidence': [...], ...}
 ```
+
+- **Conditions** use Python's operators: `&` (and), `|` (or), `^` (xor) and `~` (not).
+- **A `Job` in a condition** means "it succeeded". `job.ok`, `job.failed`, `job.done` and
+  `job.started` give the other atoms.
+- **Strings work too:** `when="ok(prep) && failed(other::job)"`.
+- **`and`/`or`/`not` and `if job:`** raise an error instead of silently ignoring the job's state.
+- **A `Job` is an `int`** (its id) with `.state`, `.wait()`, `.cancel()`, `.logs()`, `.rerun()` and
+  `.children()`.
+- **Looking jobs up:** `nodus.job("prep")` (or `"wsbmr::sweep::prep"`) returns one job and `nodus.jobs(state="failed")`
+  returns a list.
 
 `import nodus` is side-effect free: it sets up no logging, touches no RNG, prints nothing and is
 lazily loaded.

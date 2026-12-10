@@ -94,7 +94,7 @@ class Xor:
 # --------------------------------------------------------------------------- parsing
 
 _TOKEN = re.compile(
-    r"\s*(?:(?P<op>&&|\|\||\^|!|\(|\))|(?P<str>\"[^\"]*\"|'[^']*')|(?P<word>[A-Za-z0-9_.:\-\[\]=*/+@]+))"
+    r"\s*(?:(?P<op>&&|\|\||\^|!|\(|\))|(?P<str>\"[^\"]*\"|'[^']*')|(?P<word>[A-Za-z0-9_.:\-\[\]=*/+@,]+))"
 )
 
 
@@ -196,8 +196,10 @@ def parse(text: str, now: float | None = None):
 
 def parse_time(text: str, now: float) -> float:
     t = text.strip()
+    if re.fullmatch(r"@-?\d+(\.\d+)?", t):
+        return float(t[1:])  # normalised form: @epoch-seconds
     if re.fullmatch(r"\d+(\.\d+)?", t) and float(t) > 1e9:
-        return float(t)  # already epoch seconds (normalised form)
+        return float(t)  # epoch seconds (normalised form of 0.2.0a0)
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
         try:
             return datetime.strptime(t, fmt).timestamp()
@@ -264,7 +266,7 @@ def unparse(node, top: bool = True) -> str:
     if isinstance(node, JobAtom):
         return f"{node.func}({node.ref})"
     if isinstance(node, TimeAtom):
-        return f"{node.func}({node.when:.0f})"
+        return f"{node.func}(@{node.when:.0f})"
     if isinstance(node, Not):
         return "!" + unparse(node.arg, False)
     s = _SEP[type(node)].join(unparse(a, False) for a in node.args)

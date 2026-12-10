@@ -95,7 +95,7 @@ def cmd_submit(args) -> int:
                            "or pipe a flow on stdin (nodus submit < flow.toml)")
             text = sys.stdin.read()
             jid = submit_flow(store, text, project=args.project, name=args.name, tier=args.tier,
-                              max_parallel=args.max_parallel)
+                              max_parallel=args.max_parallel, scope=args.scope)
         else:
             if len(command) == 1 and not args.shell and any(c in command[0] for c in " |&;<>$`*?"):
                 return die(f"{command[0]!r} looks like a shell command line. Use --shell to run it "
@@ -105,7 +105,7 @@ def cmd_submit(args) -> int:
             jid = submit_command(store, command, shell=args.shell, project=args.project, name=args.name,
                                  tags=args.tag, when=args.when, after=after, time_limit=args.time_limit,
                                  grace=args.grace, tier=args.tier, allow_daemons=args.allow_daemons,
-                                 cwd=args.cwd)
+                                 cwd=args.cwd, scope=args.scope)
     except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     st = store.refresh(jid)
@@ -144,6 +144,9 @@ def _rows(store, args):
             wanted = [w for w in wanted if w != "active"] + list(S.ACTIVE)
         q += " AND state IN (%s)" % ",".join("?" * len(wanted))
         params += wanted
+    if args.scope is not None:
+        q += " AND (scope=? OR scope LIKE ?)"
+        params += [args.scope, args.scope + "::%"]
     if args.tag:
         q += " AND tags LIKE ?"
         params.append(f'%"{args.tag}"%')
@@ -169,7 +172,8 @@ def cmd_ls(args) -> int:
     table = []
     for r in rows:
         state = r["state"] + ("*" if r["resolved"] else "")
-        table.append((str(r["id"]), state, r["project"], r["name"] or "-",
+        name = "::".join(x for x in (r["scope"], r["name"]) if x) or "-"
+        table.append((str(r["id"]), state, r["project"], name,
                       fmt_time(r["created"])[5:16], fmt_duration(_elapsed(r)),
                       fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-", _one_line(r["cmd"])))
     widths = [max(len(head[i]), *(len(t[i]) for t in table)) for i in range(len(head) - 1)]
@@ -578,6 +582,8 @@ def build_parser() -> argparse.ArgumentParser:
             " project::name, flow/task or project::flow/task; names mean the latest such job."), formatter_class=argparse.RawDescriptionHelpFormatter)
         sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
         sp.add_argument("-n", "--name", help="job name")
+        sp.add_argument("-s", "--scope", help="namespace inside the project, e.g. sweep or sweep::lr "
+                        "(job is then wsbmr::sweep::NAME); bare names in conditions look here first")
         sp.add_argument("-t", "--tag", action="append", default=[], help="tag (repeatable)")
         sp.add_argument("--when", action="append", default=[], metavar="COND",
                         help="launch condition, e.g. 'ok(12) && (failed(13) || done(14))' (repeatable: ANDed)")
@@ -604,6 +610,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-p", "--project")
     sp.add_argument("-s", "--state", help="comma-separated states, or 'active'")
     sp.add_argument("-t", "--tag")
+    sp.add_argument("--scope", help="only this scope and the scopes inside it")
     sp.add_argument("-a", "--all", action="store_true", help="include tasks of flows")
     sp.add_argument("-n", "--limit", type=int, default=50)
     sp.add_argument("--json", action="store_true")

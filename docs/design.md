@@ -36,6 +36,7 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 | `scheduler.py` | The tick: launches waiting jobs whose condition is true, rules out those whose condition is false, and repeats to a fixed point. Also schedules one-shot ticks for time conditions. |
 | `jobspec.py` | Single commands and flows: validation, matrix expansion, name resolution, cycle check. |
 | `api.py` | Wait, cancel (including unsupervised jobs), rerun and resolve. |
+| `session.py` | The Python API: `JobManager`, `Project` and `Scope` contexts, `Job` handles and composable `Cond`itions. |
 | `doctor.py` | Read-only environment facts and the choice of tier. |
 
 ## Records
@@ -100,6 +101,20 @@ A flow's state aggregates its tasks:
 The shim exits 0 after writing `exit.json`, so systemd garbage-collects the unit. CPU is the
 cgroup's `usage_usec` minus the shim's own CPU. Memory is the cgroup's `memory.peak`, which includes
 the shim (about 10 MiB).
+
+## References and scopes
+
+Every job has a project, an optional scope (a `::`-separated path such as `sweep::lr`) and an
+optional name. `Store.resolve_ref` accepts these forms:
+
+- `12`;
+- `name`: the current scope first, then each enclosing scope, then the project root;
+- `project::name` and `project::scope::…::name`;
+- `flow/task` and `project::flow/task`: a task key, or a matrix group meaning all of its members.
+
+Conditions are stored with the resolved ids (`ok(12)`), so a later job reusing a name never changes
+what an existing condition means. Inside a flow file, sibling task names take precedence over the
+store.
 
 ## Admission (ticks)
 

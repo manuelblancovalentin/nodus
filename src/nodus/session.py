@@ -1,0 +1,536 @@
+"""The Python API: context managers, Job handles and composable conditions.
+
+::
+
+    import nodus
+    from nodus import JobManager, Project, Scope
+
+    with JobManager() as jm:                         # a store + defaults for everything inside
+        with Project("wsbmr", tags=["v3"]):          # project + defaults (tags, cwd, time_limit, ...)
+            with Scope("sweep", time_limit="2h"):    # a namespace inside the project (nests)
+                a = nodus.submit(["python", "prep.py"], name="prep")
+                b = nodus.submit("python check.py", name="check")
+                c = nodus.submit("python train.py", when=a & nodus.NOT(b))   # ok(a) && !ok(b)
+                d = nodus.submit("python report.py", when=c.done | b.failed)
+                d.wait()
+
+Conditions use ``&`` (and), ``|`` (or), ``^`` (xor) and ``~`` (not), or the helpers ``AND``,
+``OR``, ``XOR`` and ``NOT``; Python does not allow overloading ``and``/``or``/``not``, so using a
+job or a condition in a boolean context raises a ``TypeError`` instead of silently doing the
+wrong thing. A :class:`Job` used in a condition means ``ok(job)``; ``job.ok``, ``job.failed``,
+``job.done`` and ``job.started`` give the other atoms. ``nodus.after("02:00")`` and
+``nodus.before(...)`` are time conditions. Strings are accepted too:
+``when="ok(prep) && failed(other::job)"``.
+
+A :class:`Job` is an ``int`` (its id), so it works anywhere an id does.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import os
+import time
+from datetime import datetime
+
+from . import conditions as C
+from . import states as S
+
+_DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell")
+_stack: contextvars.ContextVar[tuple] = contextvars.ContextVar("nodus_context", default=())
+_default_store = None
+
+
+class _Frame:
+    def __init__(self, kind, store=None, project=None, scope=None, defaults=None):
+        self.kind, self.store, self.project, self.scope = kind, store, project, scope
+        self.defaults = defaults or {}
+
+
+class _Context:
+    """Base for JobManager / Project / Scope: entering pushes a frame of settings."""
+
+    _frame: _Frame
+
+    def __enter__(self):
+        self._tokens = getattr(self, "_tokens", [])
+        self._tokens.append(_stack.set(_stack.get() + (self._frame,)))
+        return self
+
+    def __exit__(self, *exc):
+        _stack.reset(self._tokens.pop())
+        return False
+
+
+def _merge_defaults(base: dict, extra: dict) -> dict:
+    out = dict(base)
+    for k, v in extra.items():
+        if v is None:
+            continue
+        if k == "tags":
+            out["tags"] = list(dict.fromkeys(list(out.get("tags", [])) + list(v)))
+        elif k == "env":
+            out["env"] = {**out.get("env", {}), **v}
+        else:
+            out[k] = v
+    return out
+
+
+def _check_defaults(d: dict) -> dict:
+    bad = set(d) - set(_DEFAULT_KEYS)
+    if bad:
+        raise TypeError(f"unknown default(s) {sorted(bad)}; allowed: {', '.join(_DEFAULT_KEYS)}")
+    return d
+
+
+class Settings:
+    """The effective settings at this point of the context stack."""
+
+    def __init__(self):
+        global _default_store
+        store, project, scope, defaults = None, None, "", {}
+        for f in _stack.get():
+            if f.store is not None:
+                store = f.store
+            if f.kind == "project":
+                project, scope = f.project, ""
+            elif f.kind == "scope":
+                scope = f"{scope}::{f.scope}" if scope else f.scope
+            defaults = _merge_defaults(defaults, f.defaults)
+        if store is None:
+            if _default_store is None:
+                from .store import Store
+
+                _default_store = Store()
+            store = _default_store
+        self.store, self.project, self.scope, self.defaults = store, project, scope, defaults
+
+
+def current() -> Settings:
+    return Settings()
+
+
+class JobManager(_Context):
+    """A store (``home``: default $NODUS_HOME or ~/.local/state/nodus) plus defaults.
+
+    Usable as a context manager (everything inside uses it) or directly (``jm.submit(...)``).
+    """
+
+    def __init__(self, home: str | None = None, *, project: str | None = None, **defaults):
+        from .store import Store
+
+        self.store = Store(home)
+        self._frame = _Frame("manager", store=self.store, defaults=_check_defaults(defaults))
+        self._project = Project(project) if project else None
+
+    def __enter__(self):
+        super().__enter__()
+        if self._project:
+            self._project.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        if self._project:
+            self._project.__exit__(*exc)
+        return super().__exit__(*exc)
+
+    def _in(self, fn, *a, **kw):
+        with self:
+            return fn(*a, **kw)
+
+    def submit(self, cmd, **kw) -> Job:
+        return self._in(submit, cmd, **kw)
+
+    def flow(self, spec, **kw) -> Job:
+        return self._in(flow, spec, **kw)
+
+    def job(self, ref) -> Job:
+        return self._in(job, ref)
+
+    def jobs(self, **kw) -> list[Job]:
+        return self._in(jobs, **kw)
+
+    def wait(self, js, **kw):
+        return self._in(wait, js, **kw)
+
+    def cancel(self, js):
+        return self._in(cancel, js)
+
+    def close(self) -> None:
+        self.store.close()
+
+
+class Project(_Context):
+    """Jobs submitted inside belong to *name*; keyword args are defaults (tags, cwd, ...)."""
+
+    def __init__(self, name: str, **defaults):
+        from .jobspec import check_name
+
+        check_name(name, "project")
+        self.name = name
+        self._frame = _Frame("project", project=name, defaults=_check_defaults(defaults))
+
+
+class Scope(_Context):
+    """A namespace inside the current project. Scopes nest: Scope("a") inside Scope("b") is
+    ``b::a``. Bare names in conditions look in the current scope first, then outwards."""
+
+    def __init__(self, name: str, **defaults):
+        from .jobspec import check_scope
+
+        self.name = check_scope(name)
+        if not self.name:
+            raise ValueError("a scope needs a name")
+        self._frame = _Frame("scope", scope=self.name, defaults=_check_defaults(defaults))
+
+
+# --------------------------------------------------------------------------- conditions
+
+
+class Cond:
+    """A launch condition. Combine with ``&``, ``|``, ``^``, ``~``."""
+
+    __slots__ = ("node",)
+
+    def __init__(self, node):
+        self.node = node
+
+    def __and__(self, other):
+        return Cond(C.And((self.node, _node(other))))
+
+    def __rand__(self, other):
+        return Cond(C.And((_node(other), self.node)))
+
+    def __or__(self, other):
+        return Cond(C.Or((self.node, _node(other))))
+
+    def __ror__(self, other):
+        return Cond(C.Or((_node(other), self.node)))
+
+    def __xor__(self, other):
+        return Cond(C.Xor((self.node, _node(other))))
+
+    def __rxor__(self, other):
+        return Cond(C.Xor((_node(other), self.node)))
+
+    def __invert__(self):
+        return Cond(C.Not(self.node))
+
+    def __bool__(self):
+        raise TypeError("conditions cannot be used with and/or/not or in if; combine them with "
+                        "& (and), | (or), ^ (xor), ~ (not), or nodus.AND/OR/XOR/NOT")
+
+    def __str__(self):
+        return C.unparse(self.node)
+
+    def __repr__(self):
+        return f"Cond({C.pretty(self.node)!r})"
+
+
+def _ref(x) -> str:
+    if isinstance(x, bool):
+        raise TypeError("a job reference cannot be a bool")
+    if isinstance(x, int):
+        return str(int(x))
+    if isinstance(x, str) and x.strip():
+        return x.strip()
+    raise TypeError(f"not a job reference: {x!r} (use a Job, an id, or a name like 'prep' or 'proj::prep')")
+
+
+def _node(x):
+    if isinstance(x, Cond):
+        return x.node
+    if isinstance(x, bool):
+        return C.Const(x)
+    if isinstance(x, (Job, int)):
+        return C.JobAtom("ok", _ref(x))
+    if isinstance(x, str):
+        return C.parse(x)
+    raise TypeError(f"cannot use {x!r} in a condition")
+
+
+def ok(x) -> Cond:
+    return Cond(C.JobAtom("ok", _ref(x)))
+
+
+def failed(x) -> Cond:
+    return Cond(C.JobAtom("failed", _ref(x)))
+
+
+def done(x) -> Cond:
+    return Cond(C.JobAtom("done", _ref(x)))
+
+
+def started(x) -> Cond:
+    return Cond(C.JobAtom("started", _ref(x)))
+
+
+def _when(t) -> float:
+    if isinstance(t, datetime):
+        return t.timestamp()
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        return float(t)
+    return C.parse_time(str(t), time.time())
+
+
+def after(t) -> Cond:
+    """True from time *t* on: 'HH:MM' (next occurrence), 'YYYY-MM-DD HH:MM', datetime, or epoch."""
+    return Cond(C.TimeAtom("after", _when(t)))
+
+
+def before(t) -> Cond:
+    return Cond(C.TimeAtom("before", _when(t)))
+
+
+def NOT(x) -> Cond:  # noqa: N802 - mirrors the user's vocabulary
+    return Cond(C.Not(_node(x)))
+
+
+def AND(*xs) -> Cond:  # noqa: N802
+    return Cond(C.And(tuple(_node(x) for x in xs)) if len(xs) > 1 else _node(xs[0]))
+
+
+def OR(*xs) -> Cond:  # noqa: N802
+    return Cond(C.Or(tuple(_node(x) for x in xs)) if len(xs) > 1 else _node(xs[0]))
+
+
+def XOR(*xs) -> Cond:  # noqa: N802
+    return Cond(C.Xor(tuple(_node(x) for x in xs)) if len(xs) > 1 else _node(xs[0]))
+
+
+# --------------------------------------------------------------------------- jobs
+
+
+class Job(int):
+    """Handle to a job. It *is* its id (an int), with convenience methods."""
+
+    store = None
+
+    def __new__(cls, job_id: int, store=None):
+        obj = super().__new__(cls, job_id)
+        obj.store = store or current().store
+        return obj
+
+    @property
+    def id(self) -> int:
+        return int(self)
+
+    # str()/f-strings give the bare id, so f"ok({job})" and shell commands keep working
+    def __str__(self):
+        return int.__repr__(self)
+
+    def __format__(self, spec):
+        return format(int(self), spec)
+
+    # ---- conditions: a Job in a condition means ok(job)
+    ok = property(lambda self: ok(self))
+    failed = property(lambda self: failed(self))
+    done = property(lambda self: done(self))
+    started = property(lambda self: started(self))
+
+    def __and__(self, other):
+        return ok(self) & other
+
+    def __rand__(self, other):
+        return other & ok(self) if isinstance(other, Cond) else Cond(C.And((_node(other), ok(self).node)))
+
+    def __or__(self, other):
+        return ok(self) | other
+
+    def __ror__(self, other):
+        return Cond(C.Or((_node(other), ok(self).node)))
+
+    def __xor__(self, other):
+        return ok(self) ^ other
+
+    def __rxor__(self, other):
+        return Cond(C.Xor((_node(other), ok(self).node)))
+
+    def __invert__(self):
+        return ~ok(self)
+
+    def __bool__(self):
+        raise TypeError("a Job cannot be used with and/or/not or in if (that would ignore its state); "
+                        "use & | ^ ~ to build conditions, or job.state / job.wait()")
+
+    # ---- inspection and control
+    @property
+    def spec(self) -> dict:
+        return self.store.spec(int(self))
+
+    @property
+    def name(self) -> str | None:
+        return self.spec.get("name")
+
+    def status(self) -> dict:
+        return self.store.refresh(int(self))
+
+    @property
+    def state(self) -> str:
+        return self.status()["state"]
+
+    def wait(self, timeout: float | None = None) -> dict:
+        from . import api
+
+        return api.wait([int(self)], self.store, timeout=timeout)[int(self)]
+
+    def cancel(self) -> str:
+        from . import api
+
+        return api.cancel([int(self)], self.store)[0][1]
+
+    def rerun(self) -> int:
+        from . import api
+
+        return api.rerun(int(self), self.store)
+
+    @property
+    def log_path(self) -> str | None:
+        atts = self.store.attempts(int(self))
+        return os.path.join(self.store.attempt_dir(int(self), atts[-1]), "output.log") if atts else None
+
+    def logs(self) -> str:
+        p = self.log_path
+        if not p or not os.path.exists(p):
+            return ""
+        with open(p, errors="replace") as f:
+            return f.read()
+
+    def children(self) -> list[Job]:
+        """Tasks of a flow."""
+        return [Job(k, self.store) for k in self.store.children(int(self))]
+
+    def __repr__(self):
+        r = self.store.db.execute("SELECT name, project, scope, state FROM jobs WHERE id=?", (int(self),)).fetchone()
+        if not r:
+            return f"Job({int(self)})"
+        path = "::".join(x for x in (r["project"], r["scope"], r["name"]) if x)
+        return f"Job({int(self)}, {path!r}, {r['state']})"
+
+
+def _when_list(when) -> list[str]:
+    if when is None:
+        return []
+    if isinstance(when, (list, tuple)):
+        return [w for x in when for w in _when_list(x)]
+    if isinstance(when, (Cond, Job, bool)) or (isinstance(when, int)):
+        return [C.unparse(_node(when))]
+    if isinstance(when, str):
+        return [when]
+    raise TypeError(f"when= takes a condition, a Job, a string or a list of them, not {type(when).__name__}")
+
+
+def submit(cmd, *, name: str | None = None, when=None, after=None, project: str | None = None,
+           scope: str | None = None, **options) -> Job:
+    """Submit a command (list = argv, str = shell). Returns a :class:`Job`.
+
+    Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
+    grace, tier, allow_daemons, env (extra variables), shell.
+    """
+    from .jobspec import submit_command
+
+    ctx = current()
+    opts = _merge_defaults(ctx.defaults, _check_defaults(options))
+    afters = after if isinstance(after, (list, tuple)) else ([] if after is None else [after])
+    jid = submit_command(
+        ctx.store, cmd, shell=bool(opts.get("shell", False)), cwd=opts.get("cwd"),
+        project=project or ctx.project, scope=scope if scope is not None else ctx.scope, name=name,
+        tags=opts.get("tags", ()), when=_when_list(when), after=[("ok", _ref(a)) for a in afters],
+        time_limit=opts.get("time_limit"), grace=opts.get("grace", 30.0), tier=opts.get("tier"),
+        allow_daemons=bool(opts.get("allow_daemons", False)), env_overrides=opts.get("env"),
+    )
+    return Job(jid, ctx.store)
+
+
+def flow(spec, *, name: str | None = None, project: str | None = None, scope: str | None = None,
+         max_parallel: int | None = None, tier: str | None = None, cwd: str | None = None) -> Job:
+    """Submit a flow: a dict (same schema as the TOML/JSON files) or TOML/JSON text."""
+    from .jobspec import submit_flow
+
+    ctx = current()
+    fid = submit_flow(ctx.store, spec, project=project or ctx.project, name=name,
+                      scope=scope if scope is not None else ctx.scope, max_parallel=max_parallel,
+                      tier=tier or ctx.defaults.get("tier"), cwd=cwd or ctx.defaults.get("cwd"))
+    return Job(fid, ctx.store)
+
+
+def job(ref) -> Job:
+    """Look a job up by id or name (``prep``, ``proj::scope::prep``, ``sweep/train``)."""
+    from .store import StoreError
+
+    ctx = current()
+    ids = ctx.store.resolve_ref(_ref(ref), ctx.project, ctx.scope)
+    if len(ids) != 1:
+        raise StoreError(f"{ref!r} matches {len(ids)} jobs; use jobs() or a more specific name")
+    return Job(ids[0], ctx.store)
+
+
+def jobs(*, project: str | None = None, scope: str | None = None, state: str | None = None,
+         name: str | None = None, include_tasks: bool = False, limit: int | None = None) -> list[Job]:
+    """Jobs in the store, oldest first. Defaults to the current project/scope context."""
+    ctx = current()
+    project = project or ctx.project
+    scope = scope if scope is not None else (ctx.scope or None)
+    q, args = "SELECT id FROM jobs WHERE 1=1", []
+    if not include_tasks:
+        q += " AND parent IS NULL"
+    if project:
+        q += " AND project=?"
+        args.append(project)
+    if scope:
+        q += " AND (scope=? OR scope LIKE ?)"
+        args += [scope, scope + "::%"]
+    if state:
+        q += " AND state=?"
+        args.append(state)
+    if name:
+        q += " AND name=?"
+        args.append(name)
+    q += " ORDER BY id"
+    rows = [r["id"] for r in ctx.store.db.execute(q, args)]
+    if limit:
+        rows = rows[-limit:]
+    return [Job(i, ctx.store) for i in rows]
+
+
+def _store_for(js):
+    for j in js:
+        if isinstance(j, Job) and j.store is not None:
+            return j.store
+    return current().store
+
+
+def _ids(js, store) -> list[int]:
+    out = []
+    for j in js:
+        if isinstance(j, int) and not isinstance(j, bool):
+            out.append(int(j))
+        else:
+            out += store.resolve_ref(_ref(j), current().project, current().scope)
+    return out
+
+
+def wait(js, timeout: float | None = None) -> dict[int, dict]:
+    """Wait for jobs (Jobs, ids or names). Returns {id: status}."""
+    from . import api
+
+    js = [js] if isinstance(js, (int, str)) else list(js)
+    store = _store_for(js)
+    return api.wait(_ids(js, store), store, timeout=timeout)
+
+
+def cancel(js) -> list[tuple[int, str]]:
+    from . import api
+
+    js = [js] if isinstance(js, (int, str)) else list(js)
+    store = _store_for(js)
+    return api.cancel(_ids(js, store), store)
+
+
+def status(j) -> dict:
+    store = _store_for([j])
+    return store.refresh(_ids([j], store)[0])
+
+
+__all__ = ["JobManager", "Project", "Scope", "Job", "Cond", "submit", "flow", "job", "jobs", "wait",
+           "cancel", "status", "ok", "failed", "done", "started", "after", "before", "NOT", "AND", "OR",
+           "XOR", "S"]

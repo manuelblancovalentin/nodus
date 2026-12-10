@@ -55,12 +55,21 @@ def check_name(name: str, what: str = "name") -> None:
                           "(and not only digits, which would read as a job id)")
 
 
-def store_resolver(store, project):
+def check_scope(scope: str | None) -> str:
+    scope = (scope or "").strip()
+    for part in scope.split("::") if scope else []:
+        check_name(part, "scope")
+    return scope
+
+
+def store_resolver(store, project, scope: str = ""):
     from .store import StoreError
 
-    def resolver(ref: str) -> list[int]:
+    def resolver(ref) -> list[int]:
+        if isinstance(ref, int):
+            ref = str(ref)
         try:
-            return store.resolve_ref(ref, project)
+            return store.resolve_ref(ref, project, scope)
         except StoreError as e:
             raise C.ConditionError(str(e)) from None
     return resolver
@@ -119,11 +128,11 @@ def deps_of(cond: str | None) -> list[dict]:
 
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
-              env_overrides=None, git_cache=None) -> dict:
+              env_overrides=None, git_cache=None, scope="") -> dict:
     if name is not None and key is None:
         check_name(name)
     return {
-        "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project,
+        "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project, "scope": scope,
         "name": name, "tags": list(tags), "when": when, "deps": deps_of(when),
         "time_limit": time_limit, "grace": grace, "tier": tier, "allow_daemons": allow_daemons,
         "parent": parent, "key": key, "env_overrides": env_overrides or {},
@@ -133,7 +142,7 @@ def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, tim
 
 def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None, tags=(),
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
-                   allow_daemons=False, env=None) -> int:
+                   allow_daemons=False, env=None, scope=None, env_overrides=None) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
 
@@ -142,8 +151,11 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
     argv, display = command_argv(cmd, shell)
 
     project = project or default_project(cwd)
-    cond = build_condition(list(when), list(after), store_resolver(store, project))
-    spec = task_spec(argv=argv, display=display, cwd=cwd, project=project,
+    scope = check_scope(scope)
+    cond = build_condition(list(when), list(after), store_resolver(store, project, scope))
+    if env_overrides:
+        env.update({k: str(v) for k, v in env_overrides.items()})
+    spec = task_spec(argv=argv, display=display, cwd=cwd, project=project, scope=scope,
                      name=name, tags=tags, when=cond, time_limit=_duration(time_limit),
                      grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env)
     jid = store.create_job(spec, env=env)
@@ -240,20 +252,24 @@ def expand_tasks(data: dict) -> list[dict]:
     return out, groups
 
 
-def submit_flow(store, text: str, *, cwd=None, project=None, name=None, tier=None, env=None,
-                max_parallel=None) -> int:
+def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, env=None,
+                max_parallel=None, scope=None) -> int:
+    """Submit a flow given as TOML/JSON text or as an already-parsed dict."""
     from .scheduler import schedule_tick, tick
 
-    data = parse_flow_text(text)
+    data = text if isinstance(text, dict) else parse_flow_text(text)
+    if isinstance(text, dict):
+        text = json.dumps(text)
     cwd = os.path.abspath(cwd or os.getcwd())
     env = dict(os.environ if env is None else env)
     tasks, groups = expand_tasks(data)
     by_key = {t["key"]: t for t in tasks}
 
     project = project or data.get("project") or default_project(cwd)
+    scope = check_scope(scope if scope is not None else data.get("scope"))
     if data.get("name") is not None or name is not None:
         check_name(name or data.get("name"), "flow name")
-    external = store_resolver(store, project)
+    external = store_resolver(store, project, scope)
 
     def names_for(ref: str) -> list[str]:
         """Sibling tasks first (by group or exact key); otherwise any job in the store, kept as
@@ -298,7 +314,7 @@ def submit_flow(store, text: str, *, cwd=None, project=None, name=None, tier=Non
     git_cache: dict = {}
     with store.lock():
         flow_id = store.create_job({
-            "kind": "flow", "project": project, "name": flow_name, "tags": data.get("tags", []),
+            "kind": "flow", "project": project, "scope": scope, "name": flow_name, "tags": data.get("tags", []),
             "display": f"flow: {len(tasks)} tasks", "max_parallel": mp, "cwd": cwd,
             "provenance": provenance.capture([], cwd, env, git_cache), "source": text,
         }, env=env)
@@ -317,7 +333,7 @@ def submit_flow(store, text: str, *, cwd=None, project=None, name=None, tier=Non
                              grace=float(t.get("grace", 30)), tier=t.get("tier") or tier,
                              allow_daemons=bool(t.get("allow_daemons", False)), env=env,
                              parent=flow_id, key=key, env_overrides=t.get("env") or {},
-                             git_cache=git_cache)
+                             git_cache=git_cache, scope=scope)
             spec["params"] = t.get("params") or {}
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
             for ta in C.time_atoms(parsed[key]) if key in parsed else []:

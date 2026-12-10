@@ -31,7 +31,7 @@ def test_resolve_ref_forms(store):
     assert store.resolve_ref("sweep/train[lr=2]", "p1") == [kids[1]]
     assert store.resolve_ref("p1::sweep/eval", "p2") == [kids[2]]
     assert store.resolve_ref(f"{fid}/eval", None) == [kids[2]]
-    with pytest.raises(StoreError, match="use p2::"):
+    with pytest.raises(StoreError, match="there is one at p2::prep"):
         store.resolve_ref("prep", "p3")
     with pytest.raises(StoreError, match="no flow"):
         store.resolve_ref("nope/train", "p1")
