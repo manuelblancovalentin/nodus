@@ -1,0 +1,402 @@
+.TH NODUS 1 "December 2026" "nodus 0.2.0a1" "User Commands"
+.SH NAME
+nodus \- project\-oriented job manager and process monitor for shared Linux servers
+.SH SYNOPSIS
+.B nodus
+.RB [ \-\-home
+.IR DIR ]
+.I COMMAND
+.RI [ options ]
+.br
+.B nodus submit
+.RI [ options ]
+.B \-\-
+.I command
+.RI [ args ...]
+.br
+.B nodus submit
+.RI [ options ]
+.B <
+.I flow.toml
+.br
+.B nodus
+.br
+.B nodus watch
+.RB [ \-p
+.IR PROJECT ]
+.SH DESCRIPTION
+.B nodus
+runs commands as supervised background jobs, grouped by project, and keeps a durable record of
+what each one did.
+There is no daemon and no root access is needed.
+Each job gets its own small supervisor (the
+.IR shim )
+that starts it in its own session, reaps every descendant, enforces time limits, stops the whole
+process tree on cancel, and writes the job's records atomically.
+.PP
+Jobs can wait on other jobs through boolean
+.I conditions
+(and, or, xor, not, plus time windows), and a whole graph of tasks can be piped in as a
+.I flow
+in TOML or JSON.
+States are based on evidence: a job is only
+.B succeeded
+or
+.B failed
+when its exit status was recorded; otherwise it is
+.BR lost ,
+.B unknown
+or
+.BR running_unsupervised ,
+with the evidence shown by
+.BR "nodus show" .
+.PP
+Run with no arguments in a terminal,
+.B nodus
+opens the live monitor panel (see
+.BR watch ).
+.SH ISOLATION TIERS
+.TP
+.B systemd
+(Tier A) used when cgroup v2 and a systemd user manager are available.
+Each job runs in its own
+.B systemd\-run \-\-user
+unit; nothing escapes its cgroup and CPU accounting is exact.
+.TP
+.B detached
+(Tier B) otherwise: a detached supervisor; descendants are contained while it lives.
+.PP
+.B nodus doctor
+reports which tier this machine supports.
+.SH REFERRING TO JOBS
+Wherever a
+.I JOB
+is expected (commands, conditions, flow files) any of these forms is accepted:
+.TP
+.B 12
+the job with id 12.
+.TP
+.B prep
+the latest job named
+.B prep
+in the current project and scope; a bare name looks in the current scope first, then in each
+enclosing scope.
+.TP
+.B wsbmr::prep
+the latest
+.B prep
+in project
+.BR wsbmr .
+.TP
+.B wsbmr::sweep::prep
+the same, inside scope
+.BR sweep .
+Scopes nest.
+.TP
+.B grid/train
+task
+.B train
+of the latest flow named
+.BR grid ;
+a matrix group means all of its members.
+.TP
+.B wsbmr::grid/train
+the same, in another project.
+.PP
+Names are bound to ids at submit time.
+Names consisting only of digits are rejected.
+The current project is
+.BR \-p ,
+.BR $NODUS_PROJECT ,
+the git repository's name, or
+.BR default .
+.SH CONDITIONS
+.TP
+.BI ok( JOB )
+the job succeeded (alias
+.BR succeeded ).
+.TP
+.BI failed( JOB )
+it ended without success.
+.TP
+.BI done( JOB )
+it ended either way (aliases
+.BR ended ,
+.BR finished ).
+.TP
+.BI started( JOB )
+it was launched.
+.TP
+.BI after( TIME ) ", " before( TIME )
+wall\-clock windows:
+.BR "HH:MM" ,
+.BR "YYYY\-MM\-DD HH:MM"
+or ISO 8601.
+.PP
+Combine with
+.B !
+(not),
+.B &&
+(and),
+.B ^
+(xor),
+.B ||
+(or), in that order of precedence, and parentheses; the words
+.BR not ,
+.BR and ,
+.BR xor ,
+.B or
+also work.
+Evaluation is three\-valued: a job waits while the outcome is undecided, starts when the condition
+becomes true, and becomes
+.B dependency_failed
+or
+.B skipped
+when it can never become true.
+.SH COMMANDS
+.SS "submit [options] \-\- command [args...]"
+Submit a command (or, with no command, a flow read from stdin) and print its id.
+.TP
+.BI \-p ", " \-\-project " PROJECT"
+project.
+.TP
+.BI \-n ", " \-\-name " NAME"
+job name.
+.TP
+.BI \-s ", " \-\-scope " SCOPE"
+namespace inside the project, e.g.
+.B sweep
+or
+.BR sweep::lr .
+.TP
+.BI \-t ", " \-\-tag " TAG"
+tag (repeatable).
+.TP
+.BI \-\-when " COND"
+launch condition (repeatable: ANDed).
+.TP
+.BI \-\-after " JOB"
+shorthand for
+.BI ok( JOB ) .
+.TP
+.BI \-\-after\-any " JOB"
+shorthand for
+.BI done( JOB ) .
+.TP
+.BI \-\-after\-fail " JOB"
+shorthand for
+.BI failed( JOB ) .
+.TP
+.B \-\-shell
+run the command line through
+.BR "/bin/sh \-c" .
+.TP
+.BI \-\-time\-limit " DUR"
+stop the job after
+.I DUR
+(90s, 15m, 2h, 1d).
+.TP
+.BI \-\-grace " SEC"
+seconds between SIGTERM and SIGKILL (default 30).
+.TP
+.BR \-\-tier " {auto,systemd,detached}"
+isolation tier.
+.TP
+.B \-\-allow\-daemons
+do not kill processes the job leaves behind.
+.TP
+.BI \-\-cwd " DIR"
+working directory.
+.TP
+.BI \-\-max\-parallel " N"
+flows: at most N tasks running at once.
+.TP
+.B \-\-wait
+wait and exit with the job's exit code.
+.TP
+.BR \-\-json ", " \-q
+machine\-readable or quiet output.
+.SS "run [options] \-\- command [args...]"
+Same as
+.B "submit \-\-wait"
+: submit, wait, and exit with the job's exit code.
+.SS "ls [\-p PROJECT] [\-s STATES] [\-t TAG] [\-\-scope SCOPE] [\-a] [\-\-archived] [\-n N] [\-\-json]"
+List jobs.
+.B \-s
+takes comma\-separated states or
+.BR active ;
+.B \-a
+includes the tasks of flows;
+.B \-\-archived
+includes archived jobs.
+.SS "show [\-\-json] JOB"
+Details, evidence and provenance (git commit, environment names, host) of a job.
+.SS "tree [\-\-no\-conditions] JOB"
+Dependency graph of a flow, or of the jobs connected to a job.
+.SS "logs [\-f] [\-n N] [\-\-attempt N] JOB"
+Print or follow a job's output.
+.SS "wait [\-\-timeout SEC] [\-\-json] [\-q] JOB..."
+Wait for jobs; exit with the code of the first that did not succeed.
+.SS "cancel JOB..."
+Cancel jobs or flows: SIGTERM to the whole process tree, SIGKILL after the grace period.
+.SS "archive [\-\-undo] JOB..."
+Hide finished jobs from
+.B ls
+and the panel.
+Nothing is deleted.
+.SS "rerun [\-\-wait] JOB"
+Start a new attempt of a finished job.
+.SS "resolve \-\-as {failed,succeeded} [\-\-note TEXT] JOB"
+Record what really happened to a
+.B lost
+or
+.B unknown
+job.
+.SS "stats [\-\-by {project,tag,day,state,name}] [\-p PROJECT] [\-\-since DUR] [\-\-json]"
+Jobs, CPU\-hours and wall\-hours.
+.SS "doctor [\-\-json]"
+Check this machine and report the isolation tier.
+.SS "watch [\-p PROJECT] [\-n SEC] [\-a]"
+The live monitor panel (needs
+.BR "pip install 'nodus[tui]'" ).
+A tree of projects, scopes, flows and jobs with live CPU%, memory and runtime; job details with
+the condition evaluated; the live log; the process tree; the dependency graph.
+Keys:
+.B k
+cancel,
+.B r
+rerun,
+.B d
+archive,
+.B a
+active/all,
+.B /
+filter,
+.B enter
+fold,
+.BR l ", " p ", " g
+log, processes, graph,
+.B f
+pause log follow,
+.B t
+refresh now,
+.B q
+quit.
+.SS "tick [\-q]"
+Run one admission pass (normally automatic).
+.SS "reindex"
+Rebuild the SQLite index from the job files.
+.SH FLOWS
+A flow is a TOML or JSON document read from stdin:
+.PP
+.nf
+.RS
+name = "sweep"
+max_parallel = 8
+
+[defaults]
+time_limit = "2h"
+
+[[task]]
+name = "prep"
+cmd = ["python", "prep.py"]
+
+[[task]]
+name = "train"
+cmd = "python train.py \-\-lr {lr}"
+matrix = { lr = [0.1, 0.01] }
+after = ["prep"]
+
+[[task]]
+name = "report"
+cmd = "python report.py"
+when = "done(train) && !failed(prep)"
+.RE
+.fi
+.PP
+A list
+.B cmd
+runs directly; a string runs through
+.BR /bin/sh .
+Task fields:
+.BR name ,
+.BR cmd ,
+.BR after ,
+.BR after_any ,
+.BR after_fail ,
+.BR when ,
+.BR matrix ,
+.BR time_limit ,
+.BR grace ,
+.BR cwd ,
+.BR env ,
+.BR tags ,
+.BR tier ,
+.BR allow_daemons ,
+.BR shell .
+Cycles, unknown or duplicate names and unknown fields are rejected before anything starts.
+The flow has one id;
+.BR wait ,
+.B cancel
+and
+.B ls
+treat it as one job.
+.SH EXIT STATUS
+.B run
+and
+.B wait
+exit with the job's own code for
+.B succeeded
+and
+.B failed
+(128+N if killed by signal N), and otherwise:
+120 cancelled, 121 timed_out, 123 dependency_failed or skipped, 124 failed_to_start, 125 lost,
+126 unknown.
+Usage errors exit with 2.
+.SH ENVIRONMENT
+.TP
+.B NODUS_HOME
+store directory (default
+.BR ~/.local/state/nodus ).
+.TP
+.B NODUS_PROJECT
+default project.
+.TP
+.B NODUS_TIER
+default isolation tier.
+.TP
+.B NODUS_INDEX_DIR
+where to keep the SQLite index (by default next to the store, or under
+.B /var/tmp
+when the store is on a network file system).
+.SH FILES
+.TP
+.I ~/.local/state/nodus/jobs/<id>/
+one directory per job:
+.BR spec.json ,
+.BR events.jsonl ,
+and
+.BI attempts/ n /
+with
+.BR intent.json ,
+.BR shim.json ,
+.B exit.json
+and
+.BR output.log .
+Files are the source of truth; the index can always be rebuilt.
+.SH EXAMPLES
+.nf
+nodus submit \-n prep \-\- python prep.py
+nodus submit \-n train \-\-after prep \-\- python train.py
+nodus submit \-\-when 'ok(train) && after("02:00")' \-\- python heavy.py
+nodus submit < sweep.toml
+nodus logs \-f train
+nodus cancel wsbmr::sweep::train
+nodus
+.fi
+.SH SEE ALSO
+.BR systemd\-run (1),
+.BR nohup (1),
+.BR pueue (1)
+.PP
+https://github.com/manuelblancovalentin/nodus

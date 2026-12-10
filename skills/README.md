@@ -1,0 +1,25 @@
+# Agent skills for nodus
+
+These skills teach coding agents (Claude Code and other tools that read `SKILL.md` files) to use
+nodus correctly. Agents can then use it instead of `nohup`/`&` for long commands, build dependency
+graphs, and report job failures honestly.
+
+| Skill | For |
+|---|---|
+| [`nodus-jobs`](nodus-jobs/SKILL.md) | submitting, waiting, logs, cancel; JSON output, states and exit codes |
+| [`nodus-flows`](nodus-flows/SKILL.md) | conditions, flows (TOML/JSON on stdin), matrix sweeps, scopes |
+| [`nodus-python`](nodus-python/SKILL.md) | the Python API: `JobManager`/`Project`/`Scope`, `Job`, `& \| ^ ~` conditions |
+| [`nodus-diagnose`](nodus-diagnose/SKILL.md) | why a job failed, is stuck, or ended `lost`/`unknown` |
+
+## Install
+
+For every project on this machine (Claude Code):
+
+```bash
+mkdir -p ~/.claude/skills && cp -r skills/nodus-* ~/.claude/skills/
+```
+
+Or for a single project, copy them into that project's `.claude/skills/` instead.
+
+Agents changing nodus itself get [`.claude/skills/nodus-dev`](../.claude/skills/nodus-dev/SKILL.md)
+automatically when they work in this repository.

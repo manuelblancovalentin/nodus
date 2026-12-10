@@ -10,6 +10,16 @@
   - Names are bound at submit time, with hints on typos.
   - Flow tasks can depend on jobs outside their flow.
 - **Scopes** (`--scope`, `Scope(...)`): nested namespaces inside a project.
+- **The monitor panel**, `nodus watch` (or bare `nodus` in a terminal), modelled on the 0.1
+  dashboard: a tree of projects, scopes, flows and jobs with live CPU%, memory and runtime; details
+  with condition evaluation; live numbered logs; process tree; dependency graph. Cancel, rerun,
+  archive, filter and fold from the keyboard. Optional: `pip install 'nodus[tui]'`.
+- `nodus archive JOB...` (and `--undo`): hide finished jobs from `ls` and the panel without deleting
+  anything; `ls --archived` shows them.
+- `python -m nodus`.
+- A man page (`man nodus`, installed with the wheel), a tldr page, and agent skills (`skills/`) for
+  running jobs, building flows, the Python API and diagnosing failures.
+- Evidence now says when leftover processes were killed after the job exited.
 - **Python API:**
   - `JobManager`, `Project` and `Scope` context managers that carry defaults;
   - `Job` handles, which are their id as an int;
@@ -58,6 +68,16 @@ A complete rewrite. Incompatible with 0.1.x, which remains available under the g
 - **Secrets:** the environment is passed through a 0600 file that is deleted when the job starts.
 - **Storage:** files are the source of truth, with a rebuildable SQLite (WAL) index. On network
   filesystems the index moves to local disk automatically.
+- **The monitor panel**, `nodus watch` (or bare `nodus` in a terminal), modelled on the 0.1
+  dashboard: a tree of projects, scopes, flows and jobs with live CPU%, memory and runtime; details
+  with condition evaluation; live numbered logs; process tree; dependency graph. Cancel, rerun,
+  archive, filter and fold from the keyboard. Optional: `pip install 'nodus[tui]'`.
+- `nodus archive JOB...` (and `--undo`): hide finished jobs from `ls` and the panel without deleting
+  anything; `ls --archived` shows them.
+- `python -m nodus`.
+- A man page (`man nodus`, installed with the wheel), a tldr page, and agent skills (`skills/`) for
+  running jobs, building flows, the Python API and diagnosing failures.
+- Evidence now says when leftover processes were killed after the job exited.
 - **Python API:** `nodus.submit`, `submit_flow`, `wait`, `cancel` and `status`. `import nodus` is
   side-effect free.
 - **License:** MIT. Releases 0.0.x to 0.1.1 shipped an empty LICENSE file.

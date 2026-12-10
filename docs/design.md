@@ -38,6 +38,8 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 | `api.py` | Wait, cancel (including unsupervised jobs), rerun and resolve. |
 | `session.py` | The Python API: `JobManager`, `Project` and `Scope` contexts, `Job` handles and composable `Cond`itions. |
 | `doctor.py` | Read-only environment facts and the choice of tier. |
+| `monitor.py` | Live process data for running jobs: the process tree (the cgroup in Tier A, the shim's descendants in Tier B), CPU and memory. Read-only, stdlib only. |
+| `tui.py` | `nodus watch`, the Textual monitor panel. Optional (`nodus[tui]`); nothing else imports it. |
 
 ## Records
 
@@ -131,6 +133,18 @@ Ticks are triggered by:
 
 `started(x)` is true as soon as `x` has an attempt, so jobs that depend on it start in the same
 tick that launched `x`.
+
+## The monitor panel
+
+`tui.py` only reads the store, except for the actions the user confirms (cancel, rerun, archive),
+which go through `api`. Every refresh calls `refresh_active()`; every fifth one runs a full tick, so
+the panel also keeps admission moving. The table is rebuilt from the index on each refresh and cells
+are only rewritten when they change; with ~200 jobs a refresh takes about 20 ms. Logs are tailed
+incrementally (the last 256 KiB on first view). CPU% is the difference between two cumulative CPU
+samples, from the cgroup in Tier A and from `/proc` in Tier B.
+
+Archiving is an `archived`/`unarchived` event in the job's log, mirrored in the index's `archived`
+column; `ls` and the panel skip archived jobs. Nothing is deleted.
 
 ## Known limitations (0.2.0a)
 

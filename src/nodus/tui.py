@@ -198,6 +198,10 @@ class NodusApp(App):
                            ("ST", "st"), ("COMMAND", "cmd")):
             pt.add_column(label, key=key)
         self.refresh_all(force_tick=True)
+        first_active = next((i for i, k in enumerate(self.row_keys) if k.startswith("j:")
+                             and self.row_cells[k][3].plain.rstrip("*") in ACTIVE_VIEW), None)
+        if first_active is not None:
+            t.move_cursor(row=first_active, animate=False)
         self.set_interval(self.interval, self.refresh_all)
         self.set_interval(0.5, self.refresh_log)
         t.focus()
@@ -269,7 +273,23 @@ class NodusApp(App):
                     nodes[f"j:{r['parent']}"].children.append(node)
             else:
                 container(r["project"], r["scope"] or "").children.append(node)
-        roots.sort(key=lambda n: n.label)
+        def newest(n: Node) -> int:
+            if "_newest" not in n.__dict__:
+                n._newest = max([n.row["id"] if n.row else 0] + [newest(c) for c in n.children])
+            return n._newest
+
+        def order(n: Node) -> None:
+            if n.kind == "flow" or (n.row is not None and n.row["parent"] is not None):
+                # inside a flow, tasks keep their natural (submission) order
+                n.children.sort(key=lambda c: c.row["id"] if c.row else 0)
+            else:  # newest first, scopes before jobs
+                n.children.sort(key=lambda c: (c.row is not None, -newest(c)))
+            for c in n.children:
+                order(c)
+
+        for r in roots:
+            order(r)
+        roots.sort(key=lambda n: -newest(n))
         self.nodes = nodes
         return roots
 
@@ -599,7 +619,9 @@ class NodusApp(App):
         if not atts:
             if self.log_job != (jid, 0):
                 log.clear()
-                bar.update(f"Job {jid} has not started yet.")
+                node = self.nodes.get(f"j:{jid}")
+                bar.update("A flow has no output of its own: select one of its tasks." if node and node.kind == "flow"
+                           else f"Job {jid} has not started yet.")
                 self.log_job = (jid, 0)
             return
         n = atts[-1]
@@ -612,7 +634,9 @@ class NodusApp(App):
             log.clear()
             self.log_job = (jid, n)
             self.log_partial = b""
-            bar.update(f"Log: {path}" + ("" if size is not None else "  (not created yet)"))
+            shown = os.path.relpath(path, self.store.home)
+            bar.update(Text(f"Log: {shown}" + ("" if size is not None else "  (not created yet)"),
+                            no_wrap=True, overflow="ellipsis"))
             start = max(0, (size or 0) - LOG_TAIL_BYTES)
             self.log_line = self._count_lines(path, start) if start else 0
             self.log_pos = start

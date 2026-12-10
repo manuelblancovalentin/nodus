@@ -43,6 +43,9 @@ path = "src/nodus/__init__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/nodus"]
 
+[tool.hatch.build.targets.wheel.shared-data]
+"man/nodus.1" = "share/man/man1/nodus.1"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

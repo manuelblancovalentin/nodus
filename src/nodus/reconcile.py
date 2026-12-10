@@ -55,6 +55,14 @@ def unit_active(unit: str) -> bool | None:
 
 
 def from_exit(ex: dict, cancel_requested: bool) -> Verdict:
+    v = _from_exit(ex, cancel_requested)
+    if ex.get("leftovers_killed"):
+        v.evidence.append(f"{ex['leftovers_killed']} leftover process(es) killed after the job exited "
+                          "(--allow-daemons keeps them)")
+    return v
+
+
+def _from_exit(ex: dict, cancel_requested: bool) -> Verdict:
     term = ex.get("termination")
     code, sig = ex.get("exit_code"), ex.get("signal")
     outcome = f"exit code {code}" if sig is None else f"killed by {sig}"

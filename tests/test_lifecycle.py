@@ -97,6 +97,7 @@ def test_leftovers_killed_after_main_exits(store, tier, tmp_path):
     wait_for(lambda: not proc_alive(daemon), timeout=10)
     ex = json.load(open(os.path.join(store.attempt_dir(jid, 1), "exit.json")))
     assert ex["leftovers_killed"] >= 1
+    assert any("leftover process" in e for e in res["evidence"])
 
 
 @pytest.mark.parametrize("tier", TIERS)

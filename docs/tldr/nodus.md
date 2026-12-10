@@ -1,0 +1,41 @@
+# nodus
+
+> Run commands as supervised background jobs, grouped by project, with dependencies and a live monitor.
+> Jobs can be named and referred to as `name`, `project::name`, `project::scope::name` or `flow/task`.
+> More information: <https://github.com/manuelblancovalentin/nodus>.
+
+- Submit a named job in the background (prints its ID):
+
+`nodus submit -n {{name}} -- {{command}} {{arguments}}`
+
+- Submit a job that starts only after another one succeeds:
+
+`nodus submit -n {{train}} --after {{prep}} -- {{python train.py}}`
+
+- Submit a job with a boolean condition and a time window:
+
+`nodus submit --when '{{ok(a) && !failed(b)}} && after("{{02:00}}")' -- {{command}}`
+
+- Submit a whole graph of tasks (a flow) from a TOML or JSON file:
+
+`nodus submit < {{path/to/flow.toml}}`
+
+- Run a job and wait for it, exiting with its exit code:
+
+`nodus run -- {{command}}`
+
+- List active jobs of a project:
+
+`nodus ls -p {{project}} -s active`
+
+- Follow a job's output:
+
+`nodus logs -f {{name}}`
+
+- Cancel a job and its whole process tree:
+
+`nodus cancel {{name}}`
+
+- Open the live monitor panel:
+
+`nodus`

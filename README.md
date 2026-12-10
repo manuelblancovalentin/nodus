@@ -24,6 +24,7 @@ record you can query at any later moment:
 
 ```bash
 pip install nodus            # Python >= 3.10, no other dependencies
+pip install 'nodus[tui]'     # ...plus the live monitor panel (adds Textual)
 nodus doctor                 # what this machine supports, and how nodus will isolate jobs
 ```
 
@@ -38,7 +39,32 @@ nodus show train                               # details, evidence, provenance
 nodus logs -f train                            # follow output
 nodus cancel train                             # stops the whole process tree, daemons included
 nodus stats --by project                       # jobs, CPU-hours and wall-hours
+nodus                                          # the live monitor panel (same as `nodus watch`)
 ```
+
+## The monitor panel
+
+Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to show one project,
+`-a` to start with active jobs only). It works over SSH and inside tmux.
+
+- **Jobs table (top).** A tree: projects, then scopes, then jobs, newest first. Flows contain their
+  tasks, and a job that waits on another sits under it. Each row has its state, runtime, live CPU%,
+  memory and CPU time; projects, scopes and flows show totals and state counts.
+- **Details (bottom left).** Command, working directory, PID, attempt and tier, git commit, tags,
+  live CPU and memory, and the job's condition with each part marked as met or not.
+- **Right-hand tabs.** `l` the live log with line numbers (`f` pauses following), `p` the job's
+  process tree with per-process CPU and memory, `g` the dependency graph.
+
+| Key | Action |
+|---|---|
+| `↑` `↓`, `enter`/`space` | move, fold or unfold a branch (`+`/`-`: all) |
+| `k` | cancel the job, flow, or every active job under a project or scope (asks first) |
+| `r` | rerun the selected finished job |
+| `d` | archive finished jobs (asks first; hidden, not deleted: `nodus archive --undo JOB`) |
+| `a` | active jobs only / all jobs |
+| `/`, `esc` | filter by id, name, command, project or state; clear |
+| `t` | refresh and run admission now |
+| `q` | quit |
 
 ## Referring to jobs
 
@@ -235,16 +261,23 @@ lazily loaded.
 
 1. **Now (0.2.0a):**
    - supervisor, ledger, evidence-based states, conditions, flows;
-   - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `resolve`,
-     `stats`, `doctor`.
+   - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `archive`,
+     `resolve`, `stats`, `doctor`;
+   - the live monitor panel (`nodus watch`).
 2. **Next:**
    - store-wide concurrency slots and priorities;
    - resources (GPUs, licences, FPGA boards) with time windows and per-user schedules;
    - budgets;
    - a progress protocol and campaign ETA.
 3. **Then:**
-   - a TUI with a live, collapsible flow tree;
    - Slurm and SSH backends.
+
+## More documentation
+
+- `man nodus` (installed with the package, or `man -l man/nodus.1` from a checkout);
+- a [tldr page](docs/tldr/nodus.md);
+- [agent skills](skills/README.md) that teach coding agents to run, chain and debug nodus jobs;
+- [design notes](docs/design.md).
 
 ## License
 
