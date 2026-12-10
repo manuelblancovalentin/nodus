@@ -24,6 +24,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, RichLog, Static, TabbedContent, TabPane
 
@@ -495,9 +496,14 @@ class NodusApp(App):
         self.cycle += 1
         self.sample_live()
         rows = self.flatten(self.build_tree())
-        self.update_table(rows)
-        self.update_header()
-        self.update_panels()
+        try:
+            self.update_table(rows)
+            self.update_header()
+            self.update_panels()
+        except NoMatches:
+            # The widgets are created once at start, so they are only missing while the app closes:
+            # a refresh timer fired during teardown. Nothing to draw any more.
+            return
 
     def update_table(self, rows: list[tuple[str, tuple]]) -> None:
         t = self.query_one("#jobs", DataTable)
