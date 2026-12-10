@@ -250,43 +250,108 @@ column; `ls` and the panel skip archived jobs. Nothing is deleted.
 
 An observed job records a process nodus did not start. Each observation is an attempt whose
 `launch.json` carries an `adopt` record:
-- identity: pid, start time, boot id, hostname;
-- the outcome evidence configured;
+- identity: pid, start time, boot id, hostname (checked to be the user's own process, not a zombie);
+- the parent pid, argv and cwd at registration;
+- the project's `external_attempt`, if given (the job's `external_id` is in its spec);
+- the completion record configured;
 - the progress source.
 
-The shim runs in **watch mode** for it: a stdlib loop that holds a pidfd (or polls `/proc`) and
-samples CPU and RSS of the process and its descendants. It also feeds the progress source into the
-attempt's `progress.jsonl`:
+`<store>/observed.json` lists the observed roots (`pid:starttime`) so that each watcher knows which
+subtrees belong to another observation.
+
+The shim runs in **watch mode** for it: a stdlib loop that holds a pidfd (or polls `/proc`). Every
+2 s it samples the process tree and writes `usage.json`:
+- each process's own utime+stime (never its reaped children's: they are counted as themselves);
+- per process, the maximum seen;
+- subtrees of other observed roots excluded for their whole lifetime.
+
+It also feeds the progress source into the attempt's `progress.jsonl`:
 - the log, through tqdm or a regex;
 - a JSON snapshot, re-read when its inode, size or mtime changes;
 - JSONL, tailed with truncation and rotation handled.
 
-When the process ends, the watcher reads the completion record and runs the success check. Then it
-writes `exit.json` with `status: observed_ended`, `exit_code: null`, and the evidence.
+When the process ends, the watcher reads the completion record. Then it writes `exit.json` with
+`status: observed_ended`, `exit_code: null`, the completion, and the final usage. It runs no
+admission tick (`on_exit` is null) and emits local events if they are enabled.
 
 Invariants:
-- **Never acted on.** The watcher has no code path that signals or modifies the process. In the
-  API, `cancel` skips observed jobs for every caller, `_kill_unsupervised` refuses them, `rerun`
-  raises, and the tick never admits them. `unobserve` stops only the watcher: its unit, or its own
-  verified PID. A SIGTERM to the watcher ends the watching without recording an outcome.
-- **No inferred success.** The reconcile verdict is `succeeded` or `failed` only from a completion
-  record (newer than the process) or a success check. Everything else is `unknown`: the process
-  vanishing, a reboot, an unwatched end, a removed observation. Dependents of an `unknown` job
-  keep waiting.
-- **No ownership.** `managed()` (what `adopt --scan` excludes) lists only the observed PID, not its
-  descendants. Observed jobs take 0 slots unless `--slots` asks for it, and no resources.
-- **Logical job vs attempts.** `adopt PID --job JOB` appends an attempt. It is accepted when the
-  job is not being watched, or to re-watch the same (pid, start time) after the watcher died.
+- **Kept apart from execution.**
+  - The watcher has no code path that signals or modifies the process.
+  - In the API, `cancel` skips observed jobs for every caller, `_kill_unsupervised` refuses them,
+    `rerun` raises, and `set_priority` skips them.
+  - `create_job` and the condition resolver refuse an observed job as a dependency, so nothing can
+    be scheduled on what an observation reports.
+  - Registration writes the job, its attempt and `observed.json`, and starts the watcher. It never
+    ticks.
+  - `unobserve` stops only the watcher (its unit, or its own verified PID) and removes the root
+    from `observed.json`. A SIGTERM to the watcher ends the watching without recording an outcome.
+- **No inferred outcomes.** The reconcile verdict comes only from a completion record that is newer
+  than the process and, when `attempt_id` is mapped, belongs to this attempt:
+  - completed is `succeeded` and failed is `failed`;
+  - a checkpoint stop or a pending retry is `unknown`, with termination `checkpoint` or `retry`;
+  - anything else is `unknown` with termination `observation_ended`.
 
-The acceptance tests (`tests/test_adopt.py`) run a sentinel process with a child. Both record
-every catchable signal and keep heartbeats. The tests snapshot nice, scheduling policy, affinity,
-limits, environment, cgroup, process group and session, and OOM score, before and after every
-nodus operation:
+  A process exit, even exit 0 from a parent whose child goes on to fail, establishes only that the
+  observation ended. `status` re-reads the record while the termination is `observation_ended`,
+  so a record written after the process is gone (by a child, or by the owner's bookkeeping) still
+  settles the attempt.
+- **No ownership.** `managed()` (what `adopt --scan` excludes) lists only the observed PID, not its
+  descendants. Observed jobs take 0 slots and no resources.
+- **Logical job vs attempts.** `adopt PID --job JOB`, or `--external-id` matching an existing
+  observed job in the same project, appends an attempt. Registration accepts it when the job is
+  not being watched, or when it re-watches the same (pid, start time) after the watcher died. A
+  duplicate `external_attempt` is refused. Nothing is inferred from command lines.
+
+### The blinded view
+
+`blinded.view(home)` never constructs a `Store`. It reads `jobs/*/public.json` (written for every
+job at creation: opaque id, project, kind, observed, created), then the last attempt's `shim.json`
+(identity, for liveness), `usage.json` and `progress.jsonl`. Of `progress.jsonl` it keeps only
+`done`/`total`/fraction and times. Its output keys are a fixed allowlist (`blinded.FIELDS`). The
+tests put canaries in argv, the environment, the cwd path, the completion record, progress
+messages and step names, logs, names and tags. They check the text, JSON and Python outputs, use
+an audit hook to verify which files are opened, and compare a digest of the whole store before and
+after.
+
+### Local notifications and future triggers
+
+`events.py` and `_shim.emit_event`. An event is recorded for a settled fact when `notify.json`
+says `enabled` and the fact settled after `since` (when they were turned on).
+
+The id is `sha256(store_id:key)[:20]`: unique across stores, and not reversible to a job number.
+The key names the fact:
+- `obs:JOB:N:ended` for the end of an observation;
+- `job:JOB:N:completed` and the like for an outcome from the owner's record;
+- `job:JOB:N:STATE` for a run job;
+- `job:JOB:N:resolved:STATE` for a recorded outcome.
+
+The file is created with `O_EXCL`, so the watcher, every refreshing command and every restart
+agree on a single event. Acknowledgement creates `ID.ack`. Read-only and progress-only processes
+never emit.
+
+External delivery (mail, chat, webhooks) and executable triggers are deliberately not
+implemented. When they are, they should:
+- consume these events, never process exits;
+- deliver at least once, keyed by the event id so that a receiver can deduplicate;
+- retry with backoff, recording each attempt beside the event and acknowledging only on
+  confirmed delivery;
+- run triggers as ordinary submitted jobs, with the event id as an idempotency key, so a retried
+  trigger cannot start twice;
+- leave `observation.ended` unable to start anything that assumes success.
+
+### Acceptance tests
+
+`tests/test_adopt.py` runs a sentinel process with a child. Both record every catchable signal and
+keep heartbeats. The tests snapshot nice, scheduling policy, affinity, limits, environment, cgroup,
+process group and session, and OOM score, before and after every nodus operation:
 - API, bulk and project-wide cancel;
 - every CLI command;
 - ticks and reindex;
 - the panel's actions and its shutdown;
 - a stopped watcher, a reopened store, re-watching and unobserving.
+
+`tests/test_observe_gate.py` covers the rest: separation from execution, identity edge cases,
+evidence-only outcomes, accounting, the blinded view and notifications.
 
 ## Known limitations (0.2.0a)
 
@@ -298,6 +363,7 @@ nodus operation:
 - Resources are per store (per user); there is no cross-user coordination yet.
 - Windows use local time; a window that crosses a DST change is computed on wall-clock times.
 - Flows can't be rerun as a whole yet; rerun individual tasks.
-- An observed process's exit code is unknowable; outcomes need a completion record or a check.
-  Observation is local to the host it runs on.
+- An observed process's exit code is unknowable; outcomes need the owner's completion record.
+  Observation is local to the host it runs on. Observed accounting is sampled (every 2 s), so it
+  misses short-lived processes and the CPU after the last sample.
 - `ls` and ticks re-evaluate every non-terminal job. That is fine for thousands, untested beyond.

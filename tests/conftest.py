@@ -2,10 +2,12 @@ import json
 import os
 import subprocess
 import sys
+import signal
 import time
 
 import pytest
 
+from nodus import _shim as proc
 from nodus import launch as L
 from nodus.store import Store
 
@@ -87,3 +89,24 @@ def proc_alive(pid: int) -> bool:
             return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
     except OSError:
         return False
+
+
+@pytest.fixture
+def spawn(tmp_path):
+    """Start `( SCRIPT ) > LOG &` detached from the test (orphaned); returns (pid, log path)."""
+    started = []
+
+    def start(script: str, log: str = "out.log"):
+        path = tmp_path / log
+        r = subprocess.run(["sh", "-c", f"( {script} ) >{path} 2>&1 </dev/null & echo $!"], cwd=tmp_path, start_new_session=True,
+                           capture_output=True, text=True, check=True)  # (`cd && (..) &` would give a wrapper's pid)
+        pid = int(r.stdout.strip())
+        wait_for(lambda: proc.proc_stat(pid) is not None)  # /proc says ESRCH while it execs
+        time.sleep(0.2)
+        started.append((pid, wait_for(lambda: proc.starttime(pid))))
+        return pid, str(path)
+
+    yield start
+    for pid, st in started:  # only what this test started, verified by start time
+        for p, s in [(pid, st)] + proc.descendants(pid):
+            proc.signal_verified(p, s, signal.SIGKILL)

@@ -1,4 +1,4 @@
-.TH NODUS 1 "December 2026" "nodus 0.2.0a2" "User Commands"
+.TH NODUS 1 "December 2026" "nodus 0.2.0a3" "User Commands"
 .SH NAME
 nodus \- project\-oriented job manager and process monitor for shared Linux servers
 .SH SYNOPSIS
@@ -363,30 +363,28 @@ It runs with the requester's environment; the differences from the submission ar
 shown by
 .BR show .
 .SS "adopt PID [options]" "adopt \-\-scan [REGEX] [\-\-all]"
-Observe a running process that nodus did not start, as a job: it shows in
+Register an observation of a running process that nodus did not start, as a job: it shows in
 .BR ls ,
-.B show
-and the panel, and other jobs can wait for it.
-nodus never signals, cancels, suspends, restarts, renices, reparents or limits it or its
-descendants:
-.B cancel
-refuses it (for single, bulk and project\-wide cancels alike),
+.BR show ,
+.B observations
+and the panel. Observation is kept apart from execution: nodus never signals, cancels, suspends,
+restarts, retries, renices, reparents or limits it or its descendants;
+.BR cancel ,
 .B rerun
-refuses it, and
-.B unobserve
-only stops watching. It takes no slots unless
-.BI \-\-slots " N"
-is given, and no resources. Its identity is host, boot id, PID and start time.
+and
+.B priority
+refuse it; it claims no slots or resources; no job can depend on it; registering it, and its end,
+admit nothing. Its identity is host, boot id, PID and start time (only your own processes; a
+pidfd where supported).
 .IP
-Its outcome comes only from explicit evidence; a process that disappears ends
-.BR unknown ,
-never succeeded.
+A process that disappears only ends the observation
+.RB ( unknown ).
+Outcomes come from the owning system:
 .BI \-\-completion\-file " FILE"
-reads a JSON record (exit_code or returncode, 0 = succeeded; or status) newer than the process;
-.BI \-\-completion\-map " exit_code=PATH,status=PATH"
-locates those fields.
-.BI \-\-success\-if " CMD"
-runs a shell command in its directory when it ends (exit 0 = succeeded).
+reads a JSON record newer than the process (exit_code or returncode; or a status: completed,
+failed, checkpoint, retry and their synonyms);
+.BI \-\-completion\-map " exit_code=PATH,status=PATH,attempt_id=PATH"
+locates those fields (with attempt_id, a record for another attempt is ignored).
 .IP
 Progress:
 .B \-\-progress\-from tqdm
@@ -404,12 +402,12 @@ mapping its fields (dotted paths) to progress, percent, done, total, step, messa
 .IP
 .BI \-\-job " JOB"
 adds the PID as the next attempt of an observed job (a run resumed under a new PID, or the same
-process watched again).
-.BR \-\-after ,
-.B \-\-after\-any
-and
-.B \-\-after\-start
-record relationships;
+process watched again);
+.BI \-\-external\-id " ID"
+does the same by the project's own stable id, and
+.BI \-\-external\-attempt " ID"
+records its attempt id (a duplicate is refused). nodus never infers a replacement from a command
+line.
 .BR \-p ,
 .BR \-n ,
 .BR \-s ,
@@ -419,8 +417,29 @@ as for submit.
 shows what would be recorded;
 .B \-\-scan
 lists your processes nodus does not know.
+.SS "observations [\-p PROJECT] [\-\-active] [\-\-json]"
+List observed jobs: process identity, liveness, external ids, state and outcome.
 .SS "unobserve JOB..."
-Stop observing; the process is not touched and the job ends unknown unless it had ended already.
+Forget the watch; the process is not touched and the job ends unknown unless it had ended already.
+.SS "blinded [\-p PROJECT] [\-\-json]"
+Allowlist view for blinded projects: opaque ids, neutral liveness (not started, alive, not alive),
+timestamps, numeric progress counters and resource use. It reads only public.json, shim.json,
+usage.json and the numbers in progress.jsonl, never the index, job output or outcome records, and
+writes nothing.
+.SS "notify [ls|on|off|status|ack] [ID...] [\-\-all] [\-\-blinded PROJECT] [\-\-json]"
+Local notifications, off by default and never sent anywhere. Events are recorded once per fact
+(durable ids, exclusive creation) and stay until acknowledged with
+.BR "notify ack" .
+.B observation.ended
+means an observed process is gone;
+.BR job.completed ,
+.BR job.failed ,
+.B job.checkpoint
+and
+.B job.retry
+come from its owner's record.
+.B \-\-blinded
+makes a project's events neutral (an opaque id, activity.ended).
 .SS "resolve \-\-as {failed,succeeded} [\-\-note TEXT] JOB"
 Record what really happened to a
 .B lost
@@ -584,7 +603,7 @@ nodus submit \-\-when 'ok(train) && after("02:00")' \-\- python heavy.py
 nodus submit < sweep.toml
 nodus logs \-f train
 nodus cancel @vision/sweep/train
-nodus adopt 4242 \-n old\-train \-\-success\-if 'test \-s model.pt' \-\-progress\-from tqdm
+nodus adopt 4242 \-n old\-train \-\-completion\-file done.json \-\-progress\-from tqdm
 nodus
 .fi
 .SH SEE ALSO

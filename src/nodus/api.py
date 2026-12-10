@@ -335,6 +335,9 @@ def set_priority(job_ids, priority: int, store=None) -> list[tuple[int, str]]:
     st = _store(store)
     out = []
     for jid in job_ids:
+        if st.spec(jid).get("observed"):
+            out.append((jid, "not changed: an observed job is never scheduled by nodus"))
+            continue
         targets = st.children(jid) if st.spec(jid).get("kind") == "flow" else [jid]
         n = 0
         for t in targets:
@@ -370,6 +373,12 @@ def unobserve(job_ids, store=None) -> list[tuple[int, str]]:
         n = cur["attempt"]
         adir = st.attempt_dir(jid, n)
         st.add_event(jid, "unobserved", attempt=n)
+        la = (read_json(os.path.join(adir, "launch.json")) or {}).get("adopt") or {}
+        if la.get("pid"):
+            from .adoption import _note_root
+
+            with st.lock():
+                _note_root(st, f"{la['pid']}:{la.get('starttime')}", add=False)
         intent = read_json(os.path.join(adir, "intent.json")) or {}
         shim = read_json(os.path.join(adir, "shim.json")) or {}
         if intent.get("tier") == "systemd" and intent.get("unit"):
@@ -384,3 +393,30 @@ def unobserve(job_ids, store=None) -> list[tuple[int, str]]:
         st.refresh(jid, spec)
         out.append((jid, "no longer observed (the process was not touched)"))
     return out
+
+
+def observations(store=None, project: str | None = None, active: bool = False) -> list[dict]:
+    """Observed jobs and what is known about each (see ``adoption.observation``). Read-only."""
+    from .adoption import observations as _obs
+
+    return _obs(_store(store), project=project, active=active)
+
+
+def observation(job_id: int, store=None) -> dict:
+    from .adoption import observation as _obs
+
+    return _obs(_store(store), job_id)
+
+
+def notifications(store=None, unacknowledged: bool = True) -> list[dict]:
+    """Local notifications (oldest first). Read-only."""
+    from . import events
+
+    return events.list_events(_store(store).home, unacknowledged=unacknowledged)
+
+
+def acknowledge(event_ids, store=None) -> list[tuple[str, str]]:
+    from . import events, policy
+
+    policy.guard("acknowledging notifications")
+    return events.acknowledge(_store(store).home, event_ids)

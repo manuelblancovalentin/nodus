@@ -63,30 +63,35 @@ def from_exit(ex: dict, cancel_requested: bool) -> Verdict:
 
 
 def _observed(ex: dict) -> Verdict:
-    """An observed process ended. Only explicit evidence (a completion record, a success check)
-    decides between succeeded and failed; disappearing alone establishes nothing (unknown)."""
+    """An observation ended. Only the owning system's completion record establishes an outcome:
+    completed -> succeeded, failed -> failed. A checkpoint stop or a pending retry is recorded as
+    such (the work is not finished; a resumed run is a new attempt). Anything else, including a
+    process that merely disappeared, only ends the observation: unknown."""
     if not ex.get("seen_alive", True):
-        base = ("the observed process was already gone when watching started"
+        base = ("observation ended: the process was already gone when watching started"
                 + ("" if ex.get("same_boot", True) else " (the host rebooted)"))
     else:
-        base = "the observed process ended"
-    comp, chk = ex.get("completion") or {}, ex.get("check")
-    if comp.get("outcome"):
-        how = f"exit code {comp['exit_code']}" if comp.get("exit_code") is not None else f"status {comp.get('status')!r}"
-        st = S.SUCCEEDED if comp["outcome"] == "succeeded" else S.FAILED
-        return Verdict(st, [f"{base}; its completion record {comp['path']} says {how}"], "exit", ex)
-    if chk:
-        tail = (chk.get("output") or "").strip().splitlines()[-3:]
-        if chk.get("exit_code") == 0:
-            return Verdict(S.SUCCEEDED, [f"{base}; its success check passed: {chk['cmd']}"], "exit", ex)
-        how = f"exit {chk['exit_code']}" if chk.get("exit_code") is not None else "did not run"
-        return Verdict(S.FAILED, [f"{base}; its success check failed ({how}): {chk['cmd']}",
-                                  *[f"  {x}" for x in tail]], "exit", ex)
-    ev = [f"{base}; nodus cannot see its exit code (it did not start it), so ending is not success"]
+        base = "observation ended: the process is gone"
+    comp = ex.get("completion") or {}
+    how = (f"exit code {comp['exit_code']}" if comp.get("exit_code") is not None and not comp.get("status")
+           else f"status {comp.get('status')!r}")
+    out = comp.get("outcome")
+    if out == "completed":
+        return Verdict(S.SUCCEEDED, [f"{base}; its owner's completion record {comp['path']} says {how}"], "completed", ex)
+    if out == "failed":
+        return Verdict(S.FAILED, [f"{base}; its owner's completion record {comp['path']} says {how}"], "failed", ex)
+    if out == "checkpoint":
+        return Verdict(S.UNKNOWN, [f"{base}; its owner's record {comp['path']} says it stopped at a checkpoint "
+                                   f"({how}): not finished", "a resumed run is the next attempt: "
+                                   "nodus adopt NEW_PID --job JOB (or the same --external-id)"], "checkpoint", ex)
+    if out == "retry":
+        return Verdict(S.UNKNOWN, [f"{base}; its owner's record {comp['path']} says it will be retried ({how})",
+                                   "the retry is the next attempt: nodus adopt NEW_PID --job JOB"], "retry", ex)
+    ev = [f"{base}. Disappearing establishes only that observation ended, not how the work ended"]
     if comp:
         ev.append(f"completion record {comp.get('path')}: {comp.get('why') or 'no outcome'}")
-    ev.append("no evidence of the outcome: record it with `nodus resolve JOB --as succeeded` (or failed)")
-    return Verdict(S.UNKNOWN, ev, "exit", ex)
+    ev.append("record the outcome when known: nodus resolve JOB --as succeeded|failed --note '...'")
+    return Verdict(S.UNKNOWN, ev, "observation_ended", ex)
 
 
 def _from_exit(ex: dict, cancel_requested: bool) -> Verdict:

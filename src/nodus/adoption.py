@@ -1,17 +1,23 @@
-"""Observing processes nodus did not start (``nodus adopt``).
+"""Observing processes nodus did not start (``nodus adopt``): register, list, inspect, forget.
 
-An observed process stays its owner's. nodus records it as a job and runs a *watcher* beside it
-(the shim in watch mode), which only reads /proc and files. Nothing in nodus ever signals,
-cancels, restarts, renices, reparents or limits it or its descendants: ``cancel`` refuses (for any
-caller, bulk or project-wide), ``rerun`` refuses, and ``unobserve`` only stops the watcher. It takes
-no slots unless asked (``slots``) and never takes named resources.
+Observation is kept apart from execution. An observed process stays its owner's: nodus records
+it as a job and runs a *watcher* beside it (the shim in watch mode), which only reads /proc and
+files. Nothing in nodus signals, cancels, restarts, retries, renices, reparents or limits it or its
+descendants, and observing never starts other work:
+- registering writes only to the observer's own store and runs no admission tick, and neither does
+  the watcher when the process ends;
+- ``cancel``, ``rerun`` and ``priority`` refuse observed jobs, for every caller;
+- observed jobs claim no slots or resources and cannot be dependencies of other jobs;
+- ``unobserve`` (forget) only stops the watcher.
 
-* **Identity:** host, boot id, PID and start time, so a reused PID is never mistaken for it.
-* **Attempts:** each observed PID is an attempt of the job; after an externally managed resume
-  (a new PID continuing from a checkpoint), ``adopt NEW_PID --job JOB`` adds the next attempt.
-* **Outcome:** only explicit evidence decides it: a completion record (a JSON file with an exit code
-  or status) or a success check (a shell command run when the process ends). A process that just
-  disappears ends ``unknown`` (``nodus resolve`` records what happened).
+* **Identity:** host, boot id, PID and start time, owned by this user; a pidfd where supported.
+* **Logical job and attempts:** each observed PID is an attempt of a job. A resumed run under a
+  new PID is added explicitly, with ``job=`` or the project's stable ``external_id`` (never
+  inferred from the command line), and may carry the project's own ``external_attempt`` id.
+* **Outcome:** only the owning system's completion record establishes completion, failure, a
+  checkpoint stop or a pending retry. A vanished process only ends the observation (unknown).
+* **Accounting:** sampled from /proc and marked partial; subtrees watched by other observations
+  are excluded, so a parent and a child observed separately are not counted twice.
 * **Progress** comes from what the process already produces: its log (tqdm, a regex), a JSON
   snapshot file or a JSONL events file, with fields mapped to nodus' own.
 """
@@ -25,7 +31,7 @@ import time
 
 from . import _shim as proc
 from . import states as S
-from .util import read_json
+from .util import read_json, write_json_atomic
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "fish", "csh", "tcsh"}
@@ -284,33 +290,62 @@ def check_completion(path: str | None, mapping: str | None) -> dict | None:
         raise AdoptError("--completion-map goes with --completion-file")
     if not path:
         return None
-    return {"path": os.path.abspath(path), "map": parse_map(mapping, ("exit_code", "status"), "--completion-map") or {}}
+    return {"path": os.path.abspath(path),
+            "map": parse_map(mapping, ("exit_code", "status", "attempt_id"), "--completion-map") or {}}
 
 
-def adopt(store, pid: int, *, job=None, project=None, scope=None, name=None, tags=(), when=(), after=(),
-          check=None, completion=None, log=None, progress=None, tier=None, slots=0, dry_run=False):
-    """Observe running process *pid* as a job (or, with *job*, as the next attempt of that observed
-    job: a resumed run). Returns the job id (with *dry_run*, what would be recorded)."""
+def _note_root(store, key: str, add: bool) -> None:
+    """observed.json: the processes being observed (pid:start), so each watcher can leave the
+    others' subtrees out of its accounting. Entries of dead processes are dropped. Caller holds
+    the store lock."""
+    path = os.path.join(store.home, "observed.json")
+    roots = read_json(path) or {}
+    roots = {k: v for k, v in roots.items() if proc.is_alive(int(k.split(":")[0]), int(k.split(":")[1]))}
+    if add:
+        roots[key] = round(time.time(), 3)
+    else:
+        roots.pop(key, None)
+    write_json_atomic(path, roots)
+
+
+def find_external(store, project: str, external_id: str) -> int | None:
+    for r in store.db.execute("SELECT id FROM jobs WHERE project=? AND kind='task'", (project,)):
+        sp = store.spec(r["id"])
+        if sp.get("observed") and sp.get("external_id") == external_id:
+            return r["id"]
+    return None
+
+
+def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None, project=None, scope=None,
+          name=None, tags=(), completion=None, log=None, progress=None, tier=None, dry_run=False):
+    """Register an observation of running process *pid*: a new observed job, or the next attempt of
+    one (*job*, or the observed job of this project with *external_id*). Writes only to *store*,
+    starts nothing but the watcher, and runs no admission. Returns the job id (with *dry_run*, what
+    would be recorded)."""
     from . import launch as L
     from . import policy
-    from .jobspec import (build_condition, check_project, check_scope, default_project, store_resolver,
-                          task_spec)
-    from .scheduler import tick
+    from .jobspec import check_project, check_scope, default_project, task_spec
 
-    policy.guard("adopting a process")
+    policy.guard("registering an observation")
     info = inspect(pid)
     if pid in _ancestors(os.getpid()):
         raise AdoptError(f"process {pid} is this command or one of its parents")
-    owner = managed(store).get(pid)
-    if owner is not None and owner != job:
-        raise AdoptError(f"process {pid} already belongs to job {store.label(owner)}")
     if not info["argv"]:
         raise AdoptError(f"process {pid} has no command line (a kernel thread or a zombie)")
     cwd = info["cwd"] or "/"
+    if job is None:
+        project = check_project(project or default_project(cwd))
+        if external_id is not None:
+            job = find_external(store, project, str(external_id))
+    owner = managed(store).get(pid)
+    if owner is not None and owner != job:
+        raise AdoptError(f"process {pid} is already observed or run as job {store.label(owner)}")
     if job is not None:
         spec = store.spec(job)
         if not spec.get("observed"):
-            raise AdoptError(f"job {job} is not an observed job; --job adds an observed attempt to one")
+            raise AdoptError(f"job {job} is not an observed job; only observed jobs take observed attempts")
+        if external_id is not None and spec.get("external_id") not in (None, str(external_id)):
+            raise AdoptError(f"job {job} has external id {spec['external_id']!r}, not {external_id!r}")
         cur = store.refresh(job, spec)
         prev = (read_json(os.path.join(store.attempt_dir(job, cur["attempt"]), "shim.json")) or {}).get("job") \
             if cur.get("attempt") else None
@@ -318,50 +353,117 @@ def adopt(store, pid: int, *, job=None, project=None, scope=None, name=None, tag
             and prev.get("starttime") == info["starttime"]
         if cur["state"] in S.LAUNCHED and not rewatch:
             raise AdoptError(f"job {job} is still observing a process ({cur['state']}); "
-                             "a new attempt can start once it has ended or stopped being watched")
+                             "a new attempt can be registered once that observation has ended or stopped")
+        if external_attempt is not None:
+            for n in store.attempts(job):
+                la = read_json(os.path.join(store.attempt_dir(job, n), "launch.json")) or {}
+                if str((la.get("adopt") or {}).get("external_attempt")) == str(external_attempt):
+                    raise AdoptError(f"attempt {external_attempt!r} of job {job} is already registered (attempt {n})")
         obs = dict(spec.get("observe") or {})
-        if check is not None:
-            obs["check"] = check
         if completion is not None:
             obs["completion"] = completion
         if progress is not None:
             obs["progress"] = progress
         if log is not None:
             obs["log"] = os.path.abspath(log)
+        project = spec["project"]
     else:
-        obs = {"check": check or None, "completion": completion, "progress": progress,
-               "log": os.path.abspath(log) if log else None}
+        obs = {"completion": completion, "progress": progress, "log": os.path.abspath(log) if log else None}
     logs = [obs["log"]] if obs.get("log") else logs_of(info)
     if obs.get("log") and not os.path.isfile(obs["log"]):
         raise AdoptError(f"--log: no such file {obs['log']}")
     record = {"pid": pid, "starttime": info["starttime"], "boot_id": info["boot_id"], "hostname": info["hostname"],
               "started_at": info["started_at"], "ppid": info["ppid"], "argv": info["argv"], "cwd": cwd,
-              "check": obs.get("check"), "completion": obs.get("completion"), "progress": obs.get("progress"),
+              "completion": obs.get("completion"), "progress": obs.get("progress"),
               "log": logs[0] if logs else None, "logs": logs, "output": info["stdout"],
-              "observed_at": round(time.time(), 3)}
+              "external_attempt": str(external_attempt) if external_attempt is not None else None,
+              "project": project, "observed_at": round(time.time(), 3)}
     if job is None:
-        project = check_project(project or default_project(cwd))
         scope = check_scope(scope)
-        cond = build_condition(list(when), list(after), store_resolver(store, project, scope))
         display = " ".join(_quote(a) for a in info["argv"])
         spec = task_spec(argv=info["argv"], display=display, cwd=cwd, project=project, scope=scope, name=name,
-                         tags=tags, when=cond, tier=tier, env={}, slots=slots)
-        spec.update(observed=True, observe=obs)
+                         tags=tags, when=None, tier=tier, env={}, slots=0)
+        spec.update(observed=True, observe=obs, external_id=str(external_id) if external_id is not None else None)
     if dry_run:
         return {"spec": spec, "attempt": record, "new_job": job is None}
-    with store.lock():  # nothing else launches it: the tick never admits observed jobs
+    with store.lock():
         if not proc.is_alive(pid, info["starttime"]):
-            raise AdoptError(f"process {pid} ended while it was being adopted")
+            raise AdoptError(f"process {pid} ended while it was being registered")
         jid = job if job is not None else store.create_job(spec)
+        record["opaque"] = store.opaque(jid)
+        _note_root(store, f"{pid}:{info['starttime']}", add=True)
         n = L.launch(store, jid, store.spec(jid), observe=record)
         store.add_event(jid, "observing", attempt=n, pid=pid, starttime=info["starttime"],
-                        boot_id=info["boot_id"], hostname=info["hostname"])
+                        boot_id=info["boot_id"], hostname=info["hostname"], external_attempt=record["external_attempt"])
         store.refresh(jid)
-    deadline = time.monotonic() + 10  # wait for the watcher to record itself
+    deadline = time.monotonic() + 10  # wait for the watcher to record itself; no admission tick
     while time.monotonic() < deadline and store.refresh(jid)["state"] == S.STARTING:
         time.sleep(0.05)
-    tick(store)
     return jid
+
+
+def observation(store, job_id: int) -> dict:
+    """What nodus knows about an observed job: identity of each attempt, ancestry, liveness,
+    accounting, outcome. Read-only (no admission)."""
+    spec = store.spec(job_id)
+    if not spec.get("observed"):
+        raise AdoptError(f"job {job_id} is not an observed job")
+    st = store.refresh(job_id, spec)
+    others = {}
+    for r in store.db.execute("SELECT id FROM jobs WHERE kind='task' AND id != ?", (job_id,)):
+        if store.spec(r["id"]).get("observed"):
+            for n in store.attempts(r["id"]):
+                j = (read_json(os.path.join(store.attempt_dir(r["id"], n), "shim.json")) or {}).get("job") or {}
+                if j.get("pid"):
+                    others[(j["pid"], j.get("starttime"))] = r["id"]
+    attempts = []
+    for n in store.attempts(job_id):
+        adir = store.attempt_dir(job_id, n)
+        la = (read_json(os.path.join(adir, "launch.json")) or {}).get("adopt") or {}
+        sh = read_json(os.path.join(adir, "shim.json")) or {}
+        ex = read_json(os.path.join(adir, "exit.json"))
+        us = read_json(os.path.join(adir, "usage.json")) or (ex or {}).get("observed_usage") or {}
+        pid, start = la.get("pid"), la.get("starttime")
+        ppid = (sh.get("job") or {}).get("ppid") or la.get("ppid")
+        pst = proc.starttime(ppid) if ppid else None
+        parent_job = next((j for (p, s_), j in others.items() if p == ppid and s_ == pst), None)
+        alive = proc.is_alive(pid, start) if pid else False
+        attempts.append({
+            "attempt": n, "external_attempt": la.get("external_attempt"), "pid": pid, "starttime": start,
+            "hostname": la.get("hostname"), "boot_id": la.get("boot_id"), "started_at": la.get("started_at"),
+            "process_alive": alive, "watched": bool(sh) and ex is None,
+            "parent": {"pid": ppid, "observed_job": parent_job} if ppid else None,
+            "children_alive": len(proc.descendants(pid)) if alive else 0,
+            "outcome": (S_OUTCOME.get(st.get("termination")) if n == st.get("attempt") and ex else None),
+            "usage": {k: us.get(k) for k in ("cpu_s", "max_rss_kb", "accounting", "why", "processes_seen",
+                                             "excluded_observed") if k in us} or {"accounting": "unavailable"},
+        })
+    return {"job": job_id, "ref": store.ref_of(job_id), "external_id": spec.get("external_id"),
+            "state": st["state"], "evidence": st.get("evidence"), "attempts": attempts,
+            "dependencies": "none: observed jobs are never dependencies of other jobs",
+            "completion": (spec.get("observe") or {}).get("completion"),
+            "progress_source": ((spec.get("observe") or {}).get("progress") or {}).get("kind")}
+
+
+S_OUTCOME = {"completed": "completed (owner's record)", "failed": "failed (owner's record)",
+             "checkpoint": "stopped at a checkpoint (owner's record)", "retry": "to be retried (owner's record)",
+             "observation_ended": "observation ended (no outcome evidence)", "unwatched": "ended while unwatched",
+             "reboot": "host rebooted while observed", "unobserved": "observation removed"}
+
+
+def observations(store, project: str | None = None, active: bool = False) -> list[dict]:
+    """Observed jobs (optionally of one project, or only those still being watched)."""
+    q = "SELECT id FROM jobs WHERE kind='task' AND archived=0" + (" AND project=?" if project else "")
+    out = []
+    for r in store.db.execute(q, (project,) if project else ()):
+        sp = store.spec(r["id"])
+        if not sp.get("observed"):
+            continue
+        o = observation(store, r["id"])
+        if active and o["state"] not in S.LAUNCHED:
+            continue
+        out.append(o)
+    return out
 
 
 def _quote(a: str) -> str:

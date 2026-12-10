@@ -335,11 +335,27 @@ def cmd_show(args) -> int:
         if soon:
             p(f"  expected   can start in ~{fmt_duration(soon)} (when what it waits on ends, from their progress)")
     if spec.get("observed"):
-        obs = spec.get("observe") or {}
-        how = [f"completion record {obs['completion']['path']}" if obs.get("completion") else "",
-               f"success check {obs['check']!r}" if obs.get("check") else ""]
-        p(f"  observed   not started by nodus; never signalled. Outcome from: "
-          f"{', '.join(x for x in how if x) or 'nothing configured (it ends as unknown)'}")
+        from .adoption import observation
+
+        o = observation(store, jid)
+        comp = o["completion"]
+        p("  observed   not started by nodus; never signalled, scheduled or retried by it")
+        p(f"  outcome    from: {'its owner' + chr(39) + 's completion record ' + comp['path'] if comp else 'nothing configured: when it ends, only the observation ends (unknown)'}")
+        p(f"  logical    job {store.ref_of(jid)}" + (f", external id {o['external_id']}" if o["external_id"] else "")
+          + f", {len(o['attempts'])} observed attempt(s)")
+        for a in o["attempts"]:
+            par = a["parent"] or {}
+            parent = (f"parent pid {par['pid']}" + (f" (observed as job {par['observed_job']})"
+                      if par.get("observed_job") else " (not observed)")) if par else "parent unknown"
+            us = a["usage"]
+            acct = (f"cpu {fmt_duration(us['cpu_s'])} {us.get('accounting')}" if us.get("cpu_s") is not None
+                    else f"cpu {us.get('accounting')}")
+            p(f"    #{a['attempt']:<3} pid {a['pid']} on {a['hostname']} (start {a['starttime']})"
+              + (f", external attempt {a['external_attempt']}" if a["external_attempt"] else "")
+              + f": {'alive' if a['process_alive'] else 'gone'}{', watched' if a['watched'] else ''}"
+              + (f", {a['children_alive']} child process(es)" if a["children_alive"] else "")
+              + f"; {parent}; {acct}" + (f"; {a['outcome']}" if a["outcome"] else ""))
+        p(f"  depends    {o['dependencies']}")
     p(f"  submitted  {fmt_time(spec['created'])}")
     if st.get("started"):
         p(f"  started    {fmt_time(st['started'])}")
@@ -767,17 +783,15 @@ def cmd_adopt(args) -> int:
         print("\nadopt with: nodus adopt PID -n NAME [--after JOB] [--success-if CMD] [--progress-from tqdm]")
         return 0
     if args.pid is None:
-        return die("give the PID of a running process to adopt (nodus adopt --scan lists candidates)")
+        return die("give the PID of a running process to observe (nodus adopt --scan lists candidates)")
     try:
         job = _one(store, args.job) if args.job else None
         progress = A.check_progress(args.progress_from, args.progress_regex, args.progress_file,
                                     args.progress_format, args.progress_map)
         completion = A.check_completion(args.completion_file, args.completion_map)
-        after = [("ok", a) for a in args.after] + [("done", a) for a in args.after_any] + \
-                [("started", a) for a in args.after_start]
-        res = A.adopt(store, args.pid, job=job, project=args.project, scope=args.scope, name=args.name,
-                      tags=args.tag, when=args.when, after=after, check=args.success_if, completion=completion,
-                      log=args.log, progress=progress, tier=args.tier, slots=args.slots, dry_run=args.dry_run)
+        res = A.adopt(store, args.pid, job=job, external_id=args.external_id, external_attempt=args.external_attempt,
+                      project=args.project, scope=args.scope, name=args.name, tags=args.tag, completion=completion,
+                      log=args.log, progress=progress, tier=args.tier, dry_run=args.dry_run)
     except (A.AdoptError, SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     if args.dry_run:
@@ -786,17 +800,16 @@ def cmd_adopt(args) -> int:
             print(json.dumps(res, indent=1, default=str))
             return 0
         where = (f"as {store.path(sp['project'], sp['scope'], sp['name'] or str(a['pid']))}" if res["new_job"]
-                 else f"as the next attempt of {store.ref_of(job)}")
+                 else f"as the next attempt of {store.ref_of(sp['id'])}")
         print(f"would observe {a['pid']} {where}\n"
               f"  command: {' '.join(a['argv'])}\n  in: {a['cwd']}\n"
               f"  identity: host {a['hostname']}, boot {a['boot_id'][:8]}, pid {a['pid']}, start {a['starttime']}\n"
-              f"  log: {a['log'] or 'none found (stdout is ' + str(a['output']) + ')'}\n"
-              f"  outcome from: " + (", ".join(x for x in (
-                  f"completion record {a['completion']['path']}" if a.get("completion") else "",
-                  f"success check {a['check']!r}" if a.get("check") else "") if x)
-                  or "nothing (it will end as unknown)") + "\n"
-              f"  progress: {(a['progress'] or {}).get('kind') or 'none'}"
-              + (f"\n  after: {sp['when']}" if res["new_job"] and sp.get("when") else ""))
+              + (f"  external: id {sp.get('external_id')}, attempt {a['external_attempt']}\n"
+                 if sp.get("external_id") or a["external_attempt"] else "")
+              + f"  log: {a['log'] or 'none found (stdout is ' + str(a['output']) + ')'}\n"
+              f"  outcome from: " + (f"completion record {a['completion']['path']}" if a.get("completion")
+                                     else "nothing: when it ends, only the observation ends (unknown)") + "\n"
+              f"  progress: {(a['progress'] or {}).get('kind') or 'none'}")
         return 0
     jid = res
     st = store.refresh(jid)
@@ -804,11 +817,90 @@ def cmd_adopt(args) -> int:
         print(json.dumps({"id": jid, "ref": store.ref_of(jid), "state": st["state"], "attempt": st["attempt"]}))
         return 0
     print(f"observing {args.pid} as {store.ref_of(jid)} (job {jid}, attempt {st['attempt']}) {paint(st['state'])}")
-    obs = store.spec(jid).get("observe") or {}
-    if not (obs.get("check") or obs.get("completion")):
-        print("  no --success-if or --completion-file: when it ends it will show as unknown "
-              "(nodus cannot see its exit code); record the outcome with `nodus resolve`")
-    print("  nodus never signals it: `nodus cancel` refuses, `nodus unobserve` only stops watching")
+    if not (store.spec(jid).get("observe") or {}).get("completion"):
+        print("  no --completion-file: when it ends, nodus records only that the observation ended; record the "
+              "outcome with `nodus resolve`")
+    print(f"  never signalled, scheduled or retried by nodus. Stop observing (the process is not touched): "
+          f"nodus unobserve {jid}")
+    return 0
+
+
+def cmd_observations(args) -> int:
+    from . import adoption as A
+
+    store = _store(args)
+    rows = A.observations(store, project=args.project, active=args.active)
+    if args.json:
+        print(json.dumps(rows, indent=1, default=str))
+        return 0
+    if not rows:
+        print("no observed jobs" + (" being watched" if args.active else ""))
+        return 0
+    print(f"{'JOB':<6} {'REF':<28} {'ATT':>3} {'PID':>8} {'PROCESS':<8} {'EXTERNAL':<16} {'STATE':<20} OUTCOME")
+    for o in rows:
+        a = o["attempts"][-1] if o["attempts"] else {}
+        ext = "/".join(x for x in (o.get("external_id"), a.get("external_attempt")) if x) or "-"
+        print(f"{o['job']:<6} {o['ref'][:28]:<28} {a.get('attempt', '-'):>3} {a.get('pid') or '-':>8} "
+              f"{('alive' if a.get('process_alive') else 'gone'):<8} {ext[:16]:<16} {o['state']:<20} "
+              f"{a.get('outcome') or ('being watched' if a.get('watched') else '-')}")
+    return 0
+
+
+def cmd_blinded(args) -> int:
+    from . import blinded
+    from .store import default_home
+
+    home = os.path.abspath(os.path.expanduser(args.home)) if args.home else default_home()
+    rows = blinded.view(home, project=args.project)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+    else:
+        print(blinded.render(rows, time.time()))
+    return 0
+
+
+def cmd_notify(args) -> int:
+    from . import events
+
+    store = _store(args)
+    if args.action in ("on", "off"):
+        cfg = events.configure(store.home, enabled=args.action == "on", blinded_add=args.blinded or (),
+                               blinded_remove=args.unblind or ())
+        print(f"local notifications {'on' if cfg['enabled'] else 'off'}"
+              + (f"; blinded projects: {', '.join(cfg['blinded_projects'])}" if cfg["blinded_projects"] else ""))
+        return 0
+    if args.action == "ack":
+        if not args.ids:
+            return die("give event ids (or unique prefixes) to acknowledge")
+        from .api import acknowledge
+
+        bad = 0
+        for eid, msg in acknowledge(args.ids, store):
+            print(f"{eid}: {msg}")
+            bad += msg.startswith(("no such", "ambiguous"))
+        return 1 if bad else 0
+    if args.action == "status":
+        cfg = events.config(store.home)
+        n = len(events.list_events(store.home))
+        print(f"local notifications {'on' if cfg.get('enabled') else 'off'}; {n} unacknowledged"
+              + (f"; blinded projects: {', '.join(cfg['blinded_projects'])}" if cfg.get("blinded_projects") else ""))
+        return 0
+    rows = events.list_events(store.home, unacknowledged=not args.all)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    if not rows:
+        print("no unacknowledged notifications" if not args.all else "no notifications")
+        return 0
+    for e in rows:
+        who = e.get("opaque") or ""
+        if e.get("job") is not None:  # not blinded: the job's name (watcher events carry only ids)
+            try:
+                who = store.ref_of(e["job"])
+            except Exception:  # noqa: BLE001  (a job removed since)
+                who = e.get("ref") or who
+        print(f"{e['id'][:12]}  {fmt_time(e['t'])}  {e.get('kind'):<20} {who}"
+              + (f" attempt {e['attempt']}" if e.get("attempt") else "") + ("  (acknowledged)" if e.get("acknowledged") else ""))
     return 0
 
 
@@ -1152,42 +1244,40 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_progress)
 
     sp = sub.add_parser(
-        "adopt", help="observe a running process nodus did not start, as a job (or --scan for candidates)",
-        description="Observe a running process as a job: it shows in ls/show/the panel with its progress, and other "
-        "jobs can wait for it (--after it). nodus never signals, cancels, restarts or changes it: `cancel` refuses, "
-        "`unobserve` only stops watching. nodus cannot see the exit code of a process it did not start, so its "
-        "outcome comes from explicit evidence: --completion-file (a JSON record with an exit code or status) or "
-        "--success-if (a shell command run in its directory when it ends; exit 0 = succeeded). Without either, "
-        "it ends as unknown (then: nodus resolve JOB --as succeeded). After a resume from a checkpoint under a "
-        "new PID, add it to the same job: nodus adopt NEW_PID --job JOB.\n\n"
+        "adopt", help="register an observation of a running process nodus did not start (or --scan for candidates)",
+        description="Observe a running process as a job: it shows in ls/show/the panel with its progress. Observation "
+        "is kept apart from execution: nodus never signals, cancels, restarts, retries, schedules or changes it, it "
+        "claims no slots or resources, other jobs cannot depend on it, and registering starts nothing (no admission). "
+        "`unobserve` only stops watching. nodus cannot see the exit code of a process it did not start: a process that "
+        "vanishes only ends the observation (unknown). Completion, failure, a checkpoint stop or a pending retry come "
+        "from the owning system's completion record (--completion-file). A resumed run under a new PID is the next "
+        "attempt of the same job: nodus adopt NEW_PID --job JOB, or the project's stable --external-id.\n\n"
         "  nodus adopt --scan                       # your background processes nodus does not know\n"
-        "  nodus adopt 4242 -n train -p vision --success-if 'test -s out/model.pt' --progress-from tqdm\n"
-        "  nodus adopt 4242 -n train --progress-file run/state.json --progress-map done=epoch,total=epochs\n"
-        "  nodus adopt 5151 --job @vision/train     # the resumed run",
+        "  nodus adopt 4242 -n train -p vision --completion-file runs/a/done.json --progress-from tqdm\n"
+        "  nodus adopt 4242 -p vision --external-id run-17 --external-attempt 1 \\\n"
+        "        --progress-file run/state.json --progress-map done=epoch,total=epochs\n"
+        "  nodus adopt 5151 -p vision --external-id run-17 --external-attempt 2   # the resumed run",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     sp.add_argument("pid", nargs="?", type=int, help="process to observe (one of yours)")
     sp.add_argument("--scan", nargs="?", const="", metavar="REGEX",
                     help="list your processes nodus does not know (optionally only commands matching REGEX)")
     sp.add_argument("--all", action="store_true", help="--scan: every process, not just likely background work")
-    sp.add_argument("--job", metavar="JOB", help="add this PID as the next attempt of an observed job (a resumed run)")
+    sp.add_argument("--job", metavar="JOB", help="register the PID as the next attempt of this observed job")
+    sp.add_argument("--external-id", metavar="ID",
+                    help="the project's own stable id for this logical job; a later PID with the same id (in the same "
+                         "project) becomes its next attempt")
+    sp.add_argument("--external-attempt", metavar="ID",
+                    help="the project's own id for this attempt (recorded; a duplicate is refused)")
     sp.add_argument("-p", "--project", help="project (default: from the process's directory)")
     sp.add_argument("-n", "--name", help="job name")
     sp.add_argument("-s", "--scope", help="namespace inside the project")
     sp.add_argument("-t", "--tag", action="append", default=[], help="tag (repeatable)")
-    sp.add_argument("--after", action="append", default=[], metavar="JOB",
-                    help="it was started after JOB succeeded (recorded for the graph; repeatable)")
-    sp.add_argument("--after-any", action="append", default=[], metavar="JOB", help="it was started after JOB ended")
-    sp.add_argument("--after-start", action="append", default=[], metavar="JOB",
-                    help="it runs alongside JOB (e.g. it watches or evaluates JOB's output)")
-    sp.add_argument("--when", action="append", default=[], metavar="COND", help="a fuller condition, for the graph")
-    sp.add_argument("--success-if", metavar="CMD",
-                    help="shell command run in its directory when it ends; exit 0 = succeeded "
-                         "(e.g. 'test -s out/model.pt' or \"grep -q 'Done' train.log\")")
     sp.add_argument("--completion-file", metavar="FILE",
-                    help="JSON record written when it finishes: exit_code/returncode (0 = succeeded) or status "
-                         "(succeeded/completed/ok, failed/error...); must be newer than the process")
+                    help="JSON record its owner writes: exit_code/returncode, or status (completed/ok..., failed/error..., "
+                         "checkpoint/preempted/capped..., retry/requeued...); must be newer than the process")
     sp.add_argument("--completion-map", metavar="FIELD=PATH,...",
-                    help="where the exit_code and/or status are in that record, e.g. status=result.state")
+                    help="where exit_code, status and attempt_id are in that record, e.g. status=result.state,"
+                         "attempt_id=run.attempt (with attempt_id, a record for another attempt is ignored)")
     sp.add_argument("--log", metavar="FILE", help="the file it writes its output to (default: its stdout, if a file)")
     sp.add_argument("--progress-from", choices=["tqdm"], help="read progress bars printed by tqdm in its log")
     sp.add_argument("--progress-regex", metavar="RE",
@@ -1199,12 +1289,38 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--progress-map", metavar="FIELD=PATH,...",
                     help="nodus field = dotted path in its records; fields: progress (0..1), percent, done, total, "
                          "step, message, steps. E.g. done=state.epoch,total=config.epochs,step=phase")
-    sp.add_argument("--slots", type=int, default=0, metavar="N",
-                    help="count it as using N slots of its pools (default 0: observing takes no slots)")
     sp.add_argument("--tier", choices=["auto", "systemd", "detached"], help="where the watcher runs (default: auto)")
     sp.add_argument("--dry-run", action="store_true", help="show what would be recorded, observe nothing")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_adopt)
+
+    sp = sub.add_parser("observations", help="list observed jobs: process identity, liveness, attempts, outcome")
+    sp.add_argument("-p", "--project")
+    sp.add_argument("--active", action="store_true", help="only those still being watched")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_observations)
+
+    sp = sub.add_parser("blinded", help="allowlist view for blinded projects: opaque ids, liveness, counters, usage",
+                        description="Shows only opaque ids, neutral liveness (not started / alive / not alive), "
+                        "timestamps, numeric progress and resource use. Never names, commands, paths, environments, "
+                        "states, outcomes, evidence, messages or logs. Reads only an allowlist of files, never the "
+                        "index or job output, and changes nothing (no refresh, no admission, no writes).")
+    sp.add_argument("-p", "--project")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_blinded)
+
+    sp = sub.add_parser("notify", help="local notifications (opt-in): on/off, list, acknowledge",
+                        description="Local only: events are recorded in the store, nothing is sent anywhere. "
+                        "`observation.ended` means an observed process is gone, not that its work completed; "
+                        "`job.completed`/`job.failed`/`job.checkpoint`/`job.retry` come from its owner's record.")
+    sp.add_argument("action", nargs="?", default="ls", choices=["ls", "on", "off", "status", "ack"])
+    sp.add_argument("ids", nargs="*", help="ack: event ids or unique prefixes")
+    sp.add_argument("--all", action="store_true", help="ls: include acknowledged")
+    sp.add_argument("--blinded", action="append", metavar="PROJECT",
+                    help="on: this project's events carry only an opaque id and `activity.ended`")
+    sp.add_argument("--unblind", action="append", metavar="PROJECT")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_notify)
 
     sp = sub.add_parser("unobserve", help="stop observing processes adopted with `nodus adopt` (they are not touched)")
     sp.add_argument("ids", nargs="+", metavar="JOB")

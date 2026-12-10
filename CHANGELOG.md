@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.0a3 (unreleased)
+
+### Observation kept apart from execution (breaking for `adopt`)
+
+- **No execution links.** Observed jobs can no longer be dependencies. `--after`, `--when`, flow
+  files and Python conditions refuse them, and so does the store whatever the caller.
+- **Removed adopt options.** `adopt` no longer takes `--after`, `--after-any`, `--after-start`,
+  `--when` or `--slots`. It claims no slots or resources.
+- **Registration starts nothing.** Registering never runs an admission tick, and the watcher no
+  longer ticks when the observation ends. `priority` refuses observed jobs.
+- **`--success-if` removed.** A check run by nodus is not evidence from the owning system. Use a
+  completion record.
+- **A vanished process only ends the observation** (`unknown`, termination `observation_ended`).
+  Completion records understand more statuses:
+  - checkpoint stops (`checkpoint`, `preempted`, `capped`…: `unknown`, termination `checkpoint`);
+  - pending retries (`retry`, `requeued`…).
+
+  A status word wins over an exit code. An `attempt_id` mapping ties a record to one attempt. A
+  record that lands after the process ended still settles the job.
+- **Logical jobs:** `--external-id` and `--external-attempt` take the project's own ids. A later
+  PID with the same external id becomes the next attempt, and a duplicate attempt id is refused.
+- **New commands:** `nodus observations` lists observed jobs, and `show` separates ancestry,
+  logical grouping and dependencies (always none). Python: `nodus.observations()`,
+  `Job.observation`, `nodus.unobserve()`.
+- **Accounting:**
+  - an observed process's CPU is its own time, summed over the processes seen;
+  - a child with its own observation is excluded from its parent's total;
+  - accounting is marked `partial`, or `unavailable` (not zero) when it could not be sampled.
+- **`nodus blinded` / `nodus.blinded_view()`:** an allowlist view (opaque ids, neutral liveness,
+  timestamps, numeric progress, resource use). It reads an allowlist of files and changes nothing.
+  Every job now gets an opaque public id (`public.json`).
+- **Local notifications** (`nodus notify`): opt-in per store, durable ids derived from the fact,
+  exclusive-create deduplication, explicit acknowledgement, neutral events for blinded projects.
+  Nothing is sent anywhere.
+
 ## 0.2.0a2 (unreleased)
 
 ### Packaging and installation
@@ -53,7 +88,7 @@
     (`--slots N` to count it) and no resources.
   - Identity is host, boot id, PID and start time.
   - The outcome comes only from explicit evidence (`--completion-file` with an optional
-    `--completion-map`, or `--success-if`). Disappearing gives `unknown`, never success. So do a
+    `--completion-map`; `--success-if` was removed later). Disappearing gives `unknown`, never success. So do a
     reboot and an end that nobody watched.
   - Progress comes from its log (`--progress-from tqdm`, `--progress-regex`) or from files it
     already writes (`--progress-file`: a JSON snapshot or JSONL events, with `--progress-map`).

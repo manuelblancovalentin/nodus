@@ -413,6 +413,13 @@ class Job(int):
 
         return api.rerun(int(self), self.store, ignore_condition=ignore_condition)["state"]
 
+    @property
+    def observation(self) -> dict:
+        """An observed job's identity per attempt, ancestry, liveness, accounting and outcome."""
+        from . import api
+
+        return api.observation(int(self), self.store)
+
     def unobserve(self) -> str:
         """Stop observing (an adopted job); the process is not touched."""
         from . import api
@@ -486,25 +493,65 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
     return Job(jid, ctx.store)
 
 
-def adopt(pid: int, *, job=None, name: str | None = None, when=None, after=None, project: str | None = None,
-          scope: str | None = None, check: str | None = None, completion_file: str | None = None,
+def adopt(pid: int, *, job=None, external_id=None, external_attempt=None, name: str | None = None,
+          project: str | None = None, scope: str | None = None, completion_file: str | None = None,
           completion_map: str | None = None, log: str | None = None, progress_from: str | None = None,
           progress_regex: str | None = None, progress_file: str | None = None, progress_format: str | None = None,
-          progress_map: str | None = None, slots: int = 0, tags=()) -> Job:
-    """Observe a running process nodus did not start, as a job (see ``nodus adopt --help``).
-    nodus never signals or changes it. *job*: add it as the next attempt of an observed job."""
+          progress_map: str | None = None, tags=()) -> Job:
+    """Register an observation of a running process nodus did not start (see ``nodus adopt --help``).
+    nodus never signals, schedules or retries it, and registering starts nothing. *job* or
+    *external_id*: add it as the next attempt of that observed job."""
     from .adoption import adopt as _adopt
     from .adoption import check_completion, check_progress
 
     ctx = current()
-    afters = after if isinstance(after, (list, tuple)) else ([] if after is None else [after])
-    jid = _adopt(ctx.store, int(pid), job=int(job) if job is not None else None,
-                 project=project or ctx.project, scope=scope if scope is not None else ctx.scope, name=name,
-                 tags=tags, when=_when_list(when), after=[("ok", _ref(a)) for a in afters], check=check,
+    jid = _adopt(ctx.store, int(pid), job=int(job) if job is not None else None, external_id=external_id,
+                 external_attempt=external_attempt, project=project or ctx.project,
+                 scope=scope if scope is not None else ctx.scope, name=name, tags=tags,
                  completion=check_completion(completion_file, completion_map), log=log,
                  progress=check_progress(progress_from, progress_regex, progress_file, progress_format, progress_map),
-                 tier=ctx.defaults.get("tier"), slots=slots)
+                 tier=ctx.defaults.get("tier"))
     return Job(jid, ctx.store)
+
+
+def observations(project: str | None = None, active: bool = False) -> list[dict]:
+    """Observed jobs: identity of each attempt, ancestry, liveness, accounting, outcome."""
+    from . import api
+
+    ctx = current()
+    return api.observations(ctx.store, project=project, active=active)
+
+
+def unobserve(jobs) -> list[tuple[int, str]]:
+    """Stop observing (forget the watch); the processes are not touched."""
+    from . import api
+
+    ctx = current()
+    jobs = jobs if isinstance(jobs, (list, tuple)) else [jobs]
+    return api.unobserve([int(j) for j in jobs], ctx.store)
+
+
+def blinded_view(project: str | None = None, home: str | None = None) -> list[dict]:
+    """The allowlist view (``nodus blinded``): opaque ids, liveness, counters, usage. No effects:
+    it opens no store (pass *home*, or it uses the current manager's, else the default)."""
+    from . import blinded
+    from .store import default_home
+
+    homes = [f.store.home for f in _stack.get() if getattr(f, "store", None) is not None]
+    return blinded.view(home or (homes[-1] if homes else default_home()), project=project)
+
+
+def notifications(unacknowledged: bool = True) -> list[dict]:
+    from . import api
+
+    return api.notifications(current().store, unacknowledged=unacknowledged)
+
+
+def acknowledge(event_ids) -> list[tuple[str, str]]:
+    from . import api
+
+    ids = event_ids if isinstance(event_ids, (list, tuple)) else [event_ids]
+    return api.acknowledge(ids, current().store)
 
 
 def flow(spec, *, name: str | None = None, project: str | None = None, scope: str | None = None,

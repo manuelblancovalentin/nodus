@@ -77,9 +77,12 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
 - `nodus.add_resource("gpu", devices=[0, 1], env="CUDA_VISIBLE_DEVICES")` defines a resource;
   `submit(..., needs={"gpu": 1})` asks for it and `job.alloc` says which devices it got;
   `nodus.resources()` lists capacity, use and windows. Define resources only if the user asks.
-- `nodus.adopt(pid, name=..., check="test -s out.pt", progress_from="tqdm")` observes a running
-  process nodus did not start (also `completion_file=`, `progress_file=`, `progress_map=`,
-  `job=` for a resumed run). It is never signalled: `cancel()` and `rerun()` refuse it.
+- `nodus.adopt(pid, name=..., completion_file="done.json", progress_from="tqdm")` observes a
+  running process nodus did not start (also `progress_file=`, `progress_map=`, and `job=` or
+  `external_id=`/`external_attempt=` for a resumed run). It is never signalled, scheduled or
+  depended on: `cancel()`, `rerun()` and conditions on it refuse. `nodus.observations()` lists,
+  `job.observation` inspects, `nodus.unobserve(job)` forgets the watch. `nodus.blinded_view()` is
+  the allowlist view for blinded projects.
 - `nodus.wait([a, b], timeout=...)` returns `{id: status}`; `nodus.cancel([...])` stops several
   jobs.
 

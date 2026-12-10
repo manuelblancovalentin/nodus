@@ -88,11 +88,12 @@ blinded experiments, `--no-logs` (never opens job output) or `--progress-only`.
 ## Work started outside nodus
 
 `nodus adopt PID` *observes* a process nodus did not start, as a job (see `nodus adopt --help`).
-It is strictly read-only: nodus never signals or changes it, and `cancel` and `rerun` refuse it.
-Give the outcome evidence (`--completion-file FILE` or `--success-if 'test -s out/model.pt'`),
-otherwise it ends `unknown`. Read its progress with `--progress-from tqdm`, `--progress-regex`, or
+It is strictly read-only: nodus never signals, schedules or changes it, `cancel`, `rerun` and
+`priority` refuse it, and no job can depend on it. A vanished process only ends the observation
+(`unknown`); outcomes come from its owner's record (`--completion-file FILE`). `nodus observations`
+lists observed jobs. Read its progress with `--progress-from tqdm`, `--progress-regex`, or
 `--progress-file state.json --progress-map done=epoch,total=epochs`. `nodus adopt NEW_PID --job
-JOB` adds a resumed run. `nodus unobserve JOB` stops watching. Always `--dry-run` first, and adopt
+JOB` (or the project's `--external-id`) adds a resumed run. `nodus unobserve JOB` stops watching. Always `--dry-run` first, and adopt
 only processes the user asked you to.
 
 ## Useful submit options

@@ -33,8 +33,9 @@ nodus tree JOB                 # neighbours: what it waits on, what waits on it
 
 **Observed jobs** (`show` says `observed`: adopted with `nodus adopt`) belong to whoever started
 them. nodus never signals them; `cancel` and `rerun` refuse, and you must not stop them either.
-They end `unknown` when the process disappears without a configured completion record or
-success check: that is not a failure, the outcome is just not known. Check the outputs, then
+They end `unknown` when the process disappears without a completion record from its owner: that
+is not a failure, only the observation ended. A `checkpoint` or `retry` termination means the
+owner stopped it to resume later. Check the outputs, then
 `nodus resolve`, or tell the user.
 
 States marked with `*` in `ls` were resolved by hand with `nodus resolve`.

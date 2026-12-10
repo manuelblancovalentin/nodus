@@ -85,9 +85,14 @@ def store_resolver(store, project, scope: str = ""):
         if isinstance(ref, int):
             ref = str(ref)
         try:
-            return store.resolve_ref(ref, project, scope)
+            ids = store.resolve_ref(ref, project, scope)
         except StoreError as e:
             raise C.ConditionError(str(e)) from None
+        for i in ids:
+            if store.spec(i).get("observed"):
+                raise C.ConditionError(f"{ref!r} (job {i}) observes a process nodus did not start: it cannot be a "
+                                       "dependency (observation is kept apart from execution)")
+        return ids
     return resolver
 
 

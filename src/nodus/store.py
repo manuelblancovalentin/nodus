@@ -33,6 +33,10 @@ from .util import append_jsonl, is_network_fs, read_json, read_jsonl, write_json
 SCHEMA = 1
 
 
+class ObservedDependencyError(ValueError):
+    """An observed job was named as a dependency."""
+
+
 class StoreVersionError(RuntimeError):
     """The store was written by a newer, incompatible nodus."""
 
@@ -242,10 +246,20 @@ class Store:
 
     def create_job(self, spec: dict, env: dict | None = None) -> int:
         """Persist a job spec and index it. Caller must hold the lock."""
+        for d in spec.get("deps") or []:  # every path that creates jobs ends here
+            dep = read_json(os.path.join(self.job_dir(d["job"]), "spec.json")) or {}
+            if dep.get("observed"):
+                raise ObservedDependencyError(
+                    f"job {d['job']} observes a process nodus did not start: it cannot be a dependency "
+                    "(observation is kept apart from execution)")
         with self.lock():
             jid = self._alloc_id()
             spec = dict(spec, id=jid, created=spec.get("created") or time.time(), schema=SCHEMA)
             d = self.job_dir(jid)
+            write_json_atomic(os.path.join(d, "public.json"), {  # what the blinded view may read
+                "opaque": "o-" + secrets.token_hex(5), "project": spec.get("project"),
+                "kind": spec.get("kind", "task"), "observed": bool(spec.get("observed")),
+                "created": round(spec["created"], 3)})
             if env is not None:
                 write_json_atomic(os.path.join(d, "env.json"), env, mode=0o600)
             write_json_atomic(os.path.join(d, "spec.json"), spec)
@@ -267,6 +281,23 @@ class Store:
         db.execute("DELETE FROM deps WHERE job=?", (spec["id"],))
         for d in spec.get("deps", []):
             db.execute("INSERT OR REPLACE INTO deps(job, dep, type) VALUES (?,?,?)", (spec["id"], d["job"], d["type"]))
+
+    def opaque(self, job_id: int) -> str | None:
+        """The job's opaque public id (blinded views and notifications use it instead of names)."""
+        pub = read_json(os.path.join(self.job_dir(job_id), "public.json"))
+        if pub is None:  # a job from an older store: give it one now
+            sp = self.spec(job_id)
+            pub = {"opaque": "o-" + secrets.token_hex(5), "project": sp.get("project"),
+                   "kind": sp.get("kind", "task"), "observed": bool(sp.get("observed")),
+                   "created": round(sp.get("created") or time.time(), 3)}
+            try:
+                fd = os.open(os.path.join(self.job_dir(job_id), "public.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                             0o644)
+                os.write(fd, (json.dumps(pub) + "\n").encode())
+                os.close(fd)
+            except FileExistsError:
+                pub = read_json(os.path.join(self.job_dir(job_id), "public.json")) or pub
+        return pub.get("opaque")
 
     def spec(self, job_id: int) -> dict:
         sp = read_json(os.path.join(self.job_dir(job_id), "spec.json"))
@@ -500,6 +531,16 @@ class Store:
         if cancel and v.state == S.LOST and v.termination == "supervisor_died":
             v.state, v.termination = S.CANCELLED, "cancelled"
             v.evidence = v.evidence + ["cancelled by user while unsupervised"]
+        if spec.get("observed") and v.termination == "observation_ended" and v.exit is not None:
+            # the owner's record may land after the process is gone (a child still finishing, the
+            # owner's bookkeeping): read it again until it establishes an outcome
+            la = (read_json(os.path.join(self.attempt_dir(job_id, n), "launch.json")) or {}).get("adopt") or {}
+            if la.get("completion"):
+                from ._shim import completion_record
+
+                comp = completion_record(la["completion"], v.exit.get("started_at") or 0, la.get("external_attempt"))
+                if comp and comp.get("outcome"):
+                    v = reconcile._observed(dict(v.exit, completion=comp))
         if spec.get("observed") and any(e["type"] == "unobserved" and e.get("attempt") == n for e in events) \
                 and v.state in S.LAUNCHED:
             v.state = S.UNKNOWN
@@ -526,9 +567,16 @@ class Store:
             out["cpu_s"], out["cpu_source"] = cg["job_cpu_s"], "cgroup"
         elif ru:
             out["cpu_s"], out["cpu_source"] = ru.get("user_s", 0) + ru.get("sys_s", 0), "rusage"
-        elif (ex.get("observed_usage") or {}).get("cpu_s"):  # adopted: sampled while it ran
-            out["cpu_s"], out["cpu_source"] = ex["observed_usage"]["cpu_s"], "observed"
-        out["maxrss_kb"] = ru.get("maxrss_kb") or (ex.get("observed_usage") or {}).get("max_rss_kb")
+        elif spec.get("observed"):  # sampled from /proc while it ran: partial, or unavailable
+            us = ex.get("observed_usage") or read_json(os.path.join(self.attempt_dir(job_id, n), "usage.json")) or {}
+            out["accounting"] = us.get("accounting") or "unavailable"
+            if us.get("samples"):
+                out["cpu_s"], out["cpu_source"] = us.get("cpu_s"), "sampled from /proc (partial)"
+            else:
+                out["cpu_source"] = "unavailable (never sampled)"
+            out["maxrss_kb"] = us.get("max_rss_kb")
+        if not spec.get("observed"):
+            out["maxrss_kb"] = ru.get("maxrss_kb")
         out["memory_peak_bytes"] = cg.get("memory_peak_bytes")
         res = [e for e in events if e["type"] == "resolved" and e.get("attempt") == n]
         if res and v.state in S.RESOLVABLE:
@@ -581,9 +629,42 @@ class Store:
                        (time.time(), job_id)).fetchone()
         return r["k"], r["cpu"], r["wall"]
 
+    def _notify_since(self) -> float | None:
+        """When local notifications were turned on (None: off). Re-read whenever the file changes."""
+        path = os.path.join(self.home, "notify.json")
+        try:
+            m = os.stat(path).st_mtime_ns
+        except FileNotFoundError:
+            return None
+        if getattr(self, "_notify_m", None) != m:
+            cfg = read_json(path) or {}
+            self._notify_cfg, self._notify_m = (cfg.get("since") or 0) if cfg.get("enabled") else None, m
+        return self._notify_cfg
+
+    def _emit(self, job_id: int, spec: dict, st: dict) -> None:
+        """Local notifications for settled facts (idempotent: one event per key, ever)."""
+        from ._shim import emit_event
+
+        n, state, term = st.get("attempt"), st["state"], st.get("termination")
+        if st.get("kind") != "task" or not n or state in S.ACTIVE:
+            return
+        base = {"job": job_id, "attempt": n, "project": spec.get("project"), "ref": self.ref_of(job_id),
+                "opaque": self.opaque(job_id)}
+        if spec.get("observed"):
+            emit_event(self.home, f"obs:{job_id}:{n}:ended", dict(base, kind="observation.ended"))
+            if term in ("completed", "failed", "checkpoint", "retry"):
+                emit_event(self.home, f"job:{job_id}:{n}:{term}", dict(base, kind=f"job.{term}"))
+        elif state in S.TERMINAL or state == S.UNKNOWN:
+            emit_event(self.home, f"job:{job_id}:{n}:{state}", dict(base, kind=f"job.{state}"))
+        if st.get("resolved"):
+            emit_event(self.home, f"job:{job_id}:{n}:resolved:{state}", dict(base, kind=f"job.resolved_{state}"))
+
     def refresh(self, job_id: int, spec: dict | None = None) -> dict:
         spec = spec or self.spec(job_id)
         st = self.status(job_id, spec)
+        since = self._notify_since()
+        if since is not None and (st.get("ended") or time.time()) >= since:  # only what ends while it is on
+            self._emit(job_id, spec, st)
         if st.get("kind") == "task":
             st["attempts"], st["cpu_s_total"], st["wall_s_total"] = self._index_attempts(job_id)
         events = self.events(job_id)

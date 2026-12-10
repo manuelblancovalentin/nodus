@@ -135,7 +135,8 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
     write_json_atomic(os.path.join(adir, "launch.json"), {
         "argv": spec["argv"], "cwd": spec.get("cwd"), "grace": grace,
         "time_limit": spec.get("time_limit"), "allow_daemons": spec.get("allow_daemons", False),
-        "tier": tier, "log": "output.log", "on_exit": tick_command(store.home),
+        "tier": tier, "log": "output.log",
+        "on_exit": None if adopt else tick_command(store.home),  # observation never admits anything
         **({"adopt": adopt} if adopt else {}),
     })
     if not adopt:

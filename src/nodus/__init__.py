@@ -17,12 +17,13 @@
 See ``nodus.session`` for the full API.
 """
 
-__version__ = "0.2.0a2"  # the only place the version is set (packaging reads it)
+__version__ = "0.2.0a3"  # the only place the version is set (packaging reads it)
 
 _SESSION = ("JobManager", "Project", "Scope", "Job", "Cond", "submit", "flow", "job", "jobs", "wait",
             "cancel", "status", "ok", "failed", "done", "started", "after", "before", "NOT", "AND", "OR",
             "XOR", "set_slots", "slots",
-            "add_resource", "remove_resource", "resources", "progress", "steps", "track", "adopt")
+            "add_resource", "remove_resource", "resources", "progress", "steps", "track", "adopt",
+            "observations", "unobserve", "blinded_view", "notifications", "acknowledge")
 
 __all__ = ["Store", "submit_flow", "UnsupportedPlatformError", "StoreVersionError", "__version__", *_SESSION]
 

@@ -34,7 +34,7 @@ and keeps a durable record you can query at any later moment:
   **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
   *flow*.
 
-> **Status: alpha (0.2.0a2), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: alpha (0.2.0a3), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 **Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
@@ -397,32 +397,65 @@ through their tasks, never twice.
 
 ## Observing processes nodus did not start
 
-Work started before nodus (a `nohup python train.py &` from last week) can be **observed**: it
-shows up as a job in `ls`, `show` and the panel, with its progress, and other jobs can wait for it.
+Work started outside nodus (a `nohup python train.py &` from last week, or another tool's
+runner) can be **observed**. It shows up as a job in `ls`, `show` and the panel, with its progress
+and resource use.
 
 ```bash
-nodus adopt --scan                    # your background processes nodus does not know
-nodus adopt 4242 -n train -p vision --success-if 'test -s out/model.pt' --progress-from tqdm
-nodus submit -p vision --after train -- python eval.py     # starts once train succeeds
+nodus adopt --scan                      # your background processes nodus does not know
+nodus adopt 4242 -n train -p vision --completion-file runs/a/done.json --progress-from tqdm
+nodus observations                      # list: identity, liveness, attempts, outcome
+nodus show @vision/train                # inspect: ancestry, attempts, accounting
+nodus unobserve @vision/train           # forget the watch; the process is not touched
 ```
 
-**nodus never touches an observed process.** It does not signal, cancel, suspend, restart,
-renice, reparent or limit it or its descendants. `cancel` refuses it, from any caller: one job,
-a bulk or project-wide cancel, the panel, Python. `rerun` refuses it too. `nodus unobserve JOB`
-only stops watching. A small watcher runs beside the process and reads `/proc` and files only.
-Observing takes no slots unless you ask for that (`--slots N`, for accounting), and it never takes
-named resources.
+The Python API has the same operations: `nodus.adopt()`, `nodus.observations()`,
+`Job.observation`, `nodus.unobserve()`.
 
-- **Identity.** host, boot id, PID and start time. A reused PID is never mistaken for the process,
-  and after a reboot the observation ends `unknown`.
-- **Outcome only from evidence.** nodus cannot see the exit code of a process it did not start,
-  so a process that disappears is **not** a success. It ends `unknown` (record the outcome with
-  `nodus resolve`), unless you configure evidence:
-  - `--completion-file done.json`: a JSON record written when it finishes, with `exit_code` /
-    `returncode` (0 means succeeded) or `status` (`succeeded`, `completed`, `ok`… / `failed`,
-    `error`…). `--completion-map status=result.state` points at other fields. A record older than
-    the process is ignored.
-  - `--success-if CMD`: a shell command run in its directory when it ends; exit 0 means succeeded.
+**Observation is kept apart from execution.** For an observed process and its descendants, nodus
+never signals, cancels, suspends, restarts, retries, renices, reparents or limits anything.
+
+- `cancel` refuses it, from any caller: one job, a bulk or project-wide cancel, the panel, Python.
+- `rerun` and `priority` refuse it too.
+- It claims no slots and no named resources.
+- No job can depend on it: `--after`, `--when`, flow files and Python conditions refuse it.
+- Registering starts nothing: no admission of queued jobs, and neither does the end of an
+  observation.
+- `unobserve` only removes the watch.
+
+A small watcher runs beside the process and reads only `/proc` and files.
+
+- **Identity.** host, boot id, PID and start time, and only your own processes. The watcher holds
+  a pidfd where the kernel supports one. A reused PID is never mistaken for the process, a zombie
+  or a process you cannot inspect is refused, and after a reboot the observation ends `unknown`.
+- **A vanished process ends only the observation.** nodus cannot see the exit code of a process
+  it did not start, and a process ending, even with exit 0, does not show that the work succeeded:
+  a parent can exit 0 while its child fails. Without evidence the job ends `unknown`, and you can
+  record the outcome with `nodus resolve`.
+- **Outcomes come from the owning system's record.** `--completion-file done.json` names a JSON
+  record its owner writes:
+  - `exit_code` / `returncode`;
+  - or `status`: `completed`/`ok`… (succeeded), `failed`/`error`… (failed),
+    `checkpoint`/`preempted`/`capped`… (stopped at a checkpoint), `retry`/`requeued`… (a retry is
+    pending);
+  - `--completion-map status=result.state,attempt_id=run.attempt` points at other fields. With
+    `attempt_id`, a record for another attempt is ignored.
+
+  A record older than the process is ignored. A record that lands after the process is gone (a
+  child still finishing) still settles the job. A checkpoint stop or pending retry leaves the
+  job `unknown` until a later attempt's record says otherwise.
+- **Logical jobs and attempts.** Each observed PID is an attempt of a logical job. A run resumed
+  under a new PID becomes the next attempt with `nodus adopt NEW_PID --job JOB`, or with the
+  project's own stable `--external-id` (and `--external-attempt` for its attempt id; a duplicate is
+  refused). nodus never infers a replacement from a command line.
+- **Three distinct relationships.** `show` and `observations` keep them apart:
+  - ancestry: the parent PID, and whether that parent is itself observed;
+  - logical grouping: the job, its attempts and external ids;
+  - dependencies: always none.
+- **Accounting is sampled, and marked partial.** CPU and memory come from `/proc` every 2 s.
+  Processes shorter than that, and CPU after the last sample, are missed. When a child has its own
+  observation, its CPU counts only there, never also in its parent's. A process that could not be
+  sampled shows `unavailable`, not zero.
 - **Progress from what it already writes**, without changing it:
   - `--progress-from tqdm`: tqdm bars in its log;
   - `--progress-regex 'epoch (?P<done>\d+)/(?P<total>\d+)'`: lines in its log;
@@ -432,15 +465,28 @@ named resources.
   With `--progress-map done=state.epoch,total=cfg.epochs,step=phase` you map its field names
   (dotted paths) to nodus' own: `progress`, `percent`, `done`, `total`, `step`, `message`,
   `steps`. The log is its stdout when that is a file, or `--log FILE`.
-- **Attempts.** Each observed PID is an attempt of the job. After a resume from a checkpoint under
-  a new PID, run `nodus adopt NEW_PID --job JOB`. The same command watches a process again after
-  its watcher stopped (`show` says `running_unsupervised`). Earlier attempts stay in the history.
-- **Relationships.** `--after JOB` and `--after-start JOB` record what the process followed, or
-  what it runs alongside (a watcher or evaluator of another job). A job that waits on observed or
-  running jobs with progress shows an inherited start ETA (`~12m` in the panel, `expected` in
-  `show`).
 
-`--dry-run` shows what would be recorded. `adopt` is refused in read-only mode.
+`--dry-run` shows what would be recorded. Registration and `unobserve` are refused in read-only
+and progress-only modes.
+
+### Local notifications
+
+Off unless you turn them on for a store. Nothing is sent anywhere: events are files in the store.
+
+```bash
+nodus notify on                         # from now on (earlier endings are not announced)
+nodus notify                            # unacknowledged events
+nodus notify ack 3f9c2a                 # explicit acknowledgement (an id or unique prefix)
+nodus notify on --blinded trial         # this project's events carry only an opaque id
+```
+
+`observation.ended` says an observed process is gone. Only `job.completed`, `job.failed`,
+`job.checkpoint` and `job.retry`, taken from the owner's record, say how observed work ended.
+Jobs nodus runs give `job.succeeded`, `job.failed` and so on.
+
+Each event's id is derived from the fact it records, and its file is created exclusively. Retries,
+concurrent writers and restarts therefore record each fact once. An acknowledged event is never
+recorded again.
 
 ## Read-only and blinded monitoring
 
@@ -466,6 +512,29 @@ nodus --progress-only watch      # both, and progress messages hidden: bars, cou
   timings or resource usage. Keep outcome-bearing information out of those for a blinded run.
 - Both read-only modes also refuse writing progress (`nodus progress`, `nodus.progress()`,
   `steps()`, `track()`), so a monitor started with them cannot append records by mistake.
+
+### The blinded view
+
+For a blinded project, `progress-only` is not enough. `nodus blinded` (or `nodus.blinded_view()`)
+is an **allowlist** instead. It shows only:
+
+- an opaque id;
+- neutral liveness: `not started`, `alive` or `not alive`;
+- timestamps;
+- numeric progress counters;
+- resource use.
+
+```bash
+nodus blinded -p trial            # or --json
+```
+
+It never shows names, commands, arguments, environments, paths, tags, states, exit codes,
+evidence, progress messages, step names, logs or outcomes. `not alive` does not say how anything
+ended.
+
+It reads only four kinds of file: `public.json`, `shim.json`, `usage.json`, and the numbers in
+`progress.jsonl`. It never opens the index, job output or outcome records. It changes nothing: no
+admission, no launch, no progress write, no acknowledgement, and no write of any kind.
 
 ## How it works (short version)
 

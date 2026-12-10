@@ -155,6 +155,14 @@ def read_cgroup_stats(cg: str | None) -> dict | None:
     return out
 
 
+def read_json(path: str):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def write_json_atomic(path: str, obj: dict, mode: int = 0o644) -> None:
     tmp = f"{path}.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
@@ -430,12 +438,14 @@ _BAD = {"failed", "failure", "error", "errored", "crashed", "aborted", "killed",
 
 
 def _cpu_rss(pid: int):
-    """(cpu seconds incl. waited-for children, rss bytes) of one process, or None."""
+    """(own cpu seconds, rss bytes) of one process, or None. Children's time (cutime/cstime) is
+    left out: children are sampled on their own, so a parent and a child observed separately are
+    never counted twice."""
     try:
         with open(f"/proc/{pid}/stat", "rb") as f:
             rest = f.read().rsplit(b")", 1)[1].split()
         tck = os.sysconf("SC_CLK_TCK")
-        return sum(int(x) for x in rest[11:15]) / tck, int(rest[21]) * os.sysconf("SC_PAGE_SIZE")
+        return (int(rest[11]) + int(rest[12])) / tck, int(rest[21]) * os.sysconf("SC_PAGE_SIZE")
     except (OSError, IndexError, ValueError):
         return None
 
@@ -606,9 +616,16 @@ class ProgressSource:
             self.emitter.emit(self._from_match(found))
 
 
-def completion_record(cfg: dict | None, started_at: float) -> dict | None:
-    """Read an external completion record (JSON) the process or its tooling writes. Recognised:
-    an exit code (0 = succeeded) or a status word; *cfg['map']* can point at other fields."""
+_CHECKPOINT = {"checkpoint", "checkpointed", "preempted", "capped", "suspended", "paused", "stopped", "timeout",
+               "timed_out", "walltime"}
+_RETRY = {"retry", "retrying", "requeued", "requeue", "pending_retry"}
+
+
+def completion_record(cfg: dict | None, started_at: float, attempt_id: str | None = None) -> dict | None:
+    """Read the owning system's completion record (JSON) for this attempt. Its outcome is one of
+    ``completed`` (exit code 0 or a success status), ``failed``, ``checkpoint`` (stopped to be
+    resumed), ``retry`` (its owner will run it again), or None when the record says nothing usable.
+    A record older than the process, or naming another attempt, is not this attempt's."""
     if not cfg:
         return None
     path, mapping = cfg["path"], cfg.get("map") or {}
@@ -627,29 +644,84 @@ def completion_record(cfg: dict | None, started_at: float) -> dict | None:
     except (OSError, ValueError):
         out["why"] = "not readable JSON"
         return out
+    if not isinstance(rec, dict):
+        out["why"] = "not a JSON object"
+        return out
+    if attempt_id is not None and "attempt_id" in mapping:
+        got = dig(rec, mapping["attempt_id"])
+        if str(got) != str(attempt_id):
+            out["why"] = f"it is for attempt {got!r}, not {attempt_id!r}"
+            return out
     code = dig(rec, mapping["exit_code"]) if "exit_code" in mapping else next(
-        (rec.get(k) for k in ("exit_code", "returncode", "exitcode", "rc") if isinstance(rec, dict) and k in rec), None)
+        (rec.get(k) for k in ("exit_code", "returncode", "exitcode", "rc") if k in rec), None)
     status = dig(rec, mapping.get("status", "status"))
     out.update(exit_code=code if isinstance(code, int) and not isinstance(code, bool) else None,
                status=str(status) if status is not None else None)
-    if out["exit_code"] is not None:
-        out["outcome"] = "succeeded" if out["exit_code"] == 0 else "failed"
-    elif out["status"] and out["status"].lower() in _OK:
-        out["outcome"] = "succeeded"
-    elif out["status"] and out["status"].lower() in _BAD:
+    word = (out["status"] or "").strip().lower()
+    if word in _CHECKPOINT:
+        out["outcome"] = "checkpoint"
+    elif word in _RETRY:
+        out["outcome"] = "retry"
+    elif word in _OK:
+        out["outcome"] = "completed"
+    elif word in _BAD:
         out["outcome"] = "failed"
+    elif out["exit_code"] is not None:
+        out["outcome"] = "completed" if out["exit_code"] == 0 else "failed"
     else:
         out["why"] = "no exit code or known status in it"
     return out
+
+
+def event_id(key: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(key.encode()).hexdigest()[:20]
+
+
+def emit_event(home: str, key: str, record: dict) -> str | None:
+    """Append a local notification once per *key*, if notifications are enabled for the store.
+    The id is derived from the key, and the file is created exclusively, so any number of
+    writers, retries and restarts produce one event. Returns the id when it was written now."""
+    cfg = read_json(os.path.join(home, "notify.json")) or {}
+    if not cfg.get("enabled") or os.environ.get("NODUS_READ_ONLY") or os.environ.get("NODUS_PROGRESS_ONLY"):
+        return None
+    blind = record.get("project") in (cfg.get("blinded_projects") or [])
+    if blind:  # neutral facts only
+        record = {k: record[k] for k in ("kind", "opaque", "t", "project") if k in record}
+        record["kind"] = "activity.ended" if record.get("kind", "").endswith("ended") else None
+        if not record["kind"]:
+            return None
+    # unique across stores, and not reversible to a job number (the key space is small)
+    eid = event_id(f"{(read_json(os.path.join(home, 'store.json')) or {}).get('store_id', '')}:{key}")
+    d = os.path.join(home, "events")
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(d, eid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return None
+    except OSError:
+        return None
+    try:
+        os.write(fd, (json.dumps(dict(record, id=eid, t=record.get("t") or round(time.time(), 3),
+                                      **({} if blind else {"key": key})),
+                                 sort_keys=True) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return eid
 
 
 class Watcher:
     """Watch mode: observe a process nodus did not start, until it ends, and record what is known.
 
     Strictly passive: no signal, no change of priority, affinity, limits or environment, for the
-    process or its descendants. Its outcome comes only from explicit evidence configured by the
-    user (a completion record, a success check); a process that just disappears ends ``unknown``.
+    process or its descendants, and no admission tick when it ends (observation never starts
+    anything). Its outcome comes only from the owning system's completion record; a process that
+    just disappears only ends the observation.
     """
+
+    SAMPLE_EVERY = 2.0
 
     def __init__(self, adir: str, launch: dict):
         self.adir, self.launch = adir, launch
@@ -658,7 +730,13 @@ class Watcher:
         self.pid, self.start = int(a["pid"]), a.get("starttime")
         self.me = os.getpid()
         self.stop_req: str | None = None
-        self.cpu_s, self.max_rss, self.last_sample = 0.0, 0, 0.0
+        self.seen_cpu: dict[str, float] = {}  # "pid:start" -> last own cpu seconds sampled
+        self.rss, self.max_rss, self.last_sample, self.samples = 0, 0, 0.0, 0
+        self.excluded: set[str] = set()
+        # adir = <home>/jobs/<id>/attempts/<n>
+        self.home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(adir))))
+        self.job_id = int(os.path.basename(os.path.dirname(os.path.dirname(adir))))
+        self.attempt = int(os.path.basename(adir))
 
     def _on_stop(self, signum, frame) -> None:
         self.stop_req = signal.Signals(signum).name
@@ -666,33 +744,78 @@ class Watcher:
     def _alive(self) -> bool:
         return is_alive(self.pid, self.start)
 
-    def _sample(self) -> None:
+    def _other_roots(self) -> set[tuple[int, int]]:
+        """Processes other observations watch: their subtrees are theirs, not counted here."""
+        roots = read_json(os.path.join(self.home, "observed.json")) or {}
+        mine = f"{self.pid}:{self.start}"
+        out = set()
+        for key in roots:
+            if key != mine:
+                p, _, st = key.partition(":")
+                try:
+                    out.add((int(p), int(st)))
+                except ValueError:
+                    pass
+        return out
+
+    def _tree(self) -> list[tuple[int, int]]:
+        """The observed process and its live descendants, minus subtrees other observations own."""
+        others = self._other_roots()
+        kids: dict[int, list[tuple[int, int]]] = {}
+        for name in os.listdir("/proc"):
+            if name.isdigit():
+                st = proc_stat(int(name))
+                if st is not None and st[4] not in ("Z", "X"):
+                    kids.setdefault(st[0], []).append((int(name), st[3]))
+        out, stack = [], [(self.pid, self.start)]
+        while stack:
+            pid, st = stack.pop()
+            out.append((pid, st))
+            for c in kids.get(pid, ()):
+                if c in others:  # another observation owns this subtree, its whole lifetime included
+                    self.excluded.add(f"{c[0]}:{c[1]}")
+                    sub = [c]
+                    while sub:
+                        x = sub.pop()
+                        self.seen_cpu.pop(f"{x[0]}:{x[1]}", None)
+                        sub.extend(kids.get(x[0], ()))
+                    continue
+                stack.append(c)
+        return out
+
+    def _sample(self, force: bool = False) -> None:
         now = time.monotonic()
-        if now - self.last_sample < 5:
+        if not force and now - self.last_sample < self.SAMPLE_EVERY:
             return
         self.last_sample = now
-        cpu, rss = 0.0, 0
-        tree = [(self.pid, self.start)] + descendants(self.pid) if self._alive() else []
-        for pid, _ in tree:  # read only
+        if not self._alive():
+            return
+        rss = 0
+        for pid, st in self._tree():  # read only
             r = _cpu_rss(pid)
-            if r:
-                cpu, rss = cpu + r[0], rss + r[1]
-        if cpu:
-            self.cpu_s, self.max_rss = max(self.cpu_s, cpu), max(self.max_rss, rss)
+            if r and starttime(pid) == st:
+                self.seen_cpu[f"{pid}:{st}"] = max(self.seen_cpu.get(f"{pid}:{st}", 0.0), r[0])
+                rss += r[1]
+        self.samples += 1
+        self.rss, self.max_rss = rss, max(self.max_rss, rss)
+        self._write_usage(final=False)
 
-    def _check(self) -> dict | None:
-        cmd = self.a.get("check")
-        if not cmd:
-            return None
+    def usage(self) -> dict:
+        ok = bool(self.samples)
+        return {"cpu_s": round(sum(self.seen_cpu.values()), 3) if ok else None, "rss_bytes": self.rss if ok else None,
+                "max_rss_kb": self.max_rss // 1024 if ok else None, "processes_seen": len(self.seen_cpu),
+                "samples": self.samples, "interval_s": self.SAMPLE_EVERY,
+                "accounting": "unavailable" if not self.samples else "partial",
+                "why": "sampled from /proc: processes shorter than the interval and CPU after the last sample "
+                       "are missed" if self.samples else "the process could not be sampled",
+                "excluded_observed": sorted(self.excluded)}
+
+    def _write_usage(self, final: bool) -> None:
         try:
-            r = subprocess.run(["/bin/sh", "-c", cmd], cwd=self.launch.get("cwd") or "/", stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=600)
-            out = (r.stdout + r.stderr).decode(errors="replace")
-            return {"cmd": cmd, "exit_code": r.returncode, "output": out[-2000:]}
-        except subprocess.TimeoutExpired:
-            return {"cmd": cmd, "exit_code": None, "output": "the check did not finish within 10 minutes"}
-        except OSError as e:
-            return {"cmd": cmd, "exit_code": None, "output": f"{type(e).__name__}: {e}"}
+            write_json_atomic(os.path.join(self.adir, "usage.json"),
+                              dict(self.usage(), sampled_at=round(time.time(), 3), final=final))
+        except OSError:
+            pass
 
     def run(self) -> int:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -715,7 +838,8 @@ class Watcher:
         write_json_atomic(os.path.join(self.adir, "shim.json"), {
             "schema": SCHEMA, "boot_id": boot_id(), "hostname": socket.gethostname(), "adopted": True,
             "observed": True, "shim": {"pid": self.me, "starttime": starttime(self.me)},
-            "job": {"pid": self.pid, "starttime": self.start, "pgid": st[1] if st else None},
+            "job": {"pid": self.pid, "starttime": self.start, "pgid": st[1] if st else None,
+                    "ppid": st[0] if st else a.get("ppid")},
             "cgroup": None, "subreaper": False, "started_at": started_at,
         })
         source = None
@@ -739,8 +863,11 @@ class Watcher:
                     poller.register(pidfd, select.POLLIN)
             except OSError:
                 pidfd = None
+        if seen:
+            self._sample(force=True)
         while seen:
             if self.stop_req:
+                self._write_usage(final=False)
                 return 0  # stop watching; the process is not touched, and no outcome is recorded
             if pidfd is None and not self._alive():
                 break
@@ -748,28 +875,33 @@ class Watcher:
             if source:
                 source.scan()
             if poller is not None:
-                if poller.poll(1000):
+                if poller.poll(500):
                     break
             else:
-                time.sleep(1)
+                time.sleep(0.5)
         ended_at = time.time()
         if pidfd is not None:
             os.close(pidfd)
         if source:
             source.scan()
         time.sleep(0.5)  # let a completion record written at exit land
-        comp = completion_record(a.get("completion"), started_at)
-        check = self._check()
+        comp = completion_record(a.get("completion"), started_at, a.get("external_attempt"))
+        usage = self.usage()
+        self._write_usage(final=True)
         write_json_atomic(os.path.join(self.adir, "exit.json"), {
             "schema": SCHEMA, "status": "observed_ended", "adopted": True, "observed": True,
             "exit_code": None, "signal": None, "termination": "exit", "seen_alive": seen,
             "same_boot": same_boot, "started_at": started_at, "ended_at": ended_at,
-            "wall_s": round(ended_at - started_at, 6),
-            "observed_usage": {"cpu_s": round(self.cpu_s, 3), "max_rss_kb": self.max_rss // 1024},
-            "completion": comp, "check": check,
+            "wall_s": round(ended_at - started_at, 6), "observed_usage": usage, "completion": comp,
         })
-        _run_on_exit(self.launch)
-        return 0
+        base = {"job": self.job_id, "attempt": self.attempt, "project": a.get("project"),
+                "opaque": a.get("opaque"), "t": round(ended_at, 3)}
+        emit_event(self.home, f"obs:{self.job_id}:{self.attempt}:ended",
+                   dict(base, kind="observation.ended", pid=self.pid))
+        if comp and comp.get("outcome"):
+            emit_event(self.home, f"job:{self.job_id}:{self.attempt}:{comp['outcome']}",
+                       dict(base, kind=f"job.{comp['outcome']}", evidence=comp.get("path")))
+        return 0  # no admission tick: observation never starts other work
 
 
 def _decode(status: int):
