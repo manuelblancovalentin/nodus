@@ -69,7 +69,7 @@ def tick(store, max_rounds: int = 1000) -> dict:
                 if verdict is False:
                     node = C.parse(cond)
                     kind = "dependency_failed" if C.blames_failure(node, lookup) else "skipped"
-                    why = "condition can no longer be met: " + C.explain(node, lookup)
+                    why = "condition can no longer be met: " + C.explain(node, lookup, label=store.label)
                     store.add_event(jid, kind, reason=why)
                     ruled_out.append(jid)
                 elif r["parent"] is not None and not _flow_has_room(store, r["parent"], room):

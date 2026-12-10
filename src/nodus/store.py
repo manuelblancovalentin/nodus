@@ -231,6 +231,64 @@ class Store:
     def add_event(self, job_id: int, type_: str, **data) -> None:
         append_jsonl(os.path.join(self.job_dir(job_id), "events.jsonl"), {"t": time.time(), "type": type_, **data})
 
+    # ------------------------------------------------------------------ references
+    def resolve_ref(self, ref: str, project: str | None) -> list[int]:
+        """Job references, as accepted everywhere a job id is::
+
+            12                    job 12
+            prep                  latest top-level job named 'prep' in *project*
+            wsbmr::prep           ... in project 'wsbmr'
+            sweep/train           task(s) 'train' of the latest flow named 'sweep'
+                                  (a matrix group name means all of its members)
+            wsbmr::sweep/train    ... in project 'wsbmr'
+            12/train              tasks of flow 12
+
+        Raises StoreError with a helpful message when nothing matches.
+        """
+        ref = ref.strip()
+        if ref.isdigit():
+            if not self.exists(int(ref)):
+                raise StoreError(f"no such job: {ref}")
+            return [int(ref)]
+        proj, sep, rest = ref.rpartition("::")
+        proj = proj if sep else project
+        if sep and not proj:
+            raise StoreError(f"empty project in {ref!r}")
+        where = f" in project {proj!r}" if proj else ""
+        if "/" in rest:
+            flow_ref, task = rest.split("/", 1)
+            if flow_ref.isdigit():
+                row = self.db.execute("SELECT id FROM jobs WHERE id=? AND kind='flow'", (int(flow_ref),)).fetchone()
+            else:
+                q = "SELECT id FROM jobs WHERE kind='flow' AND name=?" + (" AND project=?" if proj else "")
+                row = self.db.execute(q + " ORDER BY id DESC LIMIT 1",
+                                      (flow_ref, proj) if proj else (flow_ref,)).fetchone()
+            if not row:
+                raise StoreError(f"no flow named {flow_ref!r}{where}")
+            ids = [r["id"] for r in self.db.execute("SELECT id, key FROM jobs WHERE parent=? ORDER BY id", (row["id"],))
+                   if r["key"] == task or (r["key"] or "").split("[", 1)[0] == task]
+            if not ids:
+                raise StoreError(f"flow {flow_ref!r} has no task {task!r}")
+            return ids
+        q = "SELECT id FROM jobs WHERE parent IS NULL AND name=?" + (" AND project=?" if proj else "")
+        row = self.db.execute(q + " ORDER BY id DESC LIMIT 1", (rest, proj) if proj else (rest,)).fetchone()
+        if not row:
+            hint = ""
+            if proj:
+                other = self.db.execute("SELECT project FROM jobs WHERE parent IS NULL AND name=? ORDER BY id DESC LIMIT 1",
+                                        (rest,)).fetchone()
+                if other:
+                    hint = f" (there is one in project {other['project']!r}: use {other['project']}::{rest})"
+            raise StoreError(f"no job named {rest!r}{where}{hint}")
+        return [row["id"]]
+
+    def label(self, job_id: int) -> str:
+        """Short human label for a job: its name (or flow/task key) and id."""
+        r = self.db.execute("SELECT name, parent, key FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not r or not (r["name"] or r["key"]):
+            return str(job_id)
+        return f"{r['name'] or r['key']}#{job_id}"
+
     def children(self, flow_id: int) -> list[int]:
         return [r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (flow_id,))]
 

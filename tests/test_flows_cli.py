@@ -98,7 +98,7 @@ def test_flow_failure_propagates(store):
 
 @pytest.mark.parametrize("text,msg", [
     ('[[task]]\nname="a"\ncmd="x"\nafter=["b"]\n[[task]]\nname="b"\ncmd="y"\nafter=["a"]', "cycle"),
-    ('[[task]]\nname="a"\ncmd="x"\nafter=["nope"]', "unknown task"),
+    ('[[task]]\nname="a"\ncmd="x"\nafter=["nope"]', "neither a task of this flow"),
     ('[[task]]\nname="a"\ncmd="x"\n[[task]]\nname="a"\ncmd="y"', "duplicate"),
     ('[[task]]\nname="a"\ncmd="x"\nwhen="ok(a)"', "itself"),
     ('[[task]]\nname="a"', "no cmd"),
