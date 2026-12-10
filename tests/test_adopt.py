@@ -309,16 +309,21 @@ def test_dry_run_and_scan(store, spawn, tmp_path):
     r = run_cli("adopt", str(pid), "-n", "dry", "-p", "ad", "--dry-run", home=store.home, check=True)
     assert "would observe" in r.stdout and "nothing (it will end as unknown)" in r.stdout
     assert store.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
-    rows = {x["pid"]: x for x in json.loads(run_cli("adopt", "--scan", "--json", home=store.home, check=True).stdout)}
+    # under a CI runner the workloads sit in its .service cgroup, which the default scan hides
+    every = ["--all"] if open("/proc/self/cgroup").read().strip().endswith(".service") else []
+
+    def scan():
+        out = run_cli("adopt", "--scan", "--json", *every, home=store.home, check=True).stdout
+        return {x["pid"]: x for x in json.loads(out)}
+
+    rows = scan()
     assert pid in rows or python_of(pid) in rows
     w, _ = spawn("while true; do sleep 1; done", log="w.log")
     wait_for(lambda: proc.descendants(w))
-    rows = {x["pid"]: x for x in json.loads(run_cli("adopt", "--scan", "--json", home=store.home, check=True).stdout)}
-    assert rows[w]["waiting"] is True
+    assert scan()[w]["waiting"] is True
     out = run_cli("adopt", str(pid), "-n", "real", "-p", "ad", home=store.home)
     assert out.returncode == 0 and "never signals it" in out.stdout, out.stderr
-    rows = json.loads(run_cli("adopt", "--scan", "--json", home=store.home, check=True).stdout)
-    assert pid not in [x["pid"] for x in rows]  # observed now
+    assert pid not in scan()  # observed now
 
 
 def test_python_api(home, spawn):
