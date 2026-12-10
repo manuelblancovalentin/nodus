@@ -40,6 +40,10 @@ def _cleanup(h: str) -> None:
     st.refresh_active()
     active = [r["id"] for r in st.db.execute("SELECT id FROM jobs WHERE kind='task' AND state IN "
                                              "('starting','running','stopping','running_unsupervised')")]
+    observed = [j for j in active if st.spec(j).get("observed")]
+    if observed:  # never signalled: stop watching (the test's own workloads are killed by the test)
+        api.unobserve(observed, st)
+        active = [j for j in active if j not in observed]
     if active:
         api.cancel(active, st)
         try:

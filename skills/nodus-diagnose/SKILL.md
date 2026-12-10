@@ -29,7 +29,13 @@ nodus tree JOB                 # neighbours: what it waits on, what waits on it
 | `cancelled` | someone ran `nodus cancel` | `events` in `show --json` records when. |
 | `lost` | the supervisor vanished without an exit record (reboot, OOM-killed shim) | Check the logs for how far it got. Then `nodus rerun JOB`, or record the truth: `nodus resolve --as failed --note "..." JOB`. |
 | `unknown` | the evidence is contradictory or incomplete | Read the evidence lines. Never assume success. A rerun is refused until it is resolved (it may still be running). Resolve only with real proof, such as output files or the process being gone. |
-| `running_unsupervised` | the job's processes live on but the supervisor is gone | `nodus cancel JOB` still stops them (verified by PID and start time). |
+| `running_unsupervised` | the job's processes live on but the supervisor is gone | `nodus cancel JOB` still stops them (verified by PID and start time). For an *observed* job (see below) its watcher stopped: `nodus adopt PID --job JOB` watches it again. |
+
+**Observed jobs** (`show` says `observed`: adopted with `nodus adopt`) belong to whoever started
+them. nodus never signals them; `cancel` and `rerun` refuse, and you must not stop them either.
+They end `unknown` when the process disappears without a configured completion record or
+success check: that is not a failure, the outcome is just not known. Check the outputs, then
+`nodus resolve`, or tell the user.
 
 States marked with `*` in `ls` were resolved by hand with `nodus resolve`.
 

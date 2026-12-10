@@ -88,6 +88,8 @@ def tick(store, max_rounds: int = 1000) -> dict:
             for r in rows:
                 jid = r["id"]
                 spec = store.spec(jid)
+                if spec.get("observed"):  # never run by nodus: `nodus adopt` starts its watchers
+                    continue
                 cond = spec.get("when")
                 if cond:
                     req = store.pending_rerun(jid)

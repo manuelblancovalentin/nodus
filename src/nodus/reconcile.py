@@ -62,7 +62,36 @@ def from_exit(ex: dict, cancel_requested: bool) -> Verdict:
     return v
 
 
+def _observed(ex: dict) -> Verdict:
+    """An observed process ended. Only explicit evidence (a completion record, a success check)
+    decides between succeeded and failed; disappearing alone establishes nothing (unknown)."""
+    if not ex.get("seen_alive", True):
+        base = ("the observed process was already gone when watching started"
+                + ("" if ex.get("same_boot", True) else " (the host rebooted)"))
+    else:
+        base = "the observed process ended"
+    comp, chk = ex.get("completion") or {}, ex.get("check")
+    if comp.get("outcome"):
+        how = f"exit code {comp['exit_code']}" if comp.get("exit_code") is not None else f"status {comp.get('status')!r}"
+        st = S.SUCCEEDED if comp["outcome"] == "succeeded" else S.FAILED
+        return Verdict(st, [f"{base}; its completion record {comp['path']} says {how}"], "exit", ex)
+    if chk:
+        tail = (chk.get("output") or "").strip().splitlines()[-3:]
+        if chk.get("exit_code") == 0:
+            return Verdict(S.SUCCEEDED, [f"{base}; its success check passed: {chk['cmd']}"], "exit", ex)
+        how = f"exit {chk['exit_code']}" if chk.get("exit_code") is not None else "did not run"
+        return Verdict(S.FAILED, [f"{base}; its success check failed ({how}): {chk['cmd']}",
+                                  *[f"  {x}" for x in tail]], "exit", ex)
+    ev = [f"{base}; nodus cannot see its exit code (it did not start it), so ending is not success"]
+    if comp:
+        ev.append(f"completion record {comp.get('path')}: {comp.get('why') or 'no outcome'}")
+    ev.append("no evidence of the outcome: record it with `nodus resolve JOB --as succeeded` (or failed)")
+    return Verdict(S.UNKNOWN, ev, "exit", ex)
+
+
 def _from_exit(ex: dict, cancel_requested: bool) -> Verdict:
+    if ex.get("observed") or ex.get("adopted"):
+        return _observed(ex)
     term = ex.get("termination")
     code, sig = ex.get("exit_code"), ex.get("signal")
     outcome = f"exit code {code}" if sig is None else f"killed by {sig}"
@@ -97,6 +126,9 @@ def attempt_state(adir: str, cancel_requested: bool = False, now: float | None =
 
     if shim is not None:
         if shim.get("boot_id") and boot and shim["boot_id"] != boot:
+            if shim.get("observed"):  # its end was not seen: no outcome is established
+                return Verdict(S.UNKNOWN, ["host rebooted while the process was observed; how it ended is unknown"],
+                               "reboot", shim=shim)
             return Verdict(S.LOST, ["host rebooted since the attempt started (boot_id changed)"], "reboot", shim=shim)
         s = shim["shim"]
         if proc.is_alive(s["pid"], s.get("starttime")):
@@ -111,8 +143,14 @@ def attempt_state(adir: str, cancel_requested: bool = False, now: float | None =
         populated = _cgroup_populated(shim.get("cgroup")) if tier == "systemd" else None
         if job_alive or populated:
             ev = ["supervisor died without an exit record"]
+            if shim.get("observed"):
+                ev = ["not watched: the watcher stopped (the observed process was not touched)",
+                      f"observed pid {j['pid']} still alive; `nodus adopt {j['pid']} --job JOB` watches it again"]
             ev.append(f"job pid {j['pid']} still alive" if job_alive else "job's cgroup still has processes")
             return Verdict(S.RUNNING_UNSUPERVISED, ev, shim=shim)
+        if shim.get("observed"):
+            return Verdict(S.UNKNOWN, ["the observed process ended while nobody watched it; its outcome is unknown"],
+                           "unwatched", shim=shim)
         return Verdict(S.LOST, ["supervisor died without an exit record; job processes are gone"], "supervisor_died", shim=shim)
 
     # No shim.json yet: the attempt is starting, or failed before the shim could record itself.

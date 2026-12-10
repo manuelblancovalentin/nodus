@@ -387,6 +387,53 @@ total over all attempts; `nodus stats` (by project, flow, tag, day, state or nam
 cumulative hours (`CPU-H`, `WALL-H`: every attempt) and the latest-attempt hours. Flows are counted
 through their tasks, never twice.
 
+## Observing processes nodus did not start
+
+Work started before nodus (a `nohup python train.py &` from last week) can be **observed**: it
+shows up as a job in `ls`, `show` and the panel, with its progress, and other jobs can wait for it.
+
+```bash
+nodus adopt --scan                    # your background processes nodus does not know
+nodus adopt 4242 -n train -p vision --success-if 'test -s out/model.pt' --progress-from tqdm
+nodus submit -p vision --after train -- python eval.py     # starts once train succeeds
+```
+
+**nodus never touches an observed process.** It does not signal, cancel, suspend, restart,
+renice, reparent or limit it or its descendants. `cancel` refuses it, from any caller: one job,
+a bulk or project-wide cancel, the panel, Python. `rerun` refuses it too. `nodus unobserve JOB`
+only stops watching. A small watcher runs beside the process and reads `/proc` and files only.
+Observing takes no slots unless you ask for that (`--slots N`, for accounting), and it never takes
+named resources.
+
+- **Identity.** host, boot id, PID and start time. A reused PID is never mistaken for the process,
+  and after a reboot the observation ends `unknown`.
+- **Outcome only from evidence.** nodus cannot see the exit code of a process it did not start,
+  so a process that disappears is **not** a success. It ends `unknown` (record the outcome with
+  `nodus resolve`), unless you configure evidence:
+  - `--completion-file done.json`: a JSON record written when it finishes, with `exit_code` /
+    `returncode` (0 means succeeded) or `status` (`succeeded`, `completed`, `ok`… / `failed`,
+    `error`…). `--completion-map status=result.state` points at other fields. A record older than
+    the process is ignored.
+  - `--success-if CMD`: a shell command run in its directory when it ends; exit 0 means succeeded.
+- **Progress from what it already writes**, without changing it:
+  - `--progress-from tqdm`: tqdm bars in its log;
+  - `--progress-regex 'epoch (?P<done>\d+)/(?P<total>\d+)'`: lines in its log;
+  - `--progress-file state.json`: a JSON snapshot it rewrites;
+  - `--progress-file events.jsonl`: append-only JSON events.
+
+  With `--progress-map done=state.epoch,total=cfg.epochs,step=phase` you map its field names
+  (dotted paths) to nodus' own: `progress`, `percent`, `done`, `total`, `step`, `message`,
+  `steps`. The log is its stdout when that is a file, or `--log FILE`.
+- **Attempts.** Each observed PID is an attempt of the job. After a resume from a checkpoint under
+  a new PID, run `nodus adopt NEW_PID --job JOB`. The same command watches a process again after
+  its watcher stopped (`show` says `running_unsupervised`). Earlier attempts stay in the history.
+- **Relationships.** `--after JOB` and `--after-start JOB` record what the process followed, or
+  what it runs alongside (a watcher or evaluator of another job). A job that waits on observed or
+  running jobs with progress shows an inherited start ETA (`~12m` in the panel, `expected` in
+  `show`).
+
+`--dry-run` shows what would be recorded. `adopt` is refused in read-only mode.
+
 ## Read-only and blinded monitoring
 
 Ordinary inspection (`ls`, `show`, `tree`, `stats`, `wait`, the panel) also runs admission, so it
@@ -405,7 +452,12 @@ nodus --progress-only watch      # both, and progress messages hidden: bars, cou
 - **No logs** is for blinded experiments: `nodus logs` refuses, and the panel's log tab never
   opens the file, including on its automatic refreshes. States, exit codes and evidence are still
   shown.
-- **Progress only** also hides progress messages (free text, which can carry results).
+- **Progress only** also hides progress messages (free text, which can carry results). It does
+  **not** hide commands and their arguments, job, flow, step and milestone names, tags, working
+  directories, states, exit codes, evidence lines (which can quote the output of a success check),
+  timings or resource usage. Keep outcome-bearing information out of those for a blinded run.
+- Both read-only modes also refuse writing progress (`nodus progress`, `nodus.progress()`,
+  `steps()`, `track()`), so a monitor started with them cannot append records by mistake.
 
 ## How it works (short version)
 
@@ -504,13 +556,15 @@ lazily loaded.
    - slot pools and priorities;
    - named resources (GPUs, licences, boards) with device allocation and time windows;
    - progress and milestones reported by jobs, with bars and ETAs;
+   - observing processes started outside nodus (`adopt`), strictly read-only;
    - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `archive`,
-     `slots`, `priority`, `resource`, `progress`, `resolve`, `stats`, `doctor`;
+     `slots`, `priority`, `resource`, `progress`, `resolve`, `stats`, `doctor`, `adopt`,
+     `unobserve`;
    - the live monitor panel (`nodus watch`).
 2. **Next:**
    - shared resources across users (a cooperative calendar and lease files);
-   - adopting processes started outside nodus;
-   - budgets.
+   - budgets;
+   - events and notifications (completion, failure, stalls, deadlines), passive by default.
 3. **Then:**
    - Slurm and SSH backends.
 

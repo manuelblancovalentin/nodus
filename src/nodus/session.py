@@ -413,6 +413,12 @@ class Job(int):
 
         return api.rerun(int(self), self.store, ignore_condition=ignore_condition)["state"]
 
+    def unobserve(self) -> str:
+        """Stop observing (an adopted job); the process is not touched."""
+        from . import api
+
+        return api.unobserve([int(self)], self.store)[0][1]
+
     @property
     def log_path(self) -> str | None:
         atts = self.store.attempts(int(self))
@@ -477,6 +483,27 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
         priority=opts.get("priority", 0), slots=opts.get("slots", 1), needs=opts.get("needs"),
         within_window=bool(opts.get("within_window", False)),
     )
+    return Job(jid, ctx.store)
+
+
+def adopt(pid: int, *, job=None, name: str | None = None, when=None, after=None, project: str | None = None,
+          scope: str | None = None, check: str | None = None, completion_file: str | None = None,
+          completion_map: str | None = None, log: str | None = None, progress_from: str | None = None,
+          progress_regex: str | None = None, progress_file: str | None = None, progress_format: str | None = None,
+          progress_map: str | None = None, slots: int = 0, tags=()) -> Job:
+    """Observe a running process nodus did not start, as a job (see ``nodus adopt --help``).
+    nodus never signals or changes it. *job*: add it as the next attempt of an observed job."""
+    from .adoption import adopt as _adopt
+    from .adoption import check_completion, check_progress
+
+    ctx = current()
+    afters = after if isinstance(after, (list, tuple)) else ([] if after is None else [after])
+    jid = _adopt(ctx.store, int(pid), job=int(job) if job is not None else None,
+                 project=project or ctx.project, scope=scope if scope is not None else ctx.scope, name=name,
+                 tags=tags, when=_when_list(when), after=[("ok", _ref(a)) for a in afters], check=check,
+                 completion=check_completion(completion_file, completion_map), log=log,
+                 progress=check_progress(progress_from, progress_regex, progress_file, progress_format, progress_map),
+                 tier=ctx.defaults.get("tier"), slots=slots)
     return Job(jid, ctx.store)
 
 

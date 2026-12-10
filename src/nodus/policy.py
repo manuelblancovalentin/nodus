@@ -11,6 +11,11 @@ API) honours them, including commands it runs itself:
   command or by the panel's refreshes. For blinded experiments.
 * ``--progress-only`` / ``NODUS_PROGRESS_ONLY=1``: both of the above, and progress *messages*
   (free text, which can carry results) are hidden; bars, counts and milestone names remain.
+  Not hidden: commands and their arguments, job, flow, milestone and step names, tags, working
+  directories, states, exit codes and evidence lines (which can quote a success check's output),
+  timings and resource usage. Anything outcome-bearing must stay out of those.
+
+Read-only (and so progress-only) also refuses writing progress records, from the CLI or Python.
 """
 
 from __future__ import annotations

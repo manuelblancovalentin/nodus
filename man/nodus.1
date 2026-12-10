@@ -70,6 +70,9 @@ Never open a job's output, in any command or in the panel (for blinded experimen
 .TP
 .B \-\-progress\-only
 Both of the above, and progress messages are hidden (bars, counts and milestone names remain).
+Still shown: commands and arguments, job, step and milestone names, tags, directories, states,
+exit codes, evidence (which can quote a success check's output), timings and usage.
+Both read-only modes refuse writing progress records.
 .SH ISOLATION TIERS
 .TP
 .B systemd
@@ -359,6 +362,65 @@ hold, unless
 It runs with the requester's environment; the differences from the submission are recorded and
 shown by
 .BR show .
+.SS "adopt PID [options]" "adopt \-\-scan [REGEX] [\-\-all]"
+Observe a running process that nodus did not start, as a job: it shows in
+.BR ls ,
+.B show
+and the panel, and other jobs can wait for it.
+nodus never signals, cancels, suspends, restarts, renices, reparents or limits it or its
+descendants:
+.B cancel
+refuses it (for single, bulk and project\-wide cancels alike),
+.B rerun
+refuses it, and
+.B unobserve
+only stops watching. It takes no slots unless
+.BI \-\-slots " N"
+is given, and no resources. Its identity is host, boot id, PID and start time.
+.IP
+Its outcome comes only from explicit evidence; a process that disappears ends
+.BR unknown ,
+never succeeded.
+.BI \-\-completion\-file " FILE"
+reads a JSON record (exit_code or returncode, 0 = succeeded; or status) newer than the process;
+.BI \-\-completion\-map " exit_code=PATH,status=PATH"
+locates those fields.
+.BI \-\-success\-if " CMD"
+runs a shell command in its directory when it ends (exit 0 = succeeded).
+.IP
+Progress:
+.B \-\-progress\-from tqdm
+or
+.BI \-\-progress\-regex " RE"
+(groups done/total, pct or frac) read its log
+.RB ( \-\-log
+or its stdout);
+.BI \-\-progress\-file " FILE"
+reads a JSON snapshot or JSONL events
+.RB ( \-\-progress\-format ),
+with
+.BI \-\-progress\-map " FIELD=PATH,..."
+mapping its fields (dotted paths) to progress, percent, done, total, step, message, steps.
+.IP
+.BI \-\-job " JOB"
+adds the PID as the next attempt of an observed job (a run resumed under a new PID, or the same
+process watched again).
+.BR \-\-after ,
+.B \-\-after\-any
+and
+.B \-\-after\-start
+record relationships;
+.BR \-p ,
+.BR \-n ,
+.BR \-s ,
+.B \-t
+as for submit.
+.B \-\-dry\-run
+shows what would be recorded;
+.B \-\-scan
+lists your processes nodus does not know.
+.SS "unobserve JOB..."
+Stop observing; the process is not touched and the job ends unknown unless it had ended already.
 .SS "resolve \-\-as {failed,succeeded} [\-\-note TEXT] JOB"
 Record what really happened to a
 .B lost
@@ -522,6 +584,7 @@ nodus submit \-\-when 'ok(train) && after("02:00")' \-\- python heavy.py
 nodus submit < sweep.toml
 nodus logs \-f train
 nodus cancel @vision/sweep/train
+nodus adopt 4242 \-n old\-train \-\-success\-if 'test \-s model.pt' \-\-progress\-from tqdm
 nodus
 .fi
 .SH SEE ALSO

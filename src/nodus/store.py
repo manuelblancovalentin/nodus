@@ -99,7 +99,7 @@ def attempt_usage(adir: str) -> dict:
     elif ru:
         cpu = ru.get("user_s", 0) + ru.get("sys_s", 0)
     else:
-        cpu = (ex.get("observed") or {}).get("cpu_s")
+        cpu = (ex.get("observed_usage") or {}).get("cpu_s")
     wall = ex.get("wall_s")
     if wall is None and ex.get("started_at") and ex.get("ended_at"):
         wall = ex["ended_at"] - ex["started_at"]
@@ -481,6 +481,11 @@ class Store:
         if cancel and v.state == S.LOST and v.termination == "supervisor_died":
             v.state, v.termination = S.CANCELLED, "cancelled"
             v.evidence = v.evidence + ["cancelled by user while unsupervised"]
+        if spec.get("observed") and any(e["type"] == "unobserved" and e.get("attempt") == n for e in events) \
+                and v.state in S.LAUNCHED:
+            v.state = S.UNKNOWN
+            v.evidence = ["observation removed by user; the process was not touched and its outcome is unknown"]
+            v.termination = "unobserved"
         out.update(state=v.state, attempt=n, evidence=v.evidence, termination=v.termination)
         for e in events:  # resource windows that closed on this attempt
             if e.get("attempt") != n:
@@ -502,7 +507,9 @@ class Store:
             out["cpu_s"], out["cpu_source"] = cg["job_cpu_s"], "cgroup"
         elif ru:
             out["cpu_s"], out["cpu_source"] = ru.get("user_s", 0) + ru.get("sys_s", 0), "rusage"
-        out["maxrss_kb"] = ru.get("maxrss_kb")
+        elif (ex.get("observed_usage") or {}).get("cpu_s"):  # adopted: sampled while it ran
+            out["cpu_s"], out["cpu_source"] = ex["observed_usage"]["cpu_s"], "observed"
+        out["maxrss_kb"] = ru.get("maxrss_kb") or (ex.get("observed_usage") or {}).get("max_rss_kb")
         out["memory_peak_bytes"] = cg.get("memory_peak_bytes")
         res = [e for e in events if e["type"] == "resolved" and e.get("attempt") == n]
         if res and v.state in S.RESOLVABLE:

@@ -73,7 +73,10 @@ def job_processes(store, jid: int) -> list[dict]:
     shim_pid = shim["shim"]["pid"]
     job_pid = shim["job"]["pid"]
     pids: list[int] = []
-    if intent.get("tier") == "systemd" and shim.get("cgroup"):
+    if shim.get("adopted"):  # observed: the process and what it started (shown, never owned)
+        if proc.is_alive(job_pid, shim["job"].get("starttime")):
+            pids = [job_pid] + [p for p, _ in proc.descendants(job_pid)]
+    elif intent.get("tier") == "systemd" and shim.get("cgroup"):
         pids = _cgroup_pids(shim["cgroup"])
     else:
         if proc.is_alive(shim_pid, shim["shim"].get("starttime")):

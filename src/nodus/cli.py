@@ -328,6 +328,18 @@ def cmd_show(args) -> int:
     q = store.db.execute("SELECT queue FROM jobs WHERE id=?", (jid,)).fetchone()
     if q and q["queue"]:
         p(f"  queued     {q['queue']}")
+    if st["state"] == S.WAITING and kind == "job":
+        from . import milestones as MS
+
+        soon = MS.start_eta(store, jid, time.time())
+        if soon:
+            p(f"  expected   can start in ~{fmt_duration(soon)} (when what it waits on ends, from their progress)")
+    if spec.get("observed"):
+        obs = spec.get("observe") or {}
+        how = [f"completion record {obs['completion']['path']}" if obs.get("completion") else "",
+               f"success check {obs['check']!r}" if obs.get("check") else ""]
+        p(f"  observed   not started by nodus; never signalled. Outcome from: "
+          f"{', '.join(x for x in how if x) or 'nothing configured (it ends as unknown)'}")
     p(f"  submitted  {fmt_time(spec['created'])}")
     if st.get("started"):
         p(f"  started    {fmt_time(st['started'])}")
@@ -364,6 +376,9 @@ def cmd_show(args) -> int:
         u = attempt_usage(a["dir"])
         use = f"  cpu {_hours(u['cpu_s'])}  wall {_hours(u['wall_s'])}" if u["final"] else ""
         why = f"  ({i['origin']}, env: {i.get('env_source')})" if i.get("origin") else ""
+        if i.get("observed"):
+            o = i["observed"]
+            why = f"  (observed pid {o['pid']} on {o.get('hostname')}, start {o.get('starttime')})"
         p(f"  attempt {a['attempt']}  {fmt_time(i.get('t'))}  {tier}  {outcome}{use}{why}")
     for e in store.events(jid):
         if e["type"] == "rerun_requested":
@@ -710,6 +725,106 @@ def cmd_progress(args) -> int:
     return 0
 
 
+def _short_path(p: str | None) -> str:
+    home = os.path.expanduser("~")
+    return "~" + p[len(home):] if p and (p == home or p.startswith(home + "/")) else (p or "?")
+
+
+def cmd_adopt(args) -> int:
+    """Adopt a running process as a job, or list the processes that could be adopted."""
+    from . import adoption as A
+    from .jobspec import SubmitError
+
+    store = _store(args)
+    if args.scan is not None:
+        if args.pid is not None:
+            return die("give a PID to adopt, or --scan to list candidates, not both")
+        try:
+            procs = A.scan(store, args.scan or None, everything=args.all)
+        except re.error as e:
+            return die(f"--scan: bad pattern: {e}")
+        if args.json:
+            keys = ("pid", "ppid", "depth", "started_at", "cpu_s", "cwd", "argv", "stdout", "stderr", "waiting")
+            print(json.dumps([{k: p.get(k) for k in keys} for p in procs], indent=1))
+            return 0
+        if not procs:
+            print("nothing to adopt: no unmanaged background processes" + ("" if args.all else " (--all shows every process)"))
+            return 0
+        now = time.time()
+        print(f"{'PID':<12} {'AGE':>7} {'CPU':>7}  COMMAND")
+        for p in procs:
+            pid = "  " * p["depth"] + str(p["pid"])
+            cmd = " ".join(p["argv"])
+            note = "  [waiting: a script that only waits]" if p["waiting"] else ""
+            print(f"{pid:<12} {fmt_duration(now - p['started_at']):>7} {fmt_duration(p['cpu_s']):>7}  "
+                  f"{cmd[:110]}{' …' if len(cmd) > 110 else ''}{note}")
+            if p["depth"] == 0 or p["cwd"] != procs[0]["cwd"]:
+                extra = f"in {_short_path(p['cwd'])}"
+                logs = A.logs_of(p)
+                if logs:
+                    extra += " · log " + _short_path(logs[0])
+                print(f"{'':<12} {'':>7} {'':>7}  \033[2m{extra}\033[0m" if _use_color() else f"{'':<29}{extra}")
+        print("\nadopt with: nodus adopt PID -n NAME [--after JOB] [--success-if CMD] [--progress-from tqdm]")
+        return 0
+    if args.pid is None:
+        return die("give the PID of a running process to adopt (nodus adopt --scan lists candidates)")
+    try:
+        job = _one(store, args.job) if args.job else None
+        progress = A.check_progress(args.progress_from, args.progress_regex, args.progress_file,
+                                    args.progress_format, args.progress_map)
+        completion = A.check_completion(args.completion_file, args.completion_map)
+        after = [("ok", a) for a in args.after] + [("done", a) for a in args.after_any] + \
+                [("started", a) for a in args.after_start]
+        res = A.adopt(store, args.pid, job=job, project=args.project, scope=args.scope, name=args.name,
+                      tags=args.tag, when=args.when, after=after, check=args.success_if, completion=completion,
+                      log=args.log, progress=progress, tier=args.tier, slots=args.slots, dry_run=args.dry_run)
+    except (A.AdoptError, SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
+        return die(str(e))
+    if args.dry_run:
+        sp, a = res["spec"], res["attempt"]
+        if args.json:
+            print(json.dumps(res, indent=1, default=str))
+            return 0
+        where = (f"as {store.path(sp['project'], sp['scope'], sp['name'] or str(a['pid']))}" if res["new_job"]
+                 else f"as the next attempt of {store.ref_of(job)}")
+        print(f"would observe {a['pid']} {where}\n"
+              f"  command: {' '.join(a['argv'])}\n  in: {a['cwd']}\n"
+              f"  identity: host {a['hostname']}, boot {a['boot_id'][:8]}, pid {a['pid']}, start {a['starttime']}\n"
+              f"  log: {a['log'] or 'none found (stdout is ' + str(a['output']) + ')'}\n"
+              f"  outcome from: " + (", ".join(x for x in (
+                  f"completion record {a['completion']['path']}" if a.get("completion") else "",
+                  f"success check {a['check']!r}" if a.get("check") else "") if x)
+                  or "nothing (it will end as unknown)") + "\n"
+              f"  progress: {(a['progress'] or {}).get('kind') or 'none'}"
+              + (f"\n  after: {sp['when']}" if res["new_job"] and sp.get("when") else ""))
+        return 0
+    jid = res
+    st = store.refresh(jid)
+    if args.json:
+        print(json.dumps({"id": jid, "ref": store.ref_of(jid), "state": st["state"], "attempt": st["attempt"]}))
+        return 0
+    print(f"observing {args.pid} as {store.ref_of(jid)} (job {jid}, attempt {st['attempt']}) {paint(st['state'])}")
+    obs = store.spec(jid).get("observe") or {}
+    if not (obs.get("check") or obs.get("completion")):
+        print("  no --success-if or --completion-file: when it ends it will show as unknown "
+              "(nodus cannot see its exit code); record the outcome with `nodus resolve`")
+    print("  nodus never signals it: `nodus cancel` refuses, `nodus unobserve` only stops watching")
+    return 0
+
+
+def cmd_unobserve(args) -> int:
+    from .api import unobserve
+
+    store = _store(args)
+    try:
+        ids = _resolve(store, args.ids)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    for jid, msg in unobserve(ids, store):
+        print(f"{store.label(jid)}: {msg}")
+    return 0
+
+
 def cmd_priority(args) -> int:
     from .api import set_priority
 
@@ -1030,6 +1145,65 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--steps", nargs="+", metavar="NAME", help="declare the milestones up front, in order")
     sp.add_argument("--job", metavar="JOB", help="report for this job instead of the one we are running in")
     sp.set_defaults(func=cmd_progress)
+
+    sp = sub.add_parser(
+        "adopt", help="observe a running process nodus did not start, as a job (or --scan for candidates)",
+        description="Observe a running process as a job: it shows in ls/show/the panel with its progress, and other "
+        "jobs can wait for it (--after it). nodus never signals, cancels, restarts or changes it: `cancel` refuses, "
+        "`unobserve` only stops watching. nodus cannot see the exit code of a process it did not start, so its "
+        "outcome comes from explicit evidence: --completion-file (a JSON record with an exit code or status) or "
+        "--success-if (a shell command run in its directory when it ends; exit 0 = succeeded). Without either, "
+        "it ends as unknown (then: nodus resolve JOB --as succeeded). After a resume from a checkpoint under a "
+        "new PID, add it to the same job: nodus adopt NEW_PID --job JOB.\n\n"
+        "  nodus adopt --scan                       # your background processes nodus does not know\n"
+        "  nodus adopt 4242 -n train -p vision --success-if 'test -s out/model.pt' --progress-from tqdm\n"
+        "  nodus adopt 4242 -n train --progress-file run/state.json --progress-map done=epoch,total=epochs\n"
+        "  nodus adopt 5151 --job @vision/train     # the resumed run",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp.add_argument("pid", nargs="?", type=int, help="process to observe (one of yours)")
+    sp.add_argument("--scan", nargs="?", const="", metavar="REGEX",
+                    help="list your processes nodus does not know (optionally only commands matching REGEX)")
+    sp.add_argument("--all", action="store_true", help="--scan: every process, not just likely background work")
+    sp.add_argument("--job", metavar="JOB", help="add this PID as the next attempt of an observed job (a resumed run)")
+    sp.add_argument("-p", "--project", help="project (default: from the process's directory)")
+    sp.add_argument("-n", "--name", help="job name")
+    sp.add_argument("-s", "--scope", help="namespace inside the project")
+    sp.add_argument("-t", "--tag", action="append", default=[], help="tag (repeatable)")
+    sp.add_argument("--after", action="append", default=[], metavar="JOB",
+                    help="it was started after JOB succeeded (recorded for the graph; repeatable)")
+    sp.add_argument("--after-any", action="append", default=[], metavar="JOB", help="it was started after JOB ended")
+    sp.add_argument("--after-start", action="append", default=[], metavar="JOB",
+                    help="it runs alongside JOB (e.g. it watches or evaluates JOB's output)")
+    sp.add_argument("--when", action="append", default=[], metavar="COND", help="a fuller condition, for the graph")
+    sp.add_argument("--success-if", metavar="CMD",
+                    help="shell command run in its directory when it ends; exit 0 = succeeded "
+                         "(e.g. 'test -s out/model.pt' or \"grep -q 'Done' train.log\")")
+    sp.add_argument("--completion-file", metavar="FILE",
+                    help="JSON record written when it finishes: exit_code/returncode (0 = succeeded) or status "
+                         "(succeeded/completed/ok, failed/error...); must be newer than the process")
+    sp.add_argument("--completion-map", metavar="FIELD=PATH,...",
+                    help="where the exit_code and/or status are in that record, e.g. status=result.state")
+    sp.add_argument("--log", metavar="FILE", help="the file it writes its output to (default: its stdout, if a file)")
+    sp.add_argument("--progress-from", choices=["tqdm"], help="read progress bars printed by tqdm in its log")
+    sp.add_argument("--progress-regex", metavar="RE",
+                    help="read progress from its log: groups (?P<done>)/(?P<total>), (?P<pct>) or (?P<frac>); "
+                         "optional (?P<step>) and (?P<message>)")
+    sp.add_argument("--progress-file", metavar="FILE",
+                    help="a progress file it already writes: a JSON snapshot it rewrites, or JSONL events")
+    sp.add_argument("--progress-format", choices=["json", "jsonl"], help="default: from the extension (.jsonl: events)")
+    sp.add_argument("--progress-map", metavar="FIELD=PATH,...",
+                    help="nodus field = dotted path in its records; fields: progress (0..1), percent, done, total, "
+                         "step, message, steps. E.g. done=state.epoch,total=config.epochs,step=phase")
+    sp.add_argument("--slots", type=int, default=0, metavar="N",
+                    help="count it as using N slots of its pools (default 0: observing takes no slots)")
+    sp.add_argument("--tier", choices=["auto", "systemd", "detached"], help="where the watcher runs (default: auto)")
+    sp.add_argument("--dry-run", action="store_true", help="show what would be recorded, observe nothing")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_adopt)
+
+    sp = sub.add_parser("unobserve", help="stop observing processes adopted with `nodus adopt` (they are not touched)")
+    sp.add_argument("ids", nargs="+", metavar="JOB")
+    sp.set_defaults(func=cmd_unobserve)
 
     sp = sub.add_parser("priority", help="change the priority of waiting jobs (higher starts first)")
     sp.add_argument("priority", type=int, metavar="N")

@@ -399,15 +399,377 @@ class Shim:
         return code if code is not None else 1
 
     def _run_on_exit(self) -> None:
-        """Start the admission tick (detached) so dependents of this job can start."""
-        cmd = self.launch.get("on_exit")
-        if not cmd:
+        _run_on_exit(self.launch)
+
+
+def _run_on_exit(launch: dict) -> None:
+    """Start the admission tick (detached) so dependents of this job can start."""
+    cmd = launch.get("on_exit")
+    if not cmd:
+        return
+    try:
+        subprocess.Popen(cmd, cwd="/", start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    except OSError:
+        pass  # every nodus command also ticks; this is only the fast path
+
+
+# --------------------------------------------------------------------------- watch mode (observed)
+#
+# `nodus adopt` observes a process nodus did not start. The watcher below never signals, stops,
+# renices, reparents or otherwise touches that process or its descendants: it only reads /proc and
+# files. When asked to stop (unobserve, a unit stop, shutdown) it simply stops watching.
+
+
+_SCALE = {"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
+# tqdm: "desc:  45%|████▌     | 45/100 [00:10<00:12, 4.5it/s]" (counts may be scaled: 1.2k/10k)
+_TQDM = r"(?:([^\r\n|]*?):\s*)?(\d{1,3})%\|[^\r\n|]*\|\s*(\d+(?:\.\d+)?)([kMGT]?)/(\d+(?:\.\d+)?)([kMGT]?)"
+PROGRESS_FIELDS = ("progress", "percent", "done", "total", "step", "message", "steps")
+_OK = {"succeeded", "success", "successful", "ok", "completed", "complete", "done", "finished", "passed"}
+_BAD = {"failed", "failure", "error", "errored", "crashed", "aborted", "killed", "cancelled", "canceled"}
+
+
+def _cpu_rss(pid: int):
+    """(cpu seconds incl. waited-for children, rss bytes) of one process, or None."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            rest = f.read().rsplit(b")", 1)[1].split()
+        tck = os.sysconf("SC_CLK_TCK")
+        return sum(int(x) for x in rest[11:15]) / tck, int(rest[21]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def dig(obj, path: str):
+    """``a.b.0.c`` in nested dicts/lists, or None."""
+    for part in path.split("."):
+        if isinstance(obj, dict) and part in obj:
+            obj = obj[part]
+        elif isinstance(obj, list) and part.isdigit() and int(part) < len(obj):
+            obj = obj[int(part)]
+        else:
+            return None
+    return obj
+
+
+def map_record(rec, mapping: dict | None) -> dict | None:
+    """An external progress record -> a nodus progress event. *mapping*: {nodus field: dotted path
+    in the record}; without one the record must use nodus' own field names. ``percent`` (0..100) is
+    turned into ``progress`` (0..1)."""
+    if not isinstance(rec, dict):
+        return None
+    mapping = mapping or {k: k for k in PROGRESS_FIELDS}
+    ev: dict = {}
+    for field, path in mapping.items():
+        v = dig(rec, path)
+        if v is None or isinstance(v, bool):
+            continue
+        if field in ("progress", "percent", "done", "total"):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                continue
+        elif field in ("step", "message"):
+            v = str(v)[:200]
+        elif field == "steps" and not isinstance(v, list):
+            continue
+        ev[field] = v
+    if "percent" in ev:
+        ev["progress"] = ev.pop("percent") / 100
+    return ev or None
+
+
+class _Emitter:
+    def __init__(self, out: str):
+        self.out, self.last = out, None
+
+    def emit(self, ev: dict | None) -> None:
+        if not ev or ev == self.last:
             return
+        self.last = ev
+        line = json.dumps(dict(ev, t=round(time.time(), 3)), sort_keys=True) + "\n"
         try:
-            subprocess.Popen(cmd, cwd="/", start_new_session=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+            fd = os.open(self.out, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            try:
+                os.write(fd, line.encode())
+            finally:
+                os.close(fd)
         except OSError:
-            pass  # every nodus command also ticks; this is only the fast path
+            pass
+
+
+class _Tail:
+    """New bytes of a file, robust to truncation and replacement (rotation, atomic rewrite)."""
+
+    def __init__(self, path: str, from_end: bool):
+        self.path, self.off, self.ino = path, 0, None
+        if from_end:
+            try:
+                st = os.stat(path)
+                self.off, self.ino = max(0, st.st_size - 65536), st.st_ino
+            except OSError:
+                pass
+
+    def read(self, limit: int = 1 << 20) -> str:
+        try:
+            st = os.stat(self.path)
+            if (self.ino is not None and st.st_ino != self.ino) or st.st_size < self.off:
+                self.off = 0
+            self.ino = st.st_ino
+            if st.st_size <= self.off:
+                return ""
+            with open(self.path, "rb") as f:
+                if st.st_size - self.off > limit:  # far behind: only the recent part matters
+                    self.off = st.st_size - min(limit, 65536)
+                f.seek(self.off)
+                data = f.read(st.st_size - self.off)
+        except OSError:
+            return ""
+        self.off += len(data)
+        return data.decode(errors="replace")
+
+
+class ProgressSource:
+    """Progress the observed process already produces, read without changing it:
+
+    * ``tqdm`` / ``regex``: progress printed in its log (the last match counts);
+    * ``json``: a snapshot file it rewrites (atomically or not: unparsable reads are skipped);
+    * ``jsonl``: an append-only file of events, every line mapped.
+    """
+
+    def __init__(self, cfg: dict, logs: list[str], out: str):
+        import re
+
+        self.kind = cfg.get("kind")
+        self.mapping = cfg.get("map")
+        self.emitter = _Emitter(out)
+        self.partial = ""
+        if self.kind in ("tqdm", "regex"):
+            self.rx = re.compile(_TQDM if self.kind == "tqdm" else cfg["regex"])
+            self.tails = [_Tail(p, from_end=True) for p in logs]
+        elif self.kind == "jsonl":
+            self.tails = [_Tail(cfg["path"], from_end=False)]
+        elif self.kind == "json":
+            self.path, self.sig = cfg["path"], None
+        else:
+            raise ValueError(f"unknown progress source {self.kind!r}")
+
+    def _from_match(self, m) -> dict | None:
+        if self.kind == "tqdm":
+            desc, pct, d, ds, t, ts = m.groups()
+            ev = {"done": float(d) * _SCALE[ds], "total": float(t) * _SCALE[ts]}
+            if not ev["total"]:
+                ev = {"progress": int(pct) / 100}
+            if desc and desc.strip():
+                ev["message"] = desc.strip()[:200]
+            return ev
+        g = {k: v for k, v in m.groupdict().items() if v is not None}
+        if not m.groupdict():
+            vals = [x for x in m.groups() if x is not None]
+            g = {"done": vals[0], "total": vals[1]} if len(vals) >= 2 else ({"percent": vals[0]} if vals else {})
+        if "pct" in g:
+            g["percent"] = g.pop("pct")
+        if "frac" in g:
+            g["progress"] = g.pop("frac")
+        return map_record(g, None)
+
+    def scan(self) -> None:
+        if self.kind == "json":
+            try:
+                st = os.stat(self.path)
+                sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+                if sig == self.sig:
+                    return
+                with open(self.path) as f:
+                    rec = json.load(f)
+                self.sig = sig
+            except (OSError, ValueError):
+                return  # absent or caught mid-write: next time
+            self.emitter.emit(map_record(rec, self.mapping))
+            return
+        if self.kind == "jsonl":
+            text = self.partial + self.tails[0].read()
+            lines = text.split("\n")
+            self.partial = lines.pop()[-65536:]
+            for line in lines:
+                try:
+                    self.emitter.emit(map_record(json.loads(line), self.mapping))
+                except ValueError:
+                    continue
+            return
+        found = None
+        for t in self.tails:
+            text = t.read()
+            for m in self.rx.finditer(text):  # a line still being rewritten (\r) counts too
+                found = m
+        if found is not None:
+            self.emitter.emit(self._from_match(found))
+
+
+def completion_record(cfg: dict | None, started_at: float) -> dict | None:
+    """Read an external completion record (JSON) the process or its tooling writes. Recognised:
+    an exit code (0 = succeeded) or a status word; *cfg['map']* can point at other fields."""
+    if not cfg:
+        return None
+    path, mapping = cfg["path"], cfg.get("map") or {}
+    out: dict = {"path": path, "outcome": None}
+    try:
+        st = os.stat(path)
+    except OSError:
+        out["why"] = "not found"
+        return out
+    if st.st_mtime < started_at - 2:
+        out["why"] = "older than the process (left by an earlier run)"
+        return out
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        out["why"] = "not readable JSON"
+        return out
+    code = dig(rec, mapping["exit_code"]) if "exit_code" in mapping else next(
+        (rec.get(k) for k in ("exit_code", "returncode", "exitcode", "rc") if isinstance(rec, dict) and k in rec), None)
+    status = dig(rec, mapping.get("status", "status"))
+    out.update(exit_code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+               status=str(status) if status is not None else None)
+    if out["exit_code"] is not None:
+        out["outcome"] = "succeeded" if out["exit_code"] == 0 else "failed"
+    elif out["status"] and out["status"].lower() in _OK:
+        out["outcome"] = "succeeded"
+    elif out["status"] and out["status"].lower() in _BAD:
+        out["outcome"] = "failed"
+    else:
+        out["why"] = "no exit code or known status in it"
+    return out
+
+
+class Watcher:
+    """Watch mode: observe a process nodus did not start, until it ends, and record what is known.
+
+    Strictly passive: no signal, no change of priority, affinity, limits or environment, for the
+    process or its descendants. Its outcome comes only from explicit evidence configured by the
+    user (a completion record, a success check); a process that just disappears ends ``unknown``.
+    """
+
+    def __init__(self, adir: str, launch: dict):
+        self.adir, self.launch = adir, launch
+        a = launch["adopt"]
+        self.a = a
+        self.pid, self.start = int(a["pid"]), a.get("starttime")
+        self.me = os.getpid()
+        self.stop_req: str | None = None
+        self.cpu_s, self.max_rss, self.last_sample = 0.0, 0, 0.0
+
+    def _on_stop(self, signum, frame) -> None:
+        self.stop_req = signal.Signals(signum).name
+
+    def _alive(self) -> bool:
+        return is_alive(self.pid, self.start)
+
+    def _sample(self) -> None:
+        now = time.monotonic()
+        if now - self.last_sample < 5:
+            return
+        self.last_sample = now
+        cpu, rss = 0.0, 0
+        tree = [(self.pid, self.start)] + descendants(self.pid) if self._alive() else []
+        for pid, _ in tree:  # read only
+            r = _cpu_rss(pid)
+            if r:
+                cpu, rss = cpu + r[0], rss + r[1]
+        if cpu:
+            self.cpu_s, self.max_rss = max(self.cpu_s, cpu), max(self.max_rss, rss)
+
+    def _check(self) -> dict | None:
+        cmd = self.a.get("check")
+        if not cmd:
+            return None
+        try:
+            r = subprocess.run(["/bin/sh", "-c", cmd], cwd=self.launch.get("cwd") or "/", stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=600)
+            out = (r.stdout + r.stderr).decode(errors="replace")
+            return {"cmd": cmd, "exit_code": r.returncode, "output": out[-2000:]}
+        except subprocess.TimeoutExpired:
+            return {"cmd": cmd, "exit_code": None, "output": "the check did not finish within 10 minutes"}
+        except OSError as e:
+            return {"cmd": cmd, "exit_code": None, "output": f"{type(e).__name__}: {e}"}
+
+    def run(self) -> int:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, self._on_stop)
+        a = self.a
+        started_at = a.get("started_at") or time.time()
+        log = os.path.join(self.adir, self.launch.get("log", "output.log"))
+        if not os.path.lexists(log):
+            if a.get("log"):
+                try:
+                    os.symlink(a["log"], log)
+                except OSError:
+                    pass
+            else:
+                _append(log, f"nodus: observed process {self.pid}; its output goes to "
+                             f"{a.get('output') or 'somewhere nodus cannot read'}, not to a file nodus can show\n")
+        same_boot = not a.get("boot_id") or a["boot_id"] == boot_id()
+        seen = same_boot and self._alive()
+        st = proc_stat(self.pid) if seen else None
+        write_json_atomic(os.path.join(self.adir, "shim.json"), {
+            "schema": SCHEMA, "boot_id": boot_id(), "hostname": socket.gethostname(), "adopted": True,
+            "observed": True, "shim": {"pid": self.me, "starttime": starttime(self.me)},
+            "job": {"pid": self.pid, "starttime": self.start, "pgid": st[1] if st else None},
+            "cgroup": None, "subreaper": False, "started_at": started_at,
+        })
+        source = None
+        if a.get("progress"):
+            try:
+                source = ProgressSource(a["progress"], a.get("logs") or [], os.path.join(self.adir, "progress.jsonl"))
+            except Exception:  # noqa: BLE001 - a bad source must not stop the watching
+                source = None
+
+        import select
+
+        poller, pidfd = None, None
+        if seen and hasattr(os, "pidfd_open"):
+            try:
+                pidfd = os.pidfd_open(self.pid)  # a read-only handle: it can only tell us it ended
+                if starttime(self.pid) != self.start:  # the PID was reused in between
+                    os.close(pidfd)
+                    pidfd, seen = None, False
+                else:
+                    poller = select.poll()
+                    poller.register(pidfd, select.POLLIN)
+            except OSError:
+                pidfd = None
+        while seen:
+            if self.stop_req:
+                return 0  # stop watching; the process is not touched, and no outcome is recorded
+            if pidfd is None and not self._alive():
+                break
+            self._sample()
+            if source:
+                source.scan()
+            if poller is not None:
+                if poller.poll(1000):
+                    break
+            else:
+                time.sleep(1)
+        ended_at = time.time()
+        if pidfd is not None:
+            os.close(pidfd)
+        if source:
+            source.scan()
+        time.sleep(0.5)  # let a completion record written at exit land
+        comp = completion_record(a.get("completion"), started_at)
+        check = self._check()
+        write_json_atomic(os.path.join(self.adir, "exit.json"), {
+            "schema": SCHEMA, "status": "observed_ended", "adopted": True, "observed": True,
+            "exit_code": None, "signal": None, "termination": "exit", "seen_alive": seen,
+            "same_boot": same_boot, "started_at": started_at, "ended_at": ended_at,
+            "wall_s": round(ended_at - started_at, 6),
+            "observed_usage": {"cpu_s": round(self.cpu_s, 3), "max_rss_kb": self.max_rss // 1024},
+            "completion": comp, "check": check,
+        })
+        _run_on_exit(self.launch)
+        return 0
 
 
 def _decode(status: int):
@@ -437,7 +799,12 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: _shim.py <attempt_dir>", file=sys.stderr)
         return 2
-    return Shim(argv[1]).run()
+    adir = argv[1]
+    with open(os.path.join(adir, "launch.json")) as f:
+        launch = json.load(f)
+    if launch.get("adopt"):
+        return Watcher(adir, launch).run()
+    return Shim(adir).run()
 
 
 if __name__ == "__main__":

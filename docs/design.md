@@ -246,6 +246,48 @@ samples, from the cgroup in Tier A and from `/proc` in Tier B.
 Archiving is an `archived`/`unarchived` event in the job's log, mirrored in the index's `archived`
 column; `ls` and the panel skip archived jobs. Nothing is deleted.
 
+## Observed processes (`adopt`)
+
+An observed job records a process nodus did not start. Each observation is an attempt whose
+`launch.json` carries an `adopt` record:
+- identity: pid, start time, boot id, hostname;
+- the outcome evidence configured;
+- the progress source.
+
+The shim runs in **watch mode** for it: a stdlib loop that holds a pidfd (or polls `/proc`) and
+samples CPU and RSS of the process and its descendants. It also feeds the progress source into the
+attempt's `progress.jsonl`:
+- the log, through tqdm or a regex;
+- a JSON snapshot, re-read when its inode, size or mtime changes;
+- JSONL, tailed with truncation and rotation handled.
+
+When the process ends, the watcher reads the completion record and runs the success check. Then it
+writes `exit.json` with `status: observed_ended`, `exit_code: null`, and the evidence.
+
+Invariants:
+- **Never acted on.** The watcher has no code path that signals or modifies the process. In the
+  API, `cancel` skips observed jobs for every caller, `_kill_unsupervised` refuses them, `rerun`
+  raises, and the tick never admits them. `unobserve` stops only the watcher: its unit, or its own
+  verified PID. A SIGTERM to the watcher ends the watching without recording an outcome.
+- **No inferred success.** The reconcile verdict is `succeeded` or `failed` only from a completion
+  record (newer than the process) or a success check. Everything else is `unknown`: the process
+  vanishing, a reboot, an unwatched end, a removed observation. Dependents of an `unknown` job
+  keep waiting.
+- **No ownership.** `managed()` (what `adopt --scan` excludes) lists only the observed PID, not its
+  descendants. Observed jobs take 0 slots unless `--slots` asks for it, and no resources.
+- **Logical job vs attempts.** `adopt PID --job JOB` appends an attempt. It is accepted when the
+  job is not being watched, or to re-watch the same (pid, start time) after the watcher died.
+
+The acceptance tests (`tests/test_adopt.py`) run a sentinel process with a child. Both record
+every catchable signal and keep heartbeats. The tests snapshot nice, scheduling policy, affinity,
+limits, environment, cgroup, process group and session, and OOM score, before and after every
+nodus operation:
+- API, bulk and project-wide cancel;
+- every CLI command;
+- ticks and reindex;
+- the panel's actions and its shutdown;
+- a stopped watcher, a reopened store, re-watching and unobserving.
+
 ## Known limitations (0.2.0a)
 
 - **Tier B:**
@@ -256,4 +298,6 @@ column; `ls` and the panel skip archived jobs. Nothing is deleted.
 - Resources are per store (per user); there is no cross-user coordination yet.
 - Windows use local time; a window that crosses a DST change is computed on wall-clock times.
 - Flows can't be rerun as a whole yet; rerun individual tasks.
+- An observed process's exit code is unknowable; outcomes need a completion record or a check.
+  Observation is local to the host it runs on.
 - `ls` and ticks re-evaluate every non-terminal job. That is fine for thousands, untested beyond.

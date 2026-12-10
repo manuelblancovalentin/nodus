@@ -115,6 +115,8 @@ def _cgroup_populated(path: str | None) -> bool:
 def _kill_unsupervised(adir: str, intent: dict, shim: dict | None, grace: float) -> str:
     """Stop a job whose supervisor is gone. Only the job's own cgroup or verified processes."""
     grace = min(grace, 10.0)
+    if shim and shim.get("observed"):  # never: an observed process is not nodus' to stop
+        return "not signalled: an observed process"
     if intent.get("tier") == "systemd" and intent.get("unit"):
         unit = intent["unit"]
         _systemctl("kill", "--kill-whom=all", "--signal=SIGTERM", unit)
@@ -156,6 +158,10 @@ def cancel(job_ids, store=None) -> list[tuple[int, str]]:
     out = []
     for jid in job_ids:
         spec = st.spec(jid)
+        if spec.get("observed"):  # every caller (CLI, panel, bulk, project-wide) ends up here
+            out.append((jid, "not cancelled: an observed process belongs to whoever started it; nodus never "
+                             "signals it (`nodus unobserve` stops watching it)"))
+            continue
         if spec.get("kind") == "flow":
             st.add_event(jid, "cancel_requested")
             kids = st.children(jid)
@@ -233,6 +239,9 @@ def rerun(job_id: int, store=None, env: dict | None = None, ignore_condition: bo
     policy.guard("rerun")
     st = _store(store)
     spec = st.spec(job_id)
+    if spec.get("observed"):
+        raise ValueError(f"job {job_id} observes a process nodus did not start; nodus never runs or restarts it. "
+                         f"To follow a resumed run: nodus adopt NEW_PID --job {job_id}")
     if spec.get("kind") == "flow":
         raise ValueError("rerun a flow's tasks individually (flow rerun comes later)")
     with st.lock():
@@ -304,7 +313,8 @@ def archive(job_ids, store=None, undo: bool = False) -> list[tuple[int, str]]:
     out = []
     for jid in job_ids:
         cur = st.refresh(jid)
-        if not undo and cur["state"] not in S.TERMINAL:
+        settled = cur["state"] in S.TERMINAL or (cur["state"] == S.UNKNOWN and st.spec(jid).get("observed"))
+        if not undo and not settled:
             out.append((jid, f"not archived: still {cur['state']}"))
             continue
         st.add_event(jid, "unarchived" if undo else "archived")
@@ -337,4 +347,40 @@ def set_priority(job_ids, priority: int, store=None) -> list[tuple[int, str]]:
         else:
             out.append((jid, f"priority {priority}" if n else f"not changed: {st.refresh(jid)['state']}"))
     tick(st)
+    return out
+
+
+def unobserve(job_ids, store=None) -> list[tuple[int, str]]:
+    """Stop observing: stop the watcher of each observed job and record it. The process itself is
+    never touched; the job keeps its history and ends ``unknown`` (unless it had already ended)."""
+    from . import policy
+
+    policy.guard("unobserve")
+    st = _store(store)
+    out = []
+    for jid in job_ids:
+        spec = st.spec(jid)
+        if not spec.get("observed"):
+            out.append((jid, "not an observed job (use cancel)"))
+            continue
+        cur = st.refresh(jid, spec)
+        if cur["state"] not in S.LAUNCHED:
+            out.append((jid, f"not being observed ({cur['state']})"))
+            continue
+        n = cur["attempt"]
+        adir = st.attempt_dir(jid, n)
+        st.add_event(jid, "unobserved", attempt=n)
+        intent = read_json(os.path.join(adir, "intent.json")) or {}
+        shim = read_json(os.path.join(adir, "shim.json")) or {}
+        if intent.get("tier") == "systemd" and intent.get("unit"):
+            _systemctl("stop", "--no-block", intent["unit"])  # the watcher's unit; the process is not in it
+        else:
+            w = shim.get("shim") or {}
+            if not w:
+                la = read_json(os.path.join(adir, "launcher.json")) or {}
+                w = {"pid": la.get("shim_pid"), "starttime": la.get("shim_starttime")}
+            if w.get("pid"):
+                proc.signal_verified(w["pid"], w.get("starttime"), signal.SIGTERM)  # nodus' own watcher only
+        st.refresh(jid, spec)
+        out.append((jid, "no longer observed (the process was not touched)"))
     return out

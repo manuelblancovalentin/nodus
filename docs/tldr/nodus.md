@@ -48,6 +48,10 @@
 
 `nodus --progress-only watch`
 
+- Observe a process started outside nodus (never signalled; outcome from a check, else unknown):
+
+`nodus adopt {{pid}} -n {{name}} --success-if '{{test -s out.pt}}' --progress-from tqdm`
+
 - Open the live monitor panel:
 
 `nodus`

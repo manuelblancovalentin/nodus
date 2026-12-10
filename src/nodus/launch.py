@@ -90,11 +90,13 @@ def _systemd_cmd(unit: str, adir: str, grace: float, spec: dict) -> list[str]:
 
 
 def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None,
-           alloc: tuple[dict, dict] | None = None) -> int:
+           alloc: tuple[dict, dict] | None = None, observe: dict | None = None) -> int:
     """Create and start a new attempt of *job_id*. Returns the attempt number.
 
     *alloc*: (resource allocation record, environment variables it implies), from admission.
-    intent.json records why the attempt exists (submit or rerun) and whose environment it got."""
+    intent.json records why the attempt exists (submit or rerun) and whose environment it got.
+
+    *observe*: start a watcher of that existing process instead of running anything (nodus adopt)."""
     spec = spec or store.spec(job_id)
     jdir = store.job_dir(job_id)
     env_path = os.path.join(jdir, "env.json")
@@ -115,6 +117,9 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
         env.update(alloc[1])
     tier = choose_tier(spec.get("tier"))
     n, adir = store.new_attempt(job_id)
+    adopt = observe
+    if adopt:  # the watcher needs no environment, and the observed process already has its own
+        env, origin, source = {}, "observe", "none (watcher of an observed process)"
     # always this attempt's own, never inherited from a job that submitted this one
     env = {**env, "NODUS_JOB": str(job_id), "NODUS_ATTEMPT": str(n),
            "NODUS_PROGRESS": os.path.join(adir, "progress.jsonl")}
@@ -123,15 +128,18 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
 
     write_json_atomic(os.path.join(adir, "intent.json"), {
         "t": time.time(), "boot_id": proc.boot_id(), "tier": tier, "unit": unit, "attempt": n,
-        "origin": origin, "env_source": source, **({"rerun_requested_at": req["t"]} if req else {}),
+        "origin": origin, "env_source": source, **({"observed": {k: adopt.get(k) for k in (
+            "pid", "starttime", "boot_id", "hostname", "started_at")}} if adopt else {}), **({"rerun_requested_at": req["t"]} if req else {}),
         **({"alloc": alloc[0]} if alloc else {}),
     })
     write_json_atomic(os.path.join(adir, "launch.json"), {
         "argv": spec["argv"], "cwd": spec.get("cwd"), "grace": grace,
         "time_limit": spec.get("time_limit"), "allow_daemons": spec.get("allow_daemons", False),
         "tier": tier, "log": "output.log", "on_exit": tick_command(store.home),
+        **({"adopt": adopt} if adopt else {}),
     })
-    write_json_atomic(os.path.join(adir, "env.json"), env, mode=0o600)
+    if not adopt:
+        write_json_atomic(os.path.join(adir, "env.json"), env, mode=0o600)
     try:
         os.unlink(env_path)  # the attempt now owns the environment
     except FileNotFoundError:

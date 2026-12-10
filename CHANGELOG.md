@@ -4,6 +4,26 @@
 
 ### Added
 
+- **Observing processes nodus did not start** (`nodus adopt PID`, `nodus.adopt()`).
+  - Strictly observational. nodus never signals, cancels, restarts, renices, reparents or limits
+    the process or its descendants. `cancel` refuses it from every caller (bulk, project-wide,
+    the panel, Python), `rerun` refuses it, and `unobserve` only stops watching. It takes no slots
+    (`--slots N` to count it) and no resources.
+  - Identity is host, boot id, PID and start time.
+  - The outcome comes only from explicit evidence (`--completion-file` with an optional
+    `--completion-map`, or `--success-if`). Disappearing gives `unknown`, never success. So do a
+    reboot and an end that nobody watched.
+  - Progress comes from its log (`--progress-from tqdm`, `--progress-regex`) or from files it
+    already writes (`--progress-file`: a JSON snapshot or JSONL events, with `--progress-map`).
+  - `--job JOB` adds a resumed run (a new PID) as the next attempt, or watches again after the
+    watcher stopped.
+  - `adopt --scan` lists candidates; `--dry-run` shows what would be recorded.
+- **Inherited start ETA:** a waiting job whose dependencies are running with progress shows when it
+  can start (panel `~12m`, `show` `expected`).
+- Read-only and progress-only modes refuse writing progress records (CLI, `progress()`, `steps()`,
+  `track()`). The docs say what progress-only does not hide: commands, names, states, exit codes
+  and evidence.
+
 - **Jobs can be referred to by name everywhere an id is accepted:** conditions, `--after`, flow
   files and every command.
   - Forms: `prep`, `project::prep`, `project::scope::prep`, `flow/task`, `project::flow/task`.

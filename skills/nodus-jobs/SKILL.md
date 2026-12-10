@@ -85,6 +85,16 @@ or `skipped` jobs are refused while their condition is still false (rerun the de
 To look without affecting anything (no admission, no actions): `nodus --read-only ...`. For
 blinded experiments, `--no-logs` (never opens job output) or `--progress-only`.
 
+## Work started outside nodus
+
+`nodus adopt PID` *observes* a process nodus did not start, as a job (see `nodus adopt --help`).
+It is strictly read-only: nodus never signals or changes it, and `cancel` and `rerun` refuse it.
+Give the outcome evidence (`--completion-file FILE` or `--success-if 'test -s out/model.pt'`),
+otherwise it ends `unknown`. Read its progress with `--progress-from tqdm`, `--progress-regex`, or
+`--progress-file state.json --progress-map done=epoch,total=epochs`. `nodus adopt NEW_PID --job
+JOB` adds a resumed run. `nodus unobserve JOB` stops watching. Always `--dry-run` first, and adopt
+only processes the user asked you to.
+
 ## Useful submit options
 
 `--needs gpu=2` (named resources the user defined: `nodus resource` lists them; with devices, the
@@ -107,5 +117,6 @@ job's milestones.
 - Don't wrap the command in `nohup`, `setsid` or `&`; nodus already detaches it.
 - Don't read files under `~/.local/state/nodus` directly; use `show --json` and `logs`.
 - Don't `kill` a job's PID yourself; `nodus cancel` stops the whole tree and records why.
+- Never stop, signal or restart an observed (adopted) process: it is not nodus' or yours.
 - Don't open the panel (`nodus` with no arguments, or `nodus watch`) from an agent: it is
   interactive. Suggest it to the user instead.

@@ -211,14 +211,44 @@ def eta(st: dict | None, frac: float | None, started: float | None, now: float) 
     return elapsed * (1 - frac) / frac
 
 
+def start_eta(store, job_id: int, now: float, reader: Reader | None = None) -> float | None:
+    """Inherited ETA: seconds until a waiting job can start, from the jobs it waits on. Every one of
+    them must have ended or be running with an ETA of its own (from its progress); the latest of
+    those wins. None when that cannot be said (a dependency without progress, or itself waiting)."""
+    from . import states as S
+
+    deps = store.spec(job_id).get("deps") or []
+    worst = None
+    for d in deps:
+        row = store.db.execute("SELECT state, started FROM jobs WHERE id=?", (d["job"],)).fetchone()
+        if row is None:
+            return None
+        if row["state"] in S.TERMINAL:
+            continue
+        if row["state"] not in S.LAUNCHED:
+            return None
+        pg = summary(store, d["job"], row["state"], reader)
+        left = eta(None, pg["fraction"] if pg else None, row["started"], now)
+        if left is None:
+            return None
+        worst = max(worst or 0.0, left)
+    return worst
+
+
 # --------------------------------------------------------------------------- writing
 
 
 def write(path: str | None, ev: dict) -> bool:
-    """Append one event (adds "t"). No path (not running under nodus): does nothing."""
+    """Append one event (adds "t"). No path (not running under nodus): does nothing.
+
+    The one place progress is written (CLI, ``progress()``, ``steps()``, ``track()``): in read-only
+    or progress-only mode it refuses (``policy.ReadOnlyError``) and writes nothing."""
+    from . import policy
+
     path = path or os.environ.get(ENV)
     if not path:
         return False
+    policy.guard("writing progress")
     ev = {k: v for k, v in ev.items() if v is not None}
     ev.setdefault("t", round(time.time(), 3))
     line = (json.dumps(ev, separators=(",", ":")) + "\n").encode()

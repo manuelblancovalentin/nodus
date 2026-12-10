@@ -448,6 +448,10 @@ class NodusApp(App):
             secs = MS.eta(None, pg["fraction"], r["started"], now) if st in S.LAUNCHED else None
             left = Text(fmt_duration(secs) if secs else ("done" if st == S.SUCCEEDED else ""),
                         style="dim" if st == S.SUCCEEDED else "")
+        elif st == S.WAITING and n.kind != "flow":
+            secs = MS.start_eta(self.store, r["id"], now, self.progress)  # inherited from what it waits on
+            if secs:
+                left = Text(f"~{fmt_duration(secs)}", style="dim italic")
         return (dot(st), Text(str(r["id"]), style="dim"), name, shown, prog, left,
                 Text(fmt_duration(elapsed) if elapsed is not None else "-"),
                 Text(f"{cpu_pct:.0f}" if cpu_pct else ("" if st in S.TERMINAL else "-")),

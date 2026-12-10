@@ -15,6 +15,7 @@ description: Conventions for changing the nodus source code itself — module ma
 | `store.py` | Files (the truth), SQLite index (rebuildable), references and scopes, status. |
 | `conditions.py` | Condition language: parse, three-valued evaluation, explain. |
 | `policy.py` | Read-only / no-logs / progress-only modes. Anything that affects execution calls `policy.guard`; anything that opens `output.log` must check `policy.no_logs()`. |
+| `adoption.py` | `nodus adopt`: inspecting, scanning and observing processes nodus did not start. Observed processes are **never** signalled or changed (the shim's watch mode only reads). |
 | `pools.py` | Slot pools: limits file, usage, summary. |
 | `milestones.py` | Progress files: format, incremental reader, milestones, bar rendering. |
 | `registry.py`, `windows.py` | Named resources (capacity, devices) and their time windows. |
@@ -32,6 +33,8 @@ Design notes are in `docs/design.md`; keep them in step with behaviour changes.
   Only `tui.py` imports Textual, so the CLI, the Python API and the shim never pay for it.
 - **States need evidence.** Never report `succeeded` or `failed` without an `exit.json`. When in
   doubt the answer is `lost` or `unknown`, with evidence lines saying why.
+- **Never act on observed processes** (`spec["observed"]`): no signal, cancel, rerun, slot or
+  resource. Their outcome needs explicit evidence; vanishing is `unknown`.
 - **Signal safely.** Only signal a job's own cgroup, or PIDs verified against their recorded start
   time (`signal_verified`). Never signal a bare PID.
 - **Files are the truth.** Write records atomically (`write_json_atomic`). Anything in SQLite must
