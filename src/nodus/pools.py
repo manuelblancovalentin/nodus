@@ -2,7 +2,7 @@
 
 Limits live in ``<store>/limits.json`` (the file is the truth, like everything else)::
 
-    {"slots": {"": 14, "wsbmr": 4}}     # "" = the whole store
+    {"slots": {"": 14, "vision": 4}}     # "" = the whole store
 
 Each job takes ``slots`` units (default 1, 0 = never waits for a slot) from every pool that
 applies to it: the store-wide pool and its project's pool, when those have limits. A job runs

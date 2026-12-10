@@ -20,9 +20,9 @@
 
 `nodus submit < {{path/to/flow.toml}}`
 
-- Allow at most 8 jobs at once and submit an urgent one (higher priority starts first):
+- Define 4 GPUs and run a job on 2 free ones (set in `CUDA_VISIBLE_DEVICES`):
 
-`nodus slots 8 && nodus submit -P {{10}} -n {{name}} -- {{command}}`
+`nodus resource add gpu --devices 0,1,2,3 --env CUDA_VISIBLE_DEVICES && nodus submit --needs gpu=2 -- {{python train.py}}`
 
 - List active jobs of a project:
 

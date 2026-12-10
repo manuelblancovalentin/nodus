@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   priority INTEGER NOT NULL DEFAULT 0,  -- admission order (higher first); spec + 'priority' events
   slots INTEGER NOT NULL DEFAULT 1,     -- units taken from each slot pool while running
   queue TEXT,                           -- why a ready job is still waiting (set by the tick)
+  needs TEXT,                           -- {"gpu": 2}: named resources (JSON, from the spec)
+  alloc TEXT,                           -- what the latest attempt was given (JSON, from intent.json)
   attempts INTEGER NOT NULL DEFAULT 0,
   created REAL NOT NULL,
   started REAL,
@@ -156,7 +158,7 @@ class Store:
             cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
             for col, decl in (("scope", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
                               ("priority", "INTEGER NOT NULL DEFAULT 0"), ("slots", "INTEGER NOT NULL DEFAULT 1"),
-                              ("queue", "TEXT")):
+                              ("queue", "TEXT"), ("needs", "TEXT"), ("alloc", "TEXT")):
                 if col not in cols:  # index created by an older version
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_name ON jobs(project, scope, name)")
@@ -201,12 +203,13 @@ class Store:
         db = self.db
         db.execute(
             "INSERT OR REPLACE INTO jobs(id, kind, parent, key, project, scope, name, tags, cmd, state, created,"
-            " priority, slots) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " priority, slots, needs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (spec["id"], spec.get("kind", "task"), spec.get("parent"), spec.get("key"), spec["project"],
              spec.get("scope") or "",
              spec.get("name"), json.dumps(spec.get("tags", [])), spec.get("display"),
              S.WAITING, spec["created"], int(spec.get("priority") or 0),
-             int(spec["slots"]) if spec.get("slots") is not None else 1),
+             int(spec["slots"]) if spec.get("slots") is not None else 1,
+             json.dumps(spec["needs"]) if spec.get("needs") else None),
         )
         db.execute("DELETE FROM deps WHERE job=?", (spec["id"],))
         for d in spec.get("deps", []):
@@ -267,11 +270,11 @@ class Store:
             12                         job 12
             prep                       latest top-level job named 'prep' in *project*, looked up in
                                        *scope* first, then in each enclosing scope up to the root
-            wsbmr::prep                latest 'prep' in project 'wsbmr' (root scope)
-            wsbmr::sweep::prep         ... in scope 'sweep' of project 'wsbmr' (scopes nest)
+            vision::prep                latest 'prep' in project 'vision' (root scope)
+            vision::sweep::prep         ... in scope 'sweep' of project 'vision' (scopes nest)
             sweep/train                task(s) 'train' of the latest flow named 'sweep'
                                        (a matrix group name means all of its members)
-            wsbmr::sweep/train         ... a flow in another project
+            vision::sweep/train         ... a flow in another project
             12/train                   tasks of flow 12
 
         Raises StoreError with a helpful message when nothing matches.
@@ -373,6 +376,14 @@ class Store:
             v.state, v.termination = S.CANCELLED, "cancelled"
             v.evidence = v.evidence + ["cancelled by user while unsupervised"]
         out.update(state=v.state, attempt=n, evidence=v.evidence, termination=v.termination)
+        for e in events:  # resource windows that closed on this attempt
+            if e.get("attempt") != n:
+                continue
+            if e["type"] == "stopped_by_policy" and v.state in (S.CANCELLED, S.STOPPING):
+                out["termination"] = "stopped_by_policy"
+                out["evidence"] = [e.get("reason", "stopped by policy")] + [x for x in v.evidence if "cancelled by user" not in x]
+            elif e["type"] == "window_closed":
+                out["evidence"] = out["evidence"] + [e.get("reason", "ran past a resource window")]
         ex, sh = v.exit or {}, v.shim or read_json(os.path.join(self.attempt_dir(job_id, n), "shim.json")) or {}
         out["started"] = ex.get("started_at") or sh.get("started_at")
         out["ended"] = ex.get("ended_at")
@@ -437,15 +448,18 @@ class Store:
         marks = [e["type"] for e in events if e["type"] in ("archived", "unarchived")]
         st["archived"] = bool(marks) and marks[-1] == "archived"
         st["priority"] = self.priority(job_id, spec, events)
+        alloc = None
+        if spec.get("needs") and st.get("attempt"):
+            alloc = (read_json(os.path.join(self.attempt_dir(job_id, st["attempt"]), "intent.json")) or {}).get("alloc")
         self.db.execute(
             "UPDATE jobs SET state=?, resolved=?, archived=?, priority=?, attempts=?, started=?, ended=?, exit_code=?,"
-            " signal=?, termination=?, cpu_s=?, wall_s=?, maxrss_kb=?, evidence=?,"
+            " signal=?, termination=?, cpu_s=?, wall_s=?, maxrss_kb=?, evidence=?, alloc=?,"
             " queue=CASE WHEN ?='waiting' THEN queue END WHERE id=?",
             (st["state"], int(st.get("resolved", False)), int(st["archived"]), st["priority"],
              st.get("attempt") or 0, st.get("started"),
              st.get("ended"), st.get("exit_code"), st.get("signal"), st.get("termination"),
              st.get("cpu_s"), st.get("wall_s"), st.get("maxrss_kb"), json.dumps(st.get("evidence", [])),
-             st["state"], job_id),
+             json.dumps(alloc) if alloc else None, st["state"], job_id),
         )
         return st
 

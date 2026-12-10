@@ -4,7 +4,7 @@ A **flow** is one job whose children are tasks with conditions between them. It 
 stdin (``nodus submit < flow.toml``, ``generate.py | nodus submit``) in TOML or JSON::
 
     name = "sweep-v3"            # flow name (optional)
-    project = "wsbmr"            # optional; default: NODUS_PROJECT, git repo name, "default"
+    project = "vision"            # optional; default: NODUS_PROJECT, git repo name, "default"
     max_parallel = 8             # at most 8 tasks of this flow running at once (optional)
 
     [defaults]                   # applied to every task (each task may override)
@@ -128,11 +128,13 @@ def deps_of(cond: str | None) -> list[dict]:
 
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
-              env_overrides=None, git_cache=None, scope="", priority=0, slots=1) -> dict:
+              env_overrides=None, git_cache=None, scope="", priority=0, slots=1, needs=None,
+              within_window=False) -> dict:
     if name is not None and key is None:
         check_name(name)
     return {
         "priority": check_int(priority, "priority"), "slots": check_int(slots, "slots", minimum=0),
+        "needs": needs or {}, "within_window": bool(within_window),
         "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project, "scope": scope,
         "name": name, "tags": list(tags), "when": when, "deps": deps_of(when),
         "time_limit": time_limit, "grace": grace, "tier": tier, "allow_daemons": allow_daemons,
@@ -153,9 +155,24 @@ def check_int(v, what: str, minimum: int | None = None) -> int:
     return n
 
 
+def _needs(store, needs, within_window, time_limit) -> dict:
+    from . import registry as R
+
+    try:
+        out = R.check_needs(store, needs)
+    except R.ResourceError as e:
+        raise SubmitError(str(e)) from None
+    if within_window and not time_limit:
+        raise SubmitError("--within-window needs a --time-limit (to know whether the job fits in the window)")
+    if within_window and not out:
+        raise SubmitError("--within-window only makes sense with --needs on a resource that has windows")
+    return out
+
+
 def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None, tags=(),
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
-                   allow_daemons=False, env=None, scope=None, env_overrides=None, priority=0, slots=1) -> int:
+                   allow_daemons=False, env=None, scope=None, env_overrides=None, priority=0, slots=1,
+                   needs=None, within_window=False) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
 
@@ -171,7 +188,8 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
     spec = task_spec(argv=argv, display=display, cwd=cwd, project=project, scope=scope,
                      name=name, tags=tags, when=cond, time_limit=_duration(time_limit),
                      grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env,
-                     priority=priority, slots=slots)
+                     priority=priority, slots=slots, needs=_needs(store, needs, within_window, _duration(time_limit)),
+                     within_window=within_window)
     jid = store.create_job(spec, env=env)
     for t in C.time_atoms(C.parse(cond)) if cond else []:
         if t.when > time.time():
@@ -236,7 +254,8 @@ def expand_tasks(data: dict) -> list[dict]:
     defaults = data.get("defaults", {}) or {}
     out, groups = [], {}
     allowed = {"name", "cmd", "after", "after_any", "after_fail", "when", "matrix", "cwd", "time_limit",
-               "grace", "tags", "env", "tier", "allow_daemons", "shell", "priority", "slots"}
+               "grace", "tags", "env", "tier", "allow_daemons", "shell", "priority", "slots", "needs",
+               "within_window"}
     for i, t in enumerate(data.get("task", data.get("tasks"))):
         if not isinstance(t, dict):
             raise SubmitError(f"task #{i + 1} must be a table")
@@ -278,6 +297,11 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
     env = dict(os.environ if env is None else env)
     tasks, groups = expand_tasks(data)
     by_key = {t["key"]: t for t in tasks}
+    for t in tasks:  # resources: reject before anything is created
+        try:
+            _needs(store, t.get("needs"), t.get("within_window"), _duration(t.get("time_limit")))
+        except SubmitError as e:
+            raise SubmitError(f"task {t['key']!r}: {e}") from None
 
     project = project or data.get("project") or default_project(cwd)
     scope = check_scope(scope if scope is not None else data.get("scope"))
@@ -348,7 +372,9 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
                              allow_daemons=bool(t.get("allow_daemons", False)), env=env,
                              parent=flow_id, key=key, env_overrides=t.get("env") or {},
                              git_cache=git_cache, scope=scope, priority=t.get("priority", priority or 0),
-                             slots=t.get("slots", 1))
+                             slots=t.get("slots", 1),
+                             needs=_needs(store, t.get("needs"), t.get("within_window"), _duration(t.get("time_limit"))),
+                             within_window=bool(t.get("within_window")))
             spec["params"] = t.get("params") or {}
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
             for ta in C.time_atoms(parsed[key]) if key in parsed else []:

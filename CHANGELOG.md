@@ -10,6 +10,14 @@
   - Names are bound at submit time, with hints on typos.
   - Flow tasks can depend on jobs outside their flow.
 - **Scopes** (`--scope`, `Scope(...)`): nested namespaces inside a project.
+- **Named resources and time windows.** `nodus resource add NAME CAPACITY [--devices IDS --env VAR]
+  [--window SPEC]... [--on-close warn|stop]`; jobs ask with `--needs NAME[=N]` (flows: `needs`).
+  Admission respects capacity in priority order; devices are allocated exclusively and passed in the
+  named variable and `NODUS_RESOURCE_<NAME>`; jobs wait for closed windows and start when they open;
+  `--within-window` requires the time limit to fit; closing windows warn or stop running jobs (exit
+  code 122). Python: `add_resource()`, `remove_resource()`, `resources()`, `submit(needs=,
+  within_window=)`, `Job.alloc`.
+- Scheduled ticks are deduplicated, and never recreate a store that was deleted.
 - **Slot pools and priorities.** `nodus slots N [-p PROJECT]` caps how many jobs run at once,
   store-wide or per project; `-P/--priority N` orders admission (higher first, then oldest);
   `--slots N` weights a job; `nodus priority N JOB...` changes it while the job waits. No

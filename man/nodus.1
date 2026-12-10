@@ -82,13 +82,13 @@ the latest job named
 in the current project and scope; a bare name looks in the current scope first, then in each
 enclosing scope.
 .TP
-.B wsbmr::prep
+.B vision::prep
 the latest
 .B prep
 in project
-.BR wsbmr .
+.BR vision .
 .TP
-.B wsbmr::sweep::prep
+.B vision::sweep::prep
 the same, inside scope
 .BR sweep .
 Scopes nest.
@@ -100,7 +100,7 @@ of the latest flow named
 .BR grid ;
 a matrix group means all of its members.
 .TP
-.B wsbmr::grid/train
+.B vision::grid/train
 the same, in another project.
 .PP
 Names are bound to ids at submit time.
@@ -211,6 +211,17 @@ working directory.
 .BI \-\-max\-parallel " N"
 flows: at most N tasks running at once.
 .TP
+.BI \-\-needs " RES[=N]"
+named resources the job needs (repeatable or comma\-separated), e.g.
+.BR gpu=2 ;
+see
+.BR "resource" .
+.TP
+.B \-\-within\-window
+start only if
+.B \-\-time\-limit
+fits before the needed resource's window closes.
+.TP
 .BI \-P ", " \-\-priority " N"
 admission order when slots are limited: higher first, then oldest (default 0; for a flow: every
 task).
@@ -250,7 +261,7 @@ Cancel jobs or flows: SIGTERM to the whole process tree, SIGKILL after the grace
 Show the slot pools (limit, slots in use, jobs queued), or set a limit:
 .B "nodus slots 14"
 for the whole store,
-.B "nodus slots 4 \-p wsbmr"
+.B "nodus slots 4 \-p vision"
 for one project,
 .B "nodus slots off"
 to remove one.
@@ -259,6 +270,29 @@ job does not fit, lower\-priority jobs cannot overtake it in that pool.
 Limits never stop running jobs.
 Held\-back jobs are shown as
 .BR queued .
+.SS "resource [ls|add|window|rm] [\-\-json]"
+Named resources jobs can need.
+.B "resource add NAME [CAPACITY] [\-\-devices IDS] [\-\-env VAR] [\-\-window SPEC]... [\-\-on\-close warn|stop]"
+defines or updates one: with
+.B \-\-devices
+each job gets specific free ids, passed in
+.I VAR
+and
+.BR NODUS_RESOURCE_<NAME> .
+Window specs:
+.BR "MO\-FR 14:00\-18:00" ,
+.B "daily 22:00\-06:00"
+(overnight),
+.BR "SA,SU" ,
+or
+.BR "2026\-12\-24T08:00..2026\-12\-24T12:00" .
+Outside its windows a resource is unavailable; jobs wait and start when one opens.
+.B "\-\-on\-close stop"
+stops jobs still running when a window closes (exit code 122).
+.B "resource window NAME SPEC... | \-\-clear"
+replaces the windows;
+.B "resource rm NAME"
+removes a definition.
 .SS "priority N JOB..."
 Change the priority of waiting jobs (for a flow: its waiting tasks).
 .SS "archive [\-\-undo] JOB..."
@@ -358,7 +392,9 @@ Task fields:
 .BR allow_daemons ,
 .BR shell ,
 .BR priority ,
-.BR slots .
+.BR slots ,
+.BR needs ,
+.BR within_window .
 Cycles, unknown or duplicate names and unknown fields are rejected before anything starts.
 The flow has one id;
 .BR wait ,
@@ -375,7 +411,7 @@ exit with the job's own code for
 and
 .B failed
 (128+N if killed by signal N), and otherwise:
-120 cancelled, 121 timed_out, 123 dependency_failed or skipped, 124 failed_to_start, 125 lost,
+120 cancelled, 121 timed_out, 122 stopped by policy (a resource window closed), 123 dependency_failed or skipped, 124 failed_to_start, 125 lost,
 126 unknown.
 Usage errors exit with 2.
 .SH ENVIRONMENT
@@ -416,7 +452,7 @@ nodus submit \-n train \-\-after prep \-\- python train.py
 nodus submit \-\-when 'ok(train) && after("02:00")' \-\- python heavy.py
 nodus submit < sweep.toml
 nodus logs \-f train
-nodus cancel wsbmr::sweep::train
+nodus cancel vision::sweep::train
 nodus
 .fi
 .SH SEE ALSO

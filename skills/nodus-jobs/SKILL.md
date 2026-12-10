@@ -63,8 +63,10 @@ usage error, such as an unknown job name. `wait --timeout` also exits 124 when i
 If the user has set limits (`nodus slots` shows them), a ready job may wait for a free slot: `ls`
 shows it as `queued` (the state is still `waiting`), and `nodus show JOB` says why, e.g.
 `waiting for 1 slot in the store pool (14/14 in use)`. That is normal, not an error. Raise a job's
-priority with `nodus priority N JOB`. Don't change the user's slot limits (`nodus slots N`) unless
-they ask; it affects everyone's jobs in the store.
+priority with `nodus priority N JOB`. Jobs that need a resource also wait for capacity and for its
+time window (`board window closed; opens 14:00`). Don't change the user's slot limits or resource
+definitions (`nodus slots`, `nodus resource add/rm`) unless they ask; they affect every job in the
+store.
 
 ## Stopping and retrying
 
@@ -78,7 +80,8 @@ Only cancel jobs you or the user started. Cancelling a flow cancels its tasks.
 
 ## Useful submit options
 
-`-P N` (priority: higher starts first when slots are limited), `--slots N` (weight; 0 never
+`--needs gpu=2` (named resources the user defined: `nodus resource` lists them; with devices, the
+job gets free ids in e.g. `CUDA_VISIBLE_DEVICES`, so don't set that variable yourself), `-P N` (priority: higher starts first when slots are limited), `--slots N` (weight; 0 never
 waits), `--time-limit 2h`, `--grace SEC`, `--cwd DIR`, `-t TAG` (repeatable), `-s SCOPE` (namespace inside
 the project), `--wait`, and dependencies: `--after JOB`, `--after-any JOB`, `--after-fail JOB` or
 `--when 'COND'`. For conditions and whole graphs, see the `nodus-flows` skill.

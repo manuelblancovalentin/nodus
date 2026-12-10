@@ -15,6 +15,7 @@ description: Conventions for changing the nodus source code itself — module ma
 | `store.py` | Files (the truth), SQLite index (rebuildable), references and scopes, status. |
 | `conditions.py` | Condition language: parse, three-valued evaluation, explain. |
 | `pools.py` | Slot pools: limits file, usage, summary. |
+| `registry.py`, `windows.py` | Named resources (capacity, devices) and their time windows. |
 | `scheduler.py` | `tick`: admission (conditions, priority order, flow and slot limits) to a fixed point under the store lock. |
 | `jobspec.py` | Submit, flows, validation, matrix expansion. |
 | `api.py`, `session.py` | Python API: functions, and the contexts, `Job` and `Cond`. |
@@ -34,7 +35,8 @@ Design notes are in `docs/design.md`; keep them in step with behaviour changes.
 - **Files are the truth.** Write records atomically (`write_json_atomic`). Anything in SQLite must
   be rebuildable by `reindex`.
 - **Keep it daemonless.** Nothing long-lived besides each job's shim; ticks are short.
-- **Keep `import nodus` side-effect free and lazy.**
+- **Keep `import nodus` side-effect free and lazy.** A public name (`nodus.X`) must never equal a
+  module name: the lazy `__getattr__` would shadow `from . import X` (a test checks this).
 - **References bind at submit time.** Stored conditions use ids (`ok(12)`) and `@epoch` times.
 
 ## Testing

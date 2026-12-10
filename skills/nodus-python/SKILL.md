@@ -13,8 +13,8 @@ import nodus
 from nodus import JobManager, Project, Scope
 
 with JobManager():                                  # store: $NODUS_HOME or ~/.local/state/nodus
-    with Project("wsbmr", tags=["v3"]):             # project + defaults for everything inside
-        with Scope("sweep", time_limit="2h"):       # namespace: jobs are wsbmr::sweep::<name>
+    with Project("vision", tags=["v3"]):             # project + defaults for everything inside
+        with Scope("sweep", time_limit="2h"):       # namespace: jobs are vision::sweep::<name>
             prep  = nodus.submit(["python", "prep.py"], name="prep")      # list = argv
             check = nodus.submit("python check.py", name="check")        # str = /bin/sh -c
             train = nodus.submit("python train.py", name="train", when=prep & ~check)
@@ -38,7 +38,7 @@ with JobManager():                                  # store: $NODUS_HOME or ~/.l
 `JobManager(home=None, project=None, **defaults)`, `Project(name, **defaults)` and
 `Scope(name, **defaults)` all accept these defaults: `cwd`, `tags`, `time_limit` (`"2h"` or
 seconds), `grace`, `tier` (`"systemd"` or `"detached"`), `allow_daemons`, `env` (extra variables,
-a dict), `shell`, `priority` and `slots`. Inner contexts override outer ones, and keyword arguments to `submit`
+a dict), `shell`, `priority`, `slots`, `needs` and `within_window`. Inner contexts override outer ones, and keyword arguments to `submit`
 override all of them.
 
 Contexts can be omitted entirely: `nodus.submit(...)` then uses the default store and project.
@@ -58,11 +58,14 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
 
 - `nodus.flow(dict_or_toml_text, name=..., scope=...)`: submit a whole graph (same schema as flow
   files: see the `nodus-flows` skill). It returns a `Job` for the flow.
-- `nodus.job("prep")` or `nodus.job("wsbmr::sweep::prep")`: look up one job by reference.
+- `nodus.job("prep")` or `nodus.job("vision::sweep::prep")`: look up one job by reference.
 - `nodus.jobs(project=..., scope=..., state="failed")`: a list of `Job`s.
 - `nodus.set_slots(14)` / `nodus.set_slots(4, project="p")` / `nodus.set_slots(None)` caps how
   many jobs run at once; `nodus.slots()` lists the pools. `job.set_priority(n)` reorders a waiting
   job and `job.queue` says why a ready job is still waiting. Only change limits if the user asks.
+- `nodus.add_resource("gpu", devices=[0, 1], env="CUDA_VISIBLE_DEVICES")` defines a resource;
+  `submit(..., needs={"gpu": 1})` asks for it and `job.alloc` says which devices it got;
+  `nodus.resources()` lists capacity, use and windows. Define resources only if the user asks.
 - `nodus.wait([a, b], timeout=...)` returns `{id: status}`; `nodus.cancel([...])` stops several
   jobs.
 

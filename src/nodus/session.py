@@ -6,7 +6,7 @@
     from nodus import JobManager, Project, Scope
 
     with JobManager() as jm:                         # a store + defaults for everything inside
-        with Project("wsbmr", tags=["v3"]):          # project + defaults (tags, cwd, time_limit, ...)
+        with Project("vision", tags=["v3"]):          # project + defaults (tags, cwd, time_limit, ...)
             with Scope("sweep", time_limit="2h"):    # a namespace inside the project (nests)
                 a = nodus.submit(["python", "prep.py"], name="prep")
                 b = nodus.submit("python check.py", name="check")
@@ -27,6 +27,8 @@ A :class:`Job` is an ``int`` (its id), so it works anywhere an id does.
 
 from __future__ import annotations
 
+import json
+
 import contextvars
 import os
 import time
@@ -35,7 +37,8 @@ from datetime import datetime
 from . import conditions as C
 from . import states as S
 
-_DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell", "priority", "slots")
+_DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell", "priority", "slots",
+                 "needs", "within_window")
 _stack: contextvars.ContextVar[tuple] = contextvars.ContextVar("nodus_context", default=())
 _default_store = None
 
@@ -379,6 +382,12 @@ class Job(int):
         return api.set_priority([int(self)], n, self.store)[0][1]
 
     @property
+    def alloc(self) -> dict:
+        """Resources the latest attempt was given: {'gpu': {'n': 2, 'devices': ['0', '1']}}."""
+        r = self.store.db.execute("SELECT alloc FROM jobs WHERE id=?", (int(self),)).fetchone()
+        return json.loads(r["alloc"]) if r and r["alloc"] else {}
+
+    @property
     def queue(self) -> str | None:
         """Why a ready job is still waiting (no free slot, flow at max_parallel), else None."""
         r = self.store.db.execute("SELECT queue FROM jobs WHERE id=?", (int(self),)).fetchone()
@@ -453,7 +462,8 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
         tags=opts.get("tags", ()), when=_when_list(when), after=[("ok", _ref(a)) for a in afters],
         time_limit=opts.get("time_limit"), grace=opts.get("grace", 30.0), tier=opts.get("tier"),
         allow_daemons=bool(opts.get("allow_daemons", False)), env_overrides=opts.get("env"),
-        priority=opts.get("priority", 0), slots=opts.get("slots", 1),
+        priority=opts.get("priority", 0), slots=opts.get("slots", 1), needs=opts.get("needs"),
+        within_window=bool(opts.get("within_window", False)),
     )
     return Job(jid, ctx.store)
 
@@ -572,3 +582,32 @@ def slots() -> list[dict]:
     from . import pools as SL
 
     return SL.summary(current().store)
+
+
+def add_resource(name: str, capacity: int | None = None, *, devices=None, env: str | None = None,
+                 windows=None, on_close: str | None = None) -> dict:
+    """Define (or update) a named resource jobs can need: ``add_resource("gpu", devices=[0, 1],
+    env="CUDA_VISIBLE_DEVICES")``, ``add_resource("vivado", 2)``,
+    ``add_resource("zcu104", 1, windows=["MO-FR 14:00-18:00"], on_close="stop")``."""
+    from . import registry as R
+    from .scheduler import tick
+
+    ctx = current()
+    out = R.define(ctx.store, name, capacity, devices=devices, env=env, windows=windows, on_close=on_close)
+    tick(ctx.store)
+    return out
+
+
+def remove_resource(name: str) -> None:
+    from . import registry as R
+
+    R.remove(current().store, name)
+
+
+def resources() -> list[dict]:
+    """[{'name', 'capacity', 'used', 'queued', 'devices', 'held', 'windows', 'open', 'change', ...}]"""
+    import time as _time
+
+    from . import registry as R
+
+    return R.summary(current().store, _time.time())

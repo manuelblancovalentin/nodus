@@ -34,7 +34,10 @@ def test_limit_and_priority_order(home, tier, tmp_path):
     log = str(tmp_path / "log")
     with nodus.JobManager(home, project="p", tier=tier):
         nodus.set_slots(2)
-        jobs = [nodus.submit(recorder(log, "first"), name="first"), nodus.submit(recorder(log, "second"), name="second")]
+        # long enough that nothing frees a slot before all the others are submitted, and ending
+        # at different times so that exactly one job starts at each step
+        jobs = [nodus.submit(recorder(log, "first", 2), name="first"),
+                nodus.submit(recorder(log, "second", 3), name="second")]
         for name, prio in (("low", 0), ("mid", 5), ("high", 9), ("low2", 0)):
             jobs.append(nodus.submit(recorder(log, name), name=name, priority=prio))
         q = jobs[2]

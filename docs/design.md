@@ -34,6 +34,8 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 | `store.py` | The directory layout, id and attempt allocation (claimed by `mkdir`), the event log, the SQLite index, job and flow status, and `reindex`. |
 | `conditions.py` | The condition language: parser, three-valued evaluation and explanations. |
 | `pools.py` | Slot pools: limits in `limits.json`, usage per pool, the `nodus slots` summary. |
+| `registry.py` | Named resources: `resources.json`, validation of `needs`, usage, device allocation. |
+| `windows.py` | Time windows: parsing, open/closed state and next change, in local time. Pure. |
 | `scheduler.py` | The tick: launches waiting jobs whose condition is true, rules out those whose condition is false, and repeats to a fixed point. Also schedules one-shot ticks for time conditions. |
 | `jobspec.py` | Single commands and flows: validation, matrix expansion, name resolution, cycle check. |
 | `api.py` | Wait, cancel (including unsupervised jobs), rerun and resolve. |
@@ -121,7 +123,7 @@ store.
 
 ## Slot pools and priorities
 
-Limits live in `<store>/limits.json` (`{"slots": {"": 14, "wsbmr": 4}}`; `""` is the store-wide
+Limits live in `<store>/limits.json` (`{"slots": {"": 14, "vision": 4}}`; `""` is the store-wide
 pool); every change is also appended to `<store>/events.jsonl`. A job's `priority` and `slots` come
 from its spec; a later `priority` event in its own `events.jsonl` overrides the priority, so the
 index stays rebuildable.
@@ -140,6 +142,31 @@ limit can never fit; it stays waiting with that reason and does not block the po
 ready job is held back is stored in the index's `queue` column (derived data, recomputed by every
 tick) and shown as `queued`. Slots free up when a job ends: the shim's exit tick admits the next
 ones. Limits never preempt.
+
+## Resources and windows
+
+`<store>/resources.json` maps names to `{capacity, devices?, env?, windows?, on_close?}`; changes
+are logged in `<store>/events.jsonl`. A job's `needs` (`{"gpu": 2}`) is validated at submit time
+(the resource must exist and the count fit its capacity) and stored in its spec and in the index.
+
+Admission (same round, same priority order as slots) checks, per needed resource:
+
+1. **Can never start now:** undefined, wider than capacity, window closed, or (with
+   `within_window`) the time limit doesn't fit before the window closes. The job waits with that
+   reason and blocks nobody. For a closed window a tick is scheduled at its opening.
+2. **No room:** units in use (summed over launched jobs' `needs`) plus this job's exceed capacity.
+   Like a full pool, the resource is then blocked for lower priorities.
+
+On launch, devices are picked from those not held by any launched job (`alloc` in the index,
+from each attempt's `intent.json`), and passed as `NODUS_RESOURCE_<NAME>` and the configured
+variable. A tick is scheduled at the close of every window the job depends on. At the start of each
+tick, launched jobs holding a resource whose window has closed get a `window_closed` event, or with
+`on_close = "stop"` a `stopped_by_policy` event followed by a normal cancel; status reports the
+latter as `cancelled` with termination `stopped_by_policy` (exit code 122).
+
+`schedule_tick` records pending instants in `<store>/timers.json` (with the boot id), so repeated
+admission passes don't create a timer or sleeper per pass. A scheduled tick for a store that no
+longer exists does nothing.
 
 ## Admission (ticks)
 
@@ -174,7 +201,9 @@ column; `ls` and the panel skip archived jobs. Nothing is deleted.
 - **Tier B:**
   - descendants that leave the job's session can only be found while the shim lives;
   - CPU used by children that a `SIGCHLD=SIG_IGN` parent auto-reaps is not counted.
-- Slot pools count jobs, weighted by `--slots`; they don't measure CPU or memory. Named resources
-  (GPUs, licences, boards) and time windows are next on the roadmap.
+- Slot pools and resources are counted, not measured: nodus doesn't check that a job uses only the
+  GPUs it was given, or how much CPU it takes.
+- Resources are per store (per user); there is no cross-user coordination yet.
+- Windows use local time; a window that crosses a DST change is computed on wall-clock times.
 - Flows can't be rerun as a whole yet; rerun individual tasks.
 - `ls` and ticks re-evaluate every non-terminal job. That is fine for thousands, untested beyond.

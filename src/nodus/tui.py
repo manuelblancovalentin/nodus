@@ -15,6 +15,7 @@ another job sits under it (its most recent dependency). Enter/space folds a row.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from . import api, cli
 from . import conditions as C
 from . import monitor as M
 from . import pools as SL
+from . import registry as R
 from . import states as S
 from .scheduler import tick
 from .util import fmt_duration, fmt_time
@@ -224,7 +226,7 @@ class NodusApp(App):
     def _query_rows(self) -> list[dict]:
         db = self.store.db
         cols = ("id, kind, parent, project, scope, name, key, state, resolved, attempts, created, started, ended,"
-                " cpu_s, maxrss_kb, cmd, priority, slots, queue")
+                " cpu_s, maxrss_kb, cmd, priority, slots, queue, needs, alloc")
         q = f"SELECT {cols} FROM jobs WHERE parent IS NULL AND archived=0"
         args: list = []
         if self.project_filter:
@@ -469,6 +471,9 @@ class NodusApp(App):
         if pools:
             parts.append(" ".join(f"{'slots' if p['pool'] == '' else p['pool']} {p['used']}/{p['limit']}"
                                   for p in pools))
+        for r in R.summary(self.store, time.time()):
+            mark = "" if r["open"] else " (closed)"
+            parts.append(f"{r['name']} {r['used']}/{r['capacity']}{mark}")
         mode = "active only" if self.active_only else "all"
         filt = f" · filter '{self.search}'" if self.search else ""
         self.sub_title = f"{' · '.join(parts) or 'no jobs'} · {mode}{filt} · every {self.interval:g}s"
@@ -526,6 +531,13 @@ class NodusApp(App):
             line("Queued", Text(n.row["queue"], style="yellow"))
         if spec.get("kind") != "flow" and (n.row.get("priority") or n.row.get("slots", 1) != 1):
             line("Priority", f"{n.row.get('priority', 0)}   slots {n.row.get('slots', 1)}")
+        if spec.get("needs"):
+            alloc = json.loads(n.row.get("alloc") or "{}") if st["state"] in S.LAUNCHED else {}
+            parts = []
+            for name, k in spec["needs"].items():
+                devs = (alloc.get(name) or {}).get("devices")
+                parts.append(f"{name}={k}" + (f" → {','.join(devs)}" if devs else ""))
+            line("Needs", ", ".join(parts) + ("  (within window)" if spec.get("within_window") else ""))
         for ev in st.get("evidence", [])[:4]:
             line("", Text(ev, style="dim"))
         if spec.get("kind") == "flow":

@@ -15,16 +15,16 @@ def jm(home):
 
 
 def test_contexts_set_project_scope_and_defaults(jm):
-    with jm, Project("wsbmr", tags=["v3"]):
+    with jm, Project("vision", tags=["v3"]):
         with Scope("sweep", time_limit="1h", env={"FOO": "1"}):
             with Scope("lr"):
                 a = nodus.submit(["sh", "-c", 'echo "$FOO"'], name="prep", tags=["x"])
     sp = a.spec
-    assert (sp["project"], sp["scope"], sp["name"]) == ("wsbmr", "sweep::lr", "prep")
+    assert (sp["project"], sp["scope"], sp["name"]) == ("vision", "sweep::lr", "prep")
     assert sp["tags"] == ["v3", "x"] and sp["time_limit"] == 3600
     assert a.wait()["state"] == S.SUCCEEDED
     assert a.logs() == "1\n"
-    assert repr(a).startswith(f"Job({int(a)}, 'wsbmr::sweep::lr::prep'")
+    assert repr(a).startswith(f"Job({int(a)}, 'vision::sweep::lr::prep'")
 
 
 def test_operators_build_conditions(jm):
@@ -110,3 +110,14 @@ def test_cancel_and_unknown_default(jm):
             nodus.submit(["true"], bogus=1)
         with pytest.raises(TypeError, match="unknown default"):
             Project("q", bogus=1)
+
+
+def test_public_names_never_shadow_modules():
+    """`from . import x` inside nodus resolves the package attribute first, and the lazy
+    __getattr__ would hand back the public function instead of the module x."""
+    import pkgutil
+
+    import nodus as pkg
+
+    modules = {m.name for m in pkgutil.iter_modules(pkg.__path__)}
+    assert not modules & set(pkg.__all__), modules & set(pkg.__all__)

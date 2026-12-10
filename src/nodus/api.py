@@ -58,6 +58,8 @@ def exit_code_for(st: dict) -> int:
         if st.get("signal"):
             return 128 + signal.Signals[st["signal"]].value
         return 1
+    if st.get("termination") == "stopped_by_policy":
+        return S.EXIT_CODES["stopped_by_policy"]
     return S.EXIT_CODES.get(state, 1)
 
 
@@ -206,7 +208,23 @@ def rerun(job_id: int, store=None, env: dict | None = None) -> int:
         cur = st.refresh(job_id, spec)
         if cur["state"] in S.ACTIVE:
             raise ValueError(f"job {job_id} is {cur['state']}; cancel it first")
-        n = L.launch(st, job_id, spec, env=dict(os.environ) if env is None else env)
+        alloc = None
+        if spec.get("needs"):  # resources are hard constraints: allocate now or refuse
+            from . import registry as R
+            from . import windows as W
+
+            cfgs = R.load(st)
+            used, held = R.usage(st)
+            for name, k in spec["needs"].items():
+                if name not in cfgs:
+                    raise ValueError(f"resource {name!r} no longer exists")
+                if used.get(name, 0) + k > cfgs[name]["capacity"]:
+                    raise ValueError(f"{name}: {cfgs[name]['capacity'] - used.get(name, 0)} of "
+                                     f"{cfgs[name]['capacity']} free, needs {k}; try again later")
+                if not W.state(W.parse_all(cfgs[name].get("windows")), time.time())[0]:
+                    raise ValueError(f"{name}: its window is closed")
+            alloc = R.allocate(cfgs, spec["needs"], held)
+        n = L.launch(st, job_id, spec, env=dict(os.environ) if env is None else env, alloc=alloc)
         st.add_event(job_id, "rerun", attempt=n)
         st.refresh(job_id, spec)
     tick(st)

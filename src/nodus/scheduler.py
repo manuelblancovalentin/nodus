@@ -12,6 +12,7 @@ scheduled one-shot for time conditions (``after(...)``); and opportunistically b
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -20,7 +21,10 @@ import time
 from . import conditions as C
 from . import launch as L
 from . import pools as SL
+from . import registry as R
+from . import windows as W
 from . import states as S
+from .util import fmt_duration
 
 
 def _lookup(store):
@@ -55,6 +59,10 @@ def tick(store, max_rounds: int = 1000) -> dict:
     with store.lock():
         store.refresh_active()
         lim = SL.limits(store)
+        res = R.load(store)
+        now = time.time()
+        if res:
+            _enforce_windows(store, res, now)
         for _ in range(max_rounds):
             changed = False
             lookup, state_cache = _lookup(store)
@@ -82,7 +90,11 @@ def tick(store, max_rounds: int = 1000) -> dict:
                     ready.append((r, spec))
             ready.sort(key=lambda x: (-x[0]["priority"], x[0]["id"]))
             used = SL.usage(store) if lim else {}
-            blocked: set[str] = set()  # pools where a higher-priority job is already waiting
+            if res and any(sp.get("needs") for _, sp in ready):
+                rused, held = R.usage(store)
+            else:
+                rused, held = {}, {}
+            blocked: set[str] = set()  # pools ("pool:x") and resources ("res:x") a higher-priority job waits on
             room: dict = {}
             for r, spec in ready:
                 jid, need = r["id"], r["slots"]
@@ -91,24 +103,45 @@ def tick(store, max_rounds: int = 1000) -> dict:
                     if limit and running >= limit:
                         store.set_queue(jid, f"flow is at its max_parallel ({running}/{limit} running)")
                         continue
-                ps = SL.pools(r["project"], lim) if need else []
-                too_big = [p for p in ps if need > lim[p]]
-                if too_big:
-                    p = too_big[0]
-                    store.set_queue(jid, f"needs {need} slots but the {SL.pool_label(p)} limit is {lim[p]}")
+                needs = spec.get("needs") or {}
+                why = _cannot_ever(store, r, spec, need, lim, needs, res, now)
+                if why:  # never fits right now, whatever runs: wait without holding anyone up
+                    store.set_queue(jid, why)
                     continue
-                full = [p for p in ps if p in blocked or used.get(p, 0) + need > lim[p]]
+                reasons, full = [], []
+                for p in (SL.pools(r["project"], lim) if need else []):
+                    if f"pool:{p}" in blocked or used.get(p, 0) + need > lim[p]:
+                        full.append(f"pool:{p}")
+                        reasons.append(f"{need} slot{'s' if need != 1 else ''} in the {SL.pool_label(p)} pool "
+                                       f"({used.get(p, 0)}/{lim[p]} in use)")
+                for name, k in needs.items():
+                    cap = res[name]["capacity"]
+                    if f"res:{name}" in blocked or rused.get(name, 0) + k > cap:
+                        full.append(f"res:{name}")
+                        reasons.append(f"{name}={k} ({rused.get(name, 0)}/{cap} in use)")
                 if full:
                     blocked.update(full)
-                    p = full[0]
-                    store.set_queue(jid, f"waiting for {need} slot{'s' if need != 1 else ''} in the "
-                                         f"{SL.pool_label(p)} pool ({used.get(p, 0)}/{lim[p]} in use)"
-                                    + (", behind higher-priority jobs" if used.get(p, 0) + need <= lim[p] else ""))
+                    # it would fit, but a higher-priority job is already waiting on the same pool/resource
+                    behind = not any(
+                        (x.startswith("pool:") and used.get(x[5:], 0) + need > lim[x[5:]]) or
+                        (x.startswith("res:") and rused.get(x[4:], 0) + needs[x[4:]] > res[x[4:]]["capacity"])
+                        for x in full)
+                    store.set_queue(jid, "waiting for " + " and ".join(reasons)
+                                    + (", behind higher-priority jobs" if behind else ""))
                     continue
-                L.launch(store, jid, spec)
+                alloc = R.allocate(res, needs, held) if needs else None
+                L.launch(store, jid, spec, alloc=alloc)
                 launched.append(jid)
-                for p in ps:
+                for p in (SL.pools(r["project"], lim) if need else []):
                     used[p] = used.get(p, 0) + need
+                for name, k in needs.items():
+                    rused[name] = rused.get(name, 0) + k
+                    held.setdefault(name, set()).update(alloc[0][name]["devices"])
+                    ws = W.parse_all(res[name].get("windows"))
+                    if ws:  # make sure we look again when its window closes
+                        _, closes = W.state(ws, now)
+                        if closes:
+                            schedule_tick(store, closes)
                 if r["parent"] is not None:
                     room[r["parent"]][1] += 1
                 store.set_queue(jid, None)
@@ -122,6 +155,65 @@ def tick(store, max_rounds: int = 1000) -> dict:
     return {"launched": launched, "ruled_out": ruled_out}
 
 
+def _cannot_ever(store, r, spec, need, lim, needs, res, now) -> str | None:
+    """Why a ready job can't start now regardless of what else runs (too wide, resource missing,
+    window closed). Such jobs wait without blocking lower-priority ones."""
+    for p in (SL.pools(r["project"], lim) if need else []):
+        if need > lim[p]:
+            return f"needs {need} slots but the {SL.pool_label(p)} limit is {lim[p]}"
+    for name, k in needs.items():
+        cfg = res.get(name)
+        if cfg is None:
+            return f"needs resource {name!r}, which is not defined (nodus resource add {name} N)"
+        if k > cfg["capacity"]:
+            return f"needs {name}={k} but its capacity is {cfg['capacity']}"
+        ws = W.parse_all(cfg.get("windows"))
+        if not ws:
+            continue
+        is_open, change = W.state(ws, now)
+        if not is_open:
+            if change:
+                schedule_tick(store, change)
+            return f"{name} window closed; opens {W.describe(change, now)}"
+        if spec.get("within_window") and spec.get("time_limit") and change and now + spec["time_limit"] > change:
+            nxt = W.state(ws, change + 1)[1]
+            if nxt:
+                schedule_tick(store, nxt)
+            return (f"would not finish before the {name} window closes at {W.describe(change, now)} "
+                    f"(time limit {fmt_duration(spec['time_limit'])}); waiting for the next one")
+    return None
+
+
+def _enforce_windows(store, res: dict, now: float) -> None:
+    """Jobs still running when a window of a resource they hold closes: record it, and stop them
+    if the resource says so (on_close = "stop")."""
+    from . import api
+
+    windowed = {n for n, c in res.items() if c.get("windows")}
+    if not windowed:
+        return
+    q = ("SELECT id, needs, attempts FROM jobs WHERE kind='task' AND needs IS NOT NULL AND state IN (%s)"
+         % ",".join("?" * len(S.LAUNCHED)))
+    for r in store.db.execute(q, tuple(S.LAUNCHED)).fetchall():
+        for name in json.loads(r["needs"]):
+            if name not in windowed or W.state(W.parse_all(res[name]["windows"]), now)[0]:
+                continue
+            n = r["attempts"]
+            seen = {(e["type"], e.get("resource")) for e in store.events(r["id"]) if e.get("attempt") == n}
+            stop = res[name].get("on_close") == "stop"
+            kind = "stopped_by_policy" if stop else "window_closed"
+            if (kind, name) in seen:
+                continue
+            if stop:
+                store.add_event(r["id"], kind, attempt=n, resource=name,
+                                reason=f"stopped: the {name} window closed (on_close = stop)")
+                api.cancel([r["id"]], store)
+            else:
+                store.add_event(r["id"], kind, attempt=n, resource=name,
+                                reason=f"still running when the {name} window closed (on_close = warn)")
+            store.refresh(r["id"])
+
+
 def _cleanup_flow_envs(store) -> None:
     """A flow's shared env.json is only needed while some of its tasks may still launch."""
     for r in store.db.execute("SELECT id FROM jobs WHERE kind='flow' AND state NOT IN (?, ?)",
@@ -133,8 +225,22 @@ def _cleanup_flow_envs(store) -> None:
 
 
 def schedule_tick(store, when: float) -> None:
-    """Make sure a tick happens at *when* (epoch seconds), for time conditions."""
-    delay = max(1, int(when - time.time()) + 1)
+    """Make sure a tick happens at *when* (epoch seconds): time conditions, resource windows.
+    Instants already scheduled since the last boot are not scheduled again (timers.json)."""
+    from ._shim import boot_id, write_json_atomic
+    from .util import read_json
+
+    when = float(int(when) + 1)
+    now = time.time()
+    path = os.path.join(store.home, "timers.json")
+    with store.lock():
+        rec = read_json(path) or {}
+        boot = boot_id()
+        pending = [t for t in rec.get("at", []) if t > now] if rec.get("boot_id") == boot else []
+        if when in pending:
+            return
+        write_json_atomic(path, {"boot_id": boot, "at": sorted(pending + [when])})
+    delay = max(1, int(when - now) + 1)
     cmd = L.tick_command(store.home)
     if L.choose_tier(None) == L.TIER_SYSTEMD:
         unit = f"nodus-{store.store_id}-tick-{int(when)}"

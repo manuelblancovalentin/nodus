@@ -40,6 +40,7 @@ and keeps a durable record you can query at any later moment:
 **Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
 [Referring to jobs](#referring-to-jobs) · [Conditions](#conditions-jobs-that-start-on-logic) ·
 [Flows](#flows-a-whole-graph-as-one-job) · [Slots and priorities](#slots-and-priorities) ·
+[Resources and time windows](#resources-gpus-licences-boards-and-time-windows) ·
 [Python API](#python-api) · [How it works](#how-it-works-short-version) · [Exit codes](#exit-codes)
 
 ## Install
@@ -67,6 +68,7 @@ nodus show train                        # details, evidence, provenance
 nodus logs -f train                     # follow output
 nodus cancel train                      # stops the whole process tree, daemons included
 nodus slots 8                           # at most 8 jobs at once; the rest queue by priority
+nodus submit --needs gpu=2 -- python train.py   # gets 2 free GPUs in CUDA_VISIBLE_DEVICES
 nodus stats --by project                # jobs, CPU-hours and wall-hours
 nodus                                   # the live monitor panel (same as `nodus watch`)
 ```
@@ -110,10 +112,10 @@ Every command, condition and flow file accepts any of these forms:
 |---|---|
 | `12` | job 12 (scripts get the bare id: `A=$(nodus submit -- ./step1.sh)`) |
 | `prep` | the latest job named `prep` in the current project (`-p`, `$NODUS_PROJECT`, or the git repo's name) and scope |
-| `wsbmr::prep` | the latest `prep` in project `wsbmr` |
-| `wsbmr::sweep::prep` | the same, inside scope `sweep` of that project. Scopes (`--scope`) are namespaces and can nest. |
+| `vision::prep` | the latest `prep` in project `vision` |
+| `vision::sweep::prep` | the same, inside scope `sweep` of that project. Scopes (`--scope`) are namespaces and can nest. |
 | `sweep/train` | task `train` of the latest flow named `sweep` (a matrix group means all of its members) |
-| `wsbmr::sweep/train` | the same, in another project |
+| `vision::sweep/train` | the same, in another project |
 
 A name is bound to a job id when you submit, so a typo fails immediately, with a hint if the name
 exists in another project. A bare name looks in the current scope first, then in each enclosing
@@ -124,7 +126,7 @@ scope. Names can't consist only of digits, because they would read as ids.
 `--when` takes a boolean expression over other jobs' outcomes and over time:
 
 ```bash
-nodus submit --when 'ok(train) && (failed(check) || done(wsbmr::baseline))' -- python report.py
+nodus submit --when 'ok(train) && (failed(check) || done(vision::baseline))' -- python report.py
 nodus submit --when 'ok(run_a) ^ ok(run_b)'  -- ./exactly_one_worked.sh      # xor
 nodus submit --when 'started(train)'         -- python monitor.py           # run alongside train
 nodus submit --when '!ok(train)'             -- ./cleanup.sh                # only if train did not succeed
@@ -219,15 +221,15 @@ how many run at once, for the whole store or per project:
 
 ```bash
 nodus slots 14                 # at most 14 jobs at once (store-wide)
-nodus slots 4 -p wsbmr         # and at most 4 of project wsbmr
+nodus slots 4 -p vision         # and at most 4 of project vision
 nodus slots                    # pools, limits, slots in use, jobs queued
-nodus slots off -p wsbmr       # remove a limit
+nodus slots off -p vision       # remove a limit
 ```
 
 ```text
 POOL                       LIMIT   IN USE   QUEUED
 store                         14       14        6
-project wsbmr                  4        4        3
+project vision                  4        4        3
 ```
 
 - **Priority** (`-P N`, default 0) decides which ready job starts next: higher first, then the
@@ -241,6 +243,47 @@ project wsbmr                  4        4        3
   panel (`waiting for 1 slot in the store pool (14/14 in use)`).
 - In flows, `priority` and `slots` are task fields (or `[defaults]`); `nodus submit -P 5 < flow.toml`
   gives every task that priority. A flow's `max_parallel` still applies on top.
+
+## Resources: GPUs, licences, boards, and time windows
+
+Define what your jobs compete for, then ask for it with `--needs`:
+
+```bash
+nodus resource add gpu --devices 0,1,2,3 --env CUDA_VISIBLE_DEVICES   # 4 GPUs, handed out by id
+nodus resource add vivado 2                                           # 2 licence seats
+nodus resource add zcu104 1 --window 'MO-FR 14:00-18:00' --window 'daily 22:00-06:00' --on-close stop
+
+nodus submit --needs gpu=2 -- python train.py          # CUDA_VISIBLE_DEVICES=2,3 (two free ones)
+nodus submit --needs vivado -n synth -- vivado -mode batch -source synth.tcl
+nodus submit --needs zcu104 --time-limit 45m --within-window -- ./program_and_test.sh
+nodus resource                                         # capacity, in use, queued, windows
+```
+
+```text
+NAME             CAPACITY  IN USE  QUEUED  NOW                             DETAILS
+gpu                     4       4       2  available                       devices 0,1,2,3 (in use: 0,1,2,3)  -> $CUDA_VISIBLE_DEVICES
+vivado                  2       1       0  available
+zcu104                  1       0       1  closed; opens 14:00             windows: MO-FR 14:00-18:00; daily 22:00-06:00 (on close: stop)
+```
+
+- **Capacity** is how many units can be in use at once. A job starts only when every resource it
+  needs has room, in the same priority order (and with the same no-starvation rule) as slots.
+- **Devices:** with `--devices`, each job gets specific free ids. They are passed in the variable you
+  name (`--env CUDA_VISIBLE_DEVICES`) and always in `NODUS_RESOURCE_<NAME>`, recorded with the
+  attempt (`nodus show`), and never given to two running jobs at once.
+- **Time windows** (`--window`, repeatable; their union counts): `MO-FR 14:00-18:00`,
+  `daily 22:00-06:00` (overnight), `SA,SU` (whole days), or a booking such as
+  `2026-12-24T08:00..2026-12-24T12:00`. Outside its windows a resource is unavailable: jobs wait,
+  `queued` with `zcu104 window closed; opens 14:00`, and start on their own when it opens.
+- **`--within-window`** (with `--time-limit`) only starts a job if it can finish before the window
+  closes; otherwise it waits for one that is long enough.
+- **When a window closes** on a running job, `--on-close warn` (default) records it in the job's
+  evidence; `--on-close stop` stops the job (state `cancelled`, termination `stopped_by_policy`,
+  exit code 122).
+- In flows, `needs` (`{ gpu = 1 }`) and `within_window` are task fields. A rerun allocates
+  resources again, and refuses if they are not free.
+- Resources are per store, so per user. Sharing a physical board between several users needs a
+  shared calendar; that comes later.
 
 ## How it works (short version)
 
@@ -286,6 +329,7 @@ signal N). Other states have fixed codes:
 |---|---|
 | 120 | cancelled |
 | 121 | timed_out |
+| 122 | stopped by policy (a resource window closed with `--on-close stop`) |
 | 123 | dependency_failed / skipped |
 | 124 | failed_to_start |
 | 125 | lost |
@@ -298,7 +342,7 @@ import nodus
 from nodus import JobManager, Project, Scope
 
 with JobManager():                                   # the store (default ~/.local/state/nodus)
-    with Project("wsbmr", tags=["v3"]):              # project + defaults for everything inside
+    with Project("vision", tags=["v3"]):              # project + defaults for everything inside
         with Scope("sweep", time_limit="2h"):        # a namespace inside the project; scopes nest
             a = nodus.submit(["python", "prep.py"], name="prep")
             b = nodus.submit("python check.py", name="check")
@@ -317,10 +361,13 @@ with JobManager():                                   # the store (default ~/.loc
 - **`and`/`or`/`not` and `if job:`** raise an error instead of silently ignoring the job's state.
 - **A `Job` is an `int`** (its id) with `.state`, `.wait()`, `.cancel()`, `.logs()`, `.rerun()` and
   `.children()`.
-- **Slots and priorities:** `nodus.set_slots(14)`, `nodus.set_slots(4, project="wsbmr")`,
+- **Resources:** `nodus.add_resource("gpu", devices=[0, 1], env="CUDA_VISIBLE_DEVICES")`,
+  `nodus.resources()`; `submit(..., needs={"gpu": 1}, within_window=True)`; `job.alloc` gives the
+  devices a job got.
+- **Slots and priorities:** `nodus.set_slots(14)`, `nodus.set_slots(4, project="vision")`,
   `nodus.slots()`; `submit(..., priority=5, slots=2)` (also as context defaults);
   `job.set_priority(9)` and `job.queue` (why it is waiting).
-- **Looking jobs up:** `nodus.job("prep")` (or `"wsbmr::sweep::prep"`) returns one job and `nodus.jobs(state="failed")`
+- **Looking jobs up:** `nodus.job("prep")` (or `"vision::sweep::prep"`) returns one job and `nodus.jobs(state="failed")`
   returns a list.
 
 `import nodus` is side-effect free: it sets up no logging, touches no RNG, prints nothing and is
@@ -331,11 +378,12 @@ lazily loaded.
 1. **Now (0.2.0a):**
    - supervisor, ledger, evidence-based states, conditions, flows, names and scopes;
    - slot pools and priorities;
+   - named resources (GPUs, licences, boards) with device allocation and time windows;
    - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `archive`,
-     `slots`, `priority`, `resolve`, `stats`, `doctor`;
+     `slots`, `priority`, `resource`, `resolve`, `stats`, `doctor`;
    - the live monitor panel (`nodus watch`).
 2. **Next:**
-   - resources (GPUs, licences, FPGA boards) with time windows and per-user schedules;
+   - shared resources across users (a cooperative calendar and lease files);
    - budgets;
    - a progress protocol and campaign ETA.
 3. **Then:**

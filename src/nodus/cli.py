@@ -112,7 +112,7 @@ def cmd_submit(args) -> int:
                                  tags=args.tag, when=args.when, after=after, time_limit=args.time_limit,
                                  grace=args.grace, tier=args.tier, allow_daemons=args.allow_daemons,
                                  cwd=args.cwd, scope=args.scope, priority=args.priority or 0,
-                                 slots=args.slots)
+                                 slots=args.slots, needs=args.needs, within_window=args.within_window)
     except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     st = store.refresh(jid)
@@ -251,6 +251,14 @@ def cmd_show(args) -> int:
         p(f"  condition  {C.explain(C.parse(spec['when']), _lookup_fn(store), label=store.label)}")
     if kind == "job" and (st.get("priority") or spec.get("slots", 1) != 1):
         p(f"  priority   {st.get('priority', 0)}   slots {spec.get('slots', 1)}")
+    if spec.get("needs"):
+        row = store.db.execute("SELECT alloc FROM jobs WHERE id=?", (jid,)).fetchone()
+        alloc = json.loads(row["alloc"]) if row and row["alloc"] else {}
+        parts = []
+        for name, k in spec["needs"].items():
+            devs = (alloc.get(name) or {}).get("devices")
+            parts.append(f"{name}={k}" + (f" (devices {','.join(devs)})" if devs else ""))
+        p(f"  needs      {', '.join(parts)}" + ("   within its window" if spec.get("within_window") else ""))
     q = store.db.execute("SELECT queue FROM jobs WHERE id=?", (jid,)).fetchone()
     if q and q["queue"]:
         p(f"  queued     {q['queue']}")
@@ -532,6 +540,54 @@ def cmd_slots(args) -> int:
     return 0
 
 
+def cmd_resource(args) -> int:
+    from . import registry as R
+    from . import windows as W
+    from .scheduler import tick
+
+    store = _store(args)
+    action = args.action or "ls"
+    try:
+        if action == "add":
+            R.define(store, args.name, args.capacity, devices=args.devices, env=args.env,
+                     windows=args.window or None, on_close=args.on_close)
+        elif action == "window":
+            if not args.clear and not args.specs:
+                return die("give window specs (e.g. 'MO-FR 14:00-18:00') or --clear")
+            R.define(store, args.name, windows=[] if args.clear else args.specs)
+        elif action == "rm":
+            R.remove(store, args.name)
+    except (R.ResourceError, W.WindowError) as e:
+        return die(str(e))
+    tick(store)
+    now = time.time()
+    rows = R.summary(store, now)
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    if not rows:
+        print("no resources. Define one, e.g.:  nodus resource add gpu --devices 0,1,2,3 --env CUDA_VISIBLE_DEVICES",
+              file=sys.stderr)
+        return 0
+    print(f"{'NAME':<16}{'CAPACITY':>9}{'IN USE':>8}{'QUEUED':>8}  {'NOW':<32}DETAILS")
+    for r in rows:
+        if not r["windows"]:
+            now_s = "available"
+        elif r["open"]:
+            now_s = f"open until {W.describe(r['change'], now)}" if r["change"] else "open"
+        else:
+            now_s = f"closed; opens {W.describe(r['change'], now)}"
+        det = []
+        if r["devices"]:
+            det.append(f"devices {','.join(r['devices'])}" + (f" (in use: {','.join(r['held'])})" if r["held"] else ""))
+        if r["env"]:
+            det.append(f"-> ${r['env']}")
+        if r["windows"]:
+            det.append("windows: " + "; ".join(r["windows"]) + f" (on close: {r['on_close']})")
+        print(f"{r['name']:<16}{r['capacity']:>9}{r['used']:>8}{r['queued']:>8}  {now_s:<30}  {'  '.join(det)}")
+    return 0
+
+
 def cmd_priority(args) -> int:
     from .api import set_priority
 
@@ -653,7 +709,11 @@ def cmd_watch(args) -> int:
 
 def cmd_tick(args) -> int:
     from .scheduler import tick
+    from .store import default_home
 
+    home = os.path.abspath(os.path.expanduser(args.home)) if args.home else default_home()
+    if not os.path.exists(os.path.join(home, "store.json")):
+        return 0  # a scheduled tick for a store that no longer exists: never recreate it
     res = tick(_store(args))
     if not args.quiet and (res["launched"] or res["ruled_out"]):
         print(f"launched {res['launched']} ruled out {res['ruled_out']}")
@@ -688,7 +748,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
         sp.add_argument("-n", "--name", help="job name")
         sp.add_argument("-s", "--scope", help="namespace inside the project, e.g. sweep or sweep::lr "
-                        "(job is then wsbmr::sweep::NAME); bare names in conditions look here first")
+                        "(job is then vision::sweep::NAME); bare names in conditions look here first")
         sp.add_argument("-t", "--tag", action="append", default=[], help="tag (repeatable)")
         sp.add_argument("--when", action="append", default=[], metavar="COND",
                         help="launch condition, e.g. 'ok(12) && (failed(13) || done(14))' (repeatable: ANDed)")
@@ -706,6 +766,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="admission order when slots are limited: higher first (default 0; flows: every task)")
         sp.add_argument("--slots", type=int, default=1, metavar="N",
                         help="slots this job takes from its pools while running (default 1; 0: never waits for one)")
+        sp.add_argument("--needs", action="append", default=[], metavar="RES[=N]",
+                        help="named resources the job needs, e.g. gpu=2 or vivado (repeatable; see `nodus resource`)")
+        sp.add_argument("--within-window", action="store_true",
+                        help="start only if --time-limit fits before the needed resource's window closes")
         sp.add_argument("--wait", action="store_true", default=wait_default, help="wait and exit with the job's exit code")
         sp.add_argument("--json", action="store_true", help="machine-readable output")
         sp.add_argument("-q", "--quiet", action="store_true")
@@ -756,13 +820,44 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("slots", help="show or set how many jobs may run at once (store-wide or per project)",
                         description="Show slot pools, or set a limit: `nodus slots 14` (store-wide), "
-                                    "`nodus slots 4 -p wsbmr` (one project), `nodus slots off [-p P]` (remove). "
+                                    "`nodus slots 4 -p vision` (one project), `nodus slots off [-p P]` (remove). "
                                     "Each running job takes its --slots (default 1) from every pool that applies "
                                     "to it. Limits only gate admission: running jobs are never stopped.")
     sp.add_argument("limit", nargs="?", help="new limit (a number, or 'off')")
     sp.add_argument("-p", "--project", help="the project's pool instead of the store-wide one")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_slots)
+
+    sp = sub.add_parser("resource", help="named resources jobs can need: GPUs, licences, boards, with time windows",
+                        description="List resources, or define them. A job asks with --needs NAME[=N]; it starts "
+                                    "only when every resource it needs has room and an open window.")
+    rsub = sp.add_subparsers(dest="action", metavar="ACTION")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_resource, action=None)
+    rp = rsub.add_parser("ls", help="list resources (default)")
+    rp.add_argument("--json", action="store_true")
+    rp = rsub.add_parser("add", help="define a resource, or update one",
+                         description="Examples:  nodus resource add vivado 2  |  nodus resource add gpu --devices "
+                                     "0,1,2,3 --env CUDA_VISIBLE_DEVICES  |  nodus resource add zcu104 1 --window "
+                                     "'MO-FR 14:00-18:00' --window 'daily 22:00-06:00' --on-close stop")
+    rp.add_argument("name")
+    rp.add_argument("capacity", nargs="?", type=int, help="how many jobs (units) at once (default: number of devices)")
+    rp.add_argument("--devices", help="comma-separated device ids; each job gets specific free ones")
+    rp.add_argument("--env", help="environment variable that receives the allocated device ids, e.g. CUDA_VISIBLE_DEVICES")
+    rp.add_argument("--window", action="append", metavar="SPEC",
+                    help="when it can be used: 'MO-FR 14:00-18:00', 'daily 22:00-06:00', 'SA,SU', "
+                         "'2026-12-24T08:00..2026-12-24T12:00' (repeatable; default: always)")
+    rp.add_argument("--on-close", choices=["warn", "stop"], help="jobs still running when a window closes: "
+                    "record it (warn, default) or stop them")
+    rp.add_argument("--json", action="store_true")
+    rp = rsub.add_parser("window", help="replace a resource's time windows")
+    rp.add_argument("name")
+    rp.add_argument("specs", nargs="*", metavar="SPEC")
+    rp.add_argument("--clear", action="store_true", help="remove all windows (always available)")
+    rp.add_argument("--json", action="store_true")
+    rp = rsub.add_parser("rm", help="remove a resource definition")
+    rp.add_argument("name")
+    rp.add_argument("--json", action="store_true")
 
     sp = sub.add_parser("priority", help="change the priority of waiting jobs (higher starts first)")
     sp.add_argument("priority", type=int, metavar="N")

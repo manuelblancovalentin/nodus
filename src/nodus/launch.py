@@ -89,7 +89,9 @@ def _systemd_cmd(unit: str, adir: str, grace: float, spec: dict) -> list[str]:
     return cmd + ["--", sys.executable, "-I", SHIM_PATH, adir]
 
 
-def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None) -> int:
+def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None,
+           alloc: tuple[dict, dict] | None = None) -> int:
+    """*alloc*: (resource allocation record, environment variables it implies), from admission."""
     """Create and start a new attempt of *job_id*. Returns the attempt number."""
     spec = spec or store.spec(job_id)
     jdir = store.job_dir(job_id)
@@ -101,6 +103,8 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
     if env is None:
         env = dict(os.environ)
     env = {**env, **{k: str(v) for k, v in (spec.get("env_overrides") or {}).items()}}
+    if alloc:
+        env.update(alloc[1])
     tier = choose_tier(spec.get("tier"))
     n, adir = store.new_attempt(job_id)
     unit = store.unit_name(job_id, n) if tier == TIER_SYSTEMD else None
@@ -108,6 +112,7 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
 
     write_json_atomic(os.path.join(adir, "intent.json"), {
         "t": time.time(), "boot_id": proc.boot_id(), "tier": tier, "unit": unit, "attempt": n,
+        **({"alloc": alloc[0]} if alloc else {}),
     })
     write_json_atomic(os.path.join(adir, "launch.json"), {
         "argv": spec["argv"], "cwd": spec.get("cwd"), "grace": grace,

@@ -21,10 +21,11 @@ nodus tree JOB                 # neighbours: what it waits on, what waits on it
 | `failed` | exit code ≠ 0, or killed by a signal | Read the logs. A signal such as `SIGKILL` with high memory in `show` usually means the kernel's out-of-memory killer. Fix the cause, then `nodus rerun JOB`. |
 | `timed_out` | hit `--time-limit` | Raise the limit, or check the logs for a hang. |
 | `failed_to_start` | the supervisor could not start the command | The evidence says why: command not found, bad `cwd`, or the unit failed. Check with `nodus doctor`. |
-| `queued` in `ls` (state `waiting`) | ready, but held back by slot limits or a flow's `max_parallel` | `nodus show JOB` gives the reason; `nodus slots` shows the pools. Raise the priority (`nodus priority N JOB`) or wait; change limits only if the user asks. |
+| `queued` in `ls` (state `waiting`) | ready, but held back by slot limits, a resource's capacity or closed window, or a flow's `max_parallel` | `nodus show JOB` gives the reason; `nodus slots` shows the pools. Raise the priority (`nodus priority N JOB`) or wait; change limits only if the user asks. |
 | `waiting` (for long) | its condition is not true yet | `nodus show` prints the condition with each atom marked ✓/✗/…. Look for a dependency that is still running or a time window. Running `nodus tick` forces an admission pass. |
 | `dependency_failed` | the condition can never hold because something failed | Fix and rerun the failed upstream job. Resubmit this one if its condition needs it. |
 | `skipped` | an untaken branch (e.g. `--after-fail` of a job that succeeded) | Nothing; this is normal. |
+| `cancelled` with termination `stopped_by_policy` (exit 122) | a resource window closed while it ran (`on_close = stop`) | Rerun inside a window, or with `--within-window --time-limit ...` so it only starts when it fits. |
 | `cancelled` | someone ran `nodus cancel` | `events` in `show --json` records when. |
 | `lost` | the supervisor vanished without an exit record (reboot, OOM-killed shim) | Check the logs for how far it got. Then `nodus rerun JOB`, or record the truth: `nodus resolve --as failed --note "..." JOB`. |
 | `unknown` | the evidence is contradictory or incomplete | Read the evidence lines. Never assume success. Resolve only with real proof, such as output files. |
