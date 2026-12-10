@@ -34,7 +34,7 @@ and keeps a durable record you can query at any later moment:
   **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
   *flow*.
 
-> **Status: alpha (0.2.0a1), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: alpha (0.2.0a2), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 **Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
@@ -47,29 +47,37 @@ and keeps a durable record you can query at any later moment:
 
 ## Install
 
-> **Not from PyPI yet.** `pip install nodus` currently installs **0.1.1, the legacy code** this
-> rewrite replaces (different commands, different store). Until 0.2.0 is released there, install
-> from GitHub, pinned to a commit.
+> **Not on PyPI yet.** `pip install nodus` currently installs **0.1.1, the legacy code** this
+> rewrite replaces (different commands, different store; see [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
+> Until 0.2 is released there, install from GitHub, pinned to a commit.
 
-Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
-
-**Pinned to a commit** (recommended: every machine and every run gets exactly the same code):
+Linux, Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
 
 ```bash
 # 1. pick the commit: the latest on main, or one you have tested
 git ls-remote https://github.com/manuelblancovalentin/nodus refs/heads/main
-# 2. install that exact commit, as a tool (pipx) or into the environment you run from (pip)
+# 2. install that exact commit as a command-line tool (recommended: pipx, or uv)
 pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
+uv tool install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
+#    or, to `import nodus` from a project's own virtual environment:
 pip install "nodus @ git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
 # 3. check: the version must be 0.2.x, and doctor reports the isolation tier
 nodus --version
 nodus doctor
 ```
 
-`<COMMIT>` is the full 40-character hash (a branch name such as `main` would move under you). To
-record what is installed: `pip show nodus` and `pip freeze | grep nodus` show the URL and commit
-(`nodus @ git+https://...@<hash>`). To upgrade, install again with the new hash; the store on disk
-is kept across versions.
+`<COMMIT>` is the full 40-character hash (a branch name such as `main` would move under you).
+`pip show nodus` and `pip freeze | grep nodus` record the URL and commit that are installed.
+
+Jobs run with the environment and the `python` of the shell that submits them, not with nodus'
+own interpreter, so a pipx install works with any conda env or venv.
+
+**Before upgrading,** let running and waiting jobs finish, back up the store, and install the new
+version next to the old one. [docs/install.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md) covers:
+- durable install locations;
+- upgrading and rolling back with a store backup;
+- compatibility checks;
+- telling this nodus from legacy 0.1.x.
 
 ## Quick start
 
@@ -492,7 +500,7 @@ The SQLite index can be rebuilt at any time with `nodus reindex`.
 - **Safety:** nodus only signals its own jobs' cgroups, or processes verified through a pidfd against
   their recorded start time. A recycled PID is never signalled.
 
-See [docs/design.md](docs/design.md) for the state machine, records and recovery rules.
+See [docs/design.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/design.md) for the state machine, records and recovery rules.
 
 ## Exit codes
 
@@ -570,11 +578,12 @@ lazily loaded.
 
 ## More documentation
 
+- [installing, upgrading and rolling back](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md);
 - `man nodus` (installed with the package, or `man -l man/nodus.1` from a checkout);
-- a [tldr page](docs/tldr/nodus.md);
-- [agent skills](skills/README.md) that teach coding agents to run, chain and debug nodus jobs;
-- [design notes](docs/design.md);
-- the demos above are recorded with [docs/demo/record.py](docs/demo/record.py) (real shell, real
+- a [tldr page](https://github.com/manuelblancovalentin/nodus/blob/main/docs/tldr/nodus.md);
+- [agent skills](https://github.com/manuelblancovalentin/nodus/blob/main/skills/README.md) that teach coding agents to run, chain and debug nodus jobs;
+- [design notes](https://github.com/manuelblancovalentin/nodus/blob/main/docs/design.md);
+- the demos above are recorded with [docs/demo/record.py](https://github.com/manuelblancovalentin/nodus/blob/main/docs/demo/record.py) (real shell, real
   panel), so they can be regenerated after UI changes.
 
 ## License

@@ -958,8 +958,13 @@ def cmd_stats(args) -> int:
 
 
 def cmd_doctor(args) -> int:
+    from . import _platform
     from .doctor import facts, report
 
+    why = _platform.problem()
+    if why:  # say why, without creating a store
+        print(json.dumps({"supported": False, "problem": why}, indent=1) if args.json else f"[FAIL] {why}")
+        return 2
     f = facts(_store(args))
     if args.json:
         print(json.dumps(f, indent=1))
@@ -1268,14 +1273,17 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, flag, False):
             os.environ[var] = "1"  # also seen by everything this process runs
     if not getattr(args, "func", None):
-        if sys.stdin.isatty() and sys.stdout.isatty():  # bare `nodus` in a terminal opens the panel
-            args.project, args.interval, args.active = None, 1.0, False
-            return cmd_watch(args)
-        parser.print_help()
-        return 2
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.print_help()
+            return 2
+        args.project, args.interval, args.active = None, 1.0, False  # bare `nodus` in a terminal: the panel
+        args.func = cmd_watch
+    from ._platform import UnsupportedPlatformError
+    from .store import StoreVersionError
+
     try:
         return args.func(args) or 0
-    except (policy.ReadOnlyError, policy.LogsHiddenError) as e:
+    except (policy.ReadOnlyError, policy.LogsHiddenError, UnsupportedPlatformError, StoreVersionError) as e:
         return die(str(e))
     except BrokenPipeError:
         return 0

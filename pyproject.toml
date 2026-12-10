@@ -5,13 +5,14 @@ build-backend = "hatchling.build"
 [project]
 name = "nodus"
 dynamic = ["version"]
-description = "Project-oriented job manager and process monitor for shared Linux servers, no root required"
+description = "Queue Linux jobs, follow process trees, and see what each attempt cost. A terminal dashboard and Python API for shared servers."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "Manuel Blanco Valentin" }]
-keywords = ["jobs", "queue", "process", "monitor", "provenance", "systemd", "cgroups", "hpc"]
+keywords = ["jobs", "queue", "scheduler", "process", "monitor", "provenance", "systemd", "cgroups", "hpc",
+            "research", "tui"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
@@ -19,10 +20,20 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Topic :: System :: Distributed Computing",
+    "Typing :: Typed",
     "Topic :: System :: Monitoring",
     "Topic :: Utilities",
 ]
-# The core is deliberately dependency-free (stdlib only). Optional extras come later (TUI).
+# The CLI, the Python API and the supervisor need only the stdlib; Textual is for the panel, which
+# every install includes. Only tui.py imports it.
 dependencies = [
     "textual>=0.80",
     "tomli>=1.1; python_version < '3.11'",
@@ -36,13 +47,21 @@ demo = ["pyte", "pillow", "fonttools"]  # docs/demo/record.py (also needs ffmpeg
 
 [project.urls]
 Homepage = "https://github.com/manuelblancovalentin/nodus"
+Documentation = "https://github.com/manuelblancovalentin/nodus#readme"
+Changelog = "https://github.com/manuelblancovalentin/nodus/blob/main/CHANGELOG.md"
 Issues = "https://github.com/manuelblancovalentin/nodus/issues"
+Source = "https://github.com/manuelblancovalentin/nodus"
 
 [project.scripts]
 nodus = "nodus.cli:main"
 
 [tool.hatch.version]
 path = "src/nodus/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+# tests, docs, the man page, skills and tools/ ship; caches, agent settings and the README's images
+# (served from GitHub) do not
+exclude = ["/.claude", "/docs/imgs", "/.pytest_cache", "/.ruff_cache", "/dist", "**/__pycache__"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/nodus"]

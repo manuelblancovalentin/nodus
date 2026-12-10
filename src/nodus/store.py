@@ -32,6 +32,10 @@ from .util import append_jsonl, is_network_fs, read_json, read_jsonl, write_json
 
 SCHEMA = 1
 
+
+class StoreVersionError(RuntimeError):
+    """The store was written by a newer, incompatible nodus."""
+
 _INDEX_SQL = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY,
@@ -119,12 +123,18 @@ class StoreError(Exception):
 
 class Store:
     def __init__(self, home: str | None = None):
+        from . import _platform
+
+        _platform.require()  # before anything is created
         self.home = os.path.abspath(home or default_home())
         os.makedirs(os.path.join(self.home, "jobs"), mode=0o700, exist_ok=True)
         meta_path = os.path.join(self.home, "store.json")
         meta = read_json(meta_path)
         if meta is None:
-            meta = {"schema": SCHEMA, "store_id": secrets.token_hex(4), "created": time.time()}
+            from . import __version__
+
+            meta = {"schema": SCHEMA, "store_id": secrets.token_hex(4), "created": time.time(),
+                    "created_by": f"nodus {__version__}"}
             try:  # first writer wins
                 fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
                 os.write(fd, (json.dumps(meta, indent=1) + "\n").encode())
@@ -132,6 +142,15 @@ class Store:
             except FileExistsError:
                 time.sleep(0.05)
                 meta = read_json(meta_path) or meta
+        if int(meta.get("schema") or 0) > SCHEMA:  # written by a newer nodus: don't touch it
+            from . import __version__
+
+            raise StoreVersionError(
+                f"the store {self.home} has schema {meta['schema']} ({meta.get('created_by') or 'a newer nodus'}); "
+                f"nodus {__version__} understands schema {SCHEMA}. Use the nodus version that wrote it, "
+                f"or restore a backup made for this version (docs/install.md, 'Rolling back')")
+        self.schema = int(meta.get("schema") or SCHEMA)
+        self.created_by = meta.get("created_by")
         self.store_id: str = meta["store_id"]
         self.index_dir = self._index_dir()
         os.makedirs(self.index_dir, mode=0o700, exist_ok=True)

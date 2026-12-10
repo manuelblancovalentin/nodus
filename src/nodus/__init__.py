@@ -17,14 +17,14 @@
 See ``nodus.session`` for the full API.
 """
 
-__version__ = "0.2.0a1"
+__version__ = "0.2.0a2"  # the only place the version is set (packaging reads it)
 
 _SESSION = ("JobManager", "Project", "Scope", "Job", "Cond", "submit", "flow", "job", "jobs", "wait",
             "cancel", "status", "ok", "failed", "done", "started", "after", "before", "NOT", "AND", "OR",
             "XOR", "set_slots", "slots",
             "add_resource", "remove_resource", "resources", "progress", "steps", "track", "adopt")
 
-__all__ = ["Store", "submit_flow", "__version__", *_SESSION]
+__all__ = ["Store", "submit_flow", "UnsupportedPlatformError", "StoreVersionError", "__version__", *_SESSION]
 
 
 def __getattr__(name):  # lazy: keep `import nodus` fast and side-effect free
@@ -32,6 +32,14 @@ def __getattr__(name):  # lazy: keep `import nodus` fast and side-effect free
         from .store import Store
 
         return Store
+    if name == "UnsupportedPlatformError":
+        from ._platform import UnsupportedPlatformError
+
+        return UnsupportedPlatformError
+    if name == "StoreVersionError":
+        from .store import StoreVersionError
+
+        return StoreVersionError
     if name == "submit_flow":  # 0.2.0a0 name
         from .session import flow
 

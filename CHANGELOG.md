@@ -1,6 +1,48 @@
 # Changelog
 
-## 0.2.0a1 (unreleased)
+## 0.2.0a2 (unreleased)
+
+### Packaging and installation
+
+- Version 0.2.0a2, set only in `nodus/__init__.py`. The packaging reads it from there, and a test
+  checks that the man page, README and changelog agree with it.
+- **Linux only, enforced.** On another system every command and the Python API refuse with
+  `UnsupportedPlatformError` before any store is created or changed. `--version`, `--help` and
+  `doctor` still work and explain the requirements.
+- **Store compatibility.** New stores record the version that created them. A store written with a
+  newer schema is refused (`StoreVersionError`) and left unchanged, never misread.
+- `nodus doctor` adds:
+  - this installation's package and interpreter;
+  - every `nodus` on PATH, with a warning when the first one is another installation;
+  - legacy 0.1.x data in `~/.nodus`, reported and never touched;
+  - the store schema and who created it;
+  - active jobs, with a warning against upgrading in place.
+- Metadata changes:
+  - a new description;
+  - classifiers for Python 3.10–3.14;
+  - Documentation, Changelog and Source URLs;
+  - `py.typed`;
+  - absolute links in the README, so they work on PyPI;
+  - an sdist without caches, agent settings or README images (203 KB instead of 2.1 MB).
+
+  The `tui` extra is kept for old instructions.
+- `docs/install.md`:
+  - requirements;
+  - pipx, uv tool or pip;
+  - jobs keep the submitter's environment and interpreter;
+  - durable install locations;
+  - no in-place upgrades with active or waiting jobs;
+  - store backup, compatibility checks and rollback;
+  - telling this nodus from legacy 0.1.x, and preserving its data.
+- `tools/check_dist.py` (Linux):
+  - builds the wheel and sdist, runs `twine check --strict`, inspects their files and metadata,
+    and prints SHA-256;
+  - installs each artifact alone into empty environments, per Python version, and checks the CLI,
+    doctor, help, man page, jobs, a flow, rerun accounting, the panel and the API on each tier;
+  - checks pipx and uv tool installs, and that jobs inherit the submitter's environment;
+  - optionally checks legacy and earlier-0.2 upgrades and rollbacks.
+
+## 0.2.0a1 (never published; its changes are listed here with 0.2.0a2's)
 
 ### Added
 

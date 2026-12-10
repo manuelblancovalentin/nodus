@@ -38,6 +38,34 @@ def _logind_kill_user_processes() -> str:
     return val or "not set (default: no)"
 
 
+def executables() -> list[dict]:
+    """Every `nodus` on PATH, in PATH order, and whether it is this installation."""
+    here = os.path.abspath(sys.executable)  # not realpath: venvs symlink the same base interpreter
+    out, seen = [], set()
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        p = os.path.join(d or ".", "nodus")
+        if p in seen or not (os.path.isfile(p) and os.access(p, os.X_OK)):
+            continue
+        seen.add(p)
+        shebang = ""
+        try:
+            with open(p, "rb") as f:
+                first = f.readline(512)
+            if first.startswith(b"#!"):
+                shebang = first[2:].decode(errors="replace").strip().split()[0]
+        except OSError:
+            pass
+        out.append({"path": p, "interpreter": shebang or None,
+                    "this": bool(shebang) and os.path.abspath(shebang) == here})
+    return out
+
+
+def legacy_data() -> str | None:
+    """nodus 0.1.x kept its database and logs in ~/.nodus; 0.2 never reads or changes it."""
+    p = os.path.expanduser("~/.nodus")
+    return p if os.path.isdir(p) else None
+
+
 def facts(store) -> dict:
     uid = os.getuid()
     rt = L.runtime_dir()
@@ -61,8 +89,17 @@ def facts(store) -> dict:
                         var_tmp_age = parts[6]
         except OSError:
             continue
+    from . import __version__
+    from . import states as S
+    from .store import SCHEMA
+
+    rows = store.db.execute("SELECT state, COUNT(*) n FROM jobs WHERE archived=0 GROUP BY state").fetchall()
+    counts = {r["state"]: r["n"] for r in rows}
+    active = {k: v for k, v in counts.items() if k in S.LAUNCHED or k == S.WAITING}
     return {
-        "nodus": {"python": sys.executable, "python_version": platform.python_version()},
+        "nodus": {"version": __version__, "python": sys.executable, "python_version": platform.python_version(),
+                  "package": os.path.dirname(os.path.abspath(__file__)), "executables": executables(),
+                  "legacy_data": legacy_data()},
         "kernel": platform.release(),
         "systemd_version": L.systemd_version(),
         "cgroup_v2": cg2,
@@ -75,7 +112,9 @@ def facts(store) -> dict:
         "subreaper": True,
         "boot_id": proc.boot_id(),
         "store": {"home": store.home, "home_fs": fs_type(store.home), "index_dir": store.index_dir,
-                  "index_fs": fs_type(store.index_dir), "store_id": store.store_id},
+                  "index_fs": fs_type(store.index_dir), "store_id": store.store_id,
+                  "schema": store.schema, "schema_supported": SCHEMA, "created_by": store.created_by,
+                  "active_jobs": active},
         "var_tmp_age": var_tmp_age,
         "systemd_run": bool(shutil.which("systemd-run")),
         "tier": tier,
@@ -93,7 +132,19 @@ def report(f: dict) -> tuple[list[str], int]:
         if level == warn:
             worst = 1
 
-    add(info, f"kernel {f['kernel']}, systemd {f['systemd_version'] or 'not found'}, python {f['nodus']['python_version']}")
+    n = f["nodus"]
+    add(info, f"nodus {n['version']} from {n['package']} (python {n['python_version']}: {n['python']})")
+    exes = n["executables"]
+    if not exes:
+        add(info, "no `nodus` on PATH (running as a module or from a full path)")
+    elif not exes[0]["this"]:
+        add(warn, f"the first `nodus` on PATH is {exes[0]['path']} (interpreter {exes[0]['interpreter']}), "
+                  "not this installation: check which one you run (`type -a nodus`)")
+    if len(exes) > 1:
+        add(info, "several `nodus` on PATH: " + ", ".join(e["path"] + (" (this)" if e["this"] else "") for e in exes))
+    if n["legacy_data"]:
+        add(info, f"{n['legacy_data']} holds data of legacy nodus 0.1.x; this version never reads or changes it")
+    add(info, f"kernel {f['kernel']}, systemd {f['systemd_version'] or 'not found'}")
     if f["tier"] == L.TIER_SYSTEMD:
         add(ok, "tier A (systemd): each job runs in its own user unit -> whole-tree containment, "
                 "exact CPU/memory accounting from the cgroup")
@@ -132,6 +183,11 @@ def report(f: dict) -> tuple[list[str], int]:
         add(warn, "no pidfd support (Python < 3.9 or old kernel): PID-reuse protection uses start times only")
     s = f["store"]
     add(info, f"store {s['home']} ({s['home_fs']}), index {s['index_dir']} ({s['index_fs']})")
+    add(info, f"store schema {s['schema']} (this nodus reads up to {s['schema_supported']}), "
+              f"created by {s['created_by'] or 'nodus 0.2.0a1 or earlier'}")
+    if s["active_jobs"]:
+        add(info, "active jobs: " + ", ".join(f"{v} {k}" for k, v in sorted(s["active_jobs"].items())) +
+            ". Don't upgrade or remove this installation in place until they finish (docs/install.md)")
     if is_network_fs(s["index_dir"]):
         add(warn, "the index is on a network filesystem: SQLite WAL is unsafe there; set NODUS_INDEX_DIR to local disk")
     if s["index_dir"].startswith("/var/tmp") and f["var_tmp_age"] not in (None, "-"):
