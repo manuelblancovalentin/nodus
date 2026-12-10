@@ -1,6 +1,29 @@
 # Changelog
 
-## 0.2.0a0 (unreleased)
+## 0.2.0a1 (unreleased)
+
+### Added
+
+- **Jobs can be referred to by name everywhere an id is accepted:** conditions, `--after`, flow
+  files and every command.
+  - Forms: `prep`, `project::prep`, `project::scope::prep`, `flow/task`, `project::flow/task`.
+  - Names are bound at submit time, with hints on typos.
+  - Flow tasks can depend on jobs outside their flow.
+- **Scopes** (`--scope`, `Scope(...)`): nested namespaces inside a project.
+- **Python API:**
+  - `JobManager`, `Project` and `Scope` context managers that carry defaults;
+  - `Job` handles, which are their id as an int;
+  - conditions built with `&`, `|`, `^` and `~`, plus `nodus.after()` and `nodus.before()`;
+  - `nodus.flow()` from a dict;
+  - `nodus.job()` and `nodus.jobs()` lookups.
+
+### Fixed
+
+- Cancelling a job in its first instant now gives `cancelled` immediately. It used to show
+  `starting`, then `failed_to_start` after 30 s.
+- Times in stored conditions are written as `@epoch`, so dates before 2001 round-trip.
+
+## 0.2.0a0
 
 A complete rewrite. Incompatible with 0.1.x, which remains available under the git tag
 `legacy-0.1.1`.

@@ -111,12 +111,29 @@ def attempt_state(adir: str, cancel_requested: bool = False, now: float | None =
     if intent.get("boot_id") and boot and intent["boot_id"] != boot:
         return Verdict(S.LOST, ["host rebooted before the attempt finished starting"], "reboot")
     age = now - float(intent.get("t", now))
+    def gone(why: str) -> Verdict:
+        # The supervisor ended before it could even record itself (so the job never ran).
+        if cancel_requested:
+            return Verdict(S.CANCELLED, ["cancelled before the job started"], "cancelled")
+        return Verdict(S.FAILED_TO_START, [why], "launch_failed")
+
     if tier == "detached":
         launcher = read_json(os.path.join(adir, "launcher.json"))
-        if launcher and proc.is_alive(launcher["shim_pid"], launcher.get("shim_starttime")):
-            return Verdict(S.STARTING, ["supervisor process alive, not yet recorded"])
+        if launcher:
+            if proc.is_alive(launcher["shim_pid"], launcher.get("shim_starttime")):
+                return Verdict(S.STARTING, ["supervisor process alive, not yet recorded"])
+            ex = read_json(os.path.join(adir, "exit.json"))  # it may have just finished
+            if ex is not None:
+                return from_exit(ex, cancel_requested)
+            if read_json(os.path.join(adir, "shim.json")) is None:
+                return gone("supervisor exited before starting the job")
+            return attempt_state(adir, cancel_requested, now)
     elif tier == "systemd" and intent.get("unit"):
         active = unit_active(intent["unit"])
+        if active is False and (cancel_requested or age > 2):
+            if read_json(os.path.join(adir, "shim.json")) is None and read_json(os.path.join(adir, "exit.json")) is None:
+                return gone(f"unit {intent['unit']} ended before the supervisor started the job")
+            return attempt_state(adir, cancel_requested, now)
         if active:
             if age > START_GRACE_S:
                 return Verdict(S.RUNNING_UNSUPERVISED, [f"unit {intent['unit']} active but supervisor never recorded itself"])

@@ -47,6 +47,34 @@ from .util import parse_duration
 NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 
+def check_name(name: str, what: str = "name") -> None:
+    """Names are references (`prep`, `proj::prep`, `sweep/train`), so they must not look like ids
+    or contain the scope separators."""
+    if not NAME_RE.match(name) or name.isdigit():
+        raise SubmitError(f"invalid {what} {name!r}: use letters, digits, '_', '.', '-' "
+                          "(and not only digits, which would read as a job id)")
+
+
+def check_scope(scope: str | None) -> str:
+    scope = (scope or "").strip()
+    for part in scope.split("::") if scope else []:
+        check_name(part, "scope")
+    return scope
+
+
+def store_resolver(store, project, scope: str = ""):
+    from .store import StoreError
+
+    def resolver(ref) -> list[int]:
+        if isinstance(ref, int):
+            ref = str(ref)
+        try:
+            return store.resolve_ref(ref, project, scope)
+        except StoreError as e:
+            raise C.ConditionError(str(e)) from None
+    return resolver
+
+
 class SubmitError(ValueError):
     pass
 
@@ -100,11 +128,11 @@ def deps_of(cond: str | None) -> list[dict]:
 
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
-              env_overrides=None, git_cache=None) -> dict:
-    if name is not None and not NAME_RE.match(name.split("[", 1)[0]):
-        raise SubmitError(f"invalid name {name!r}: use letters, digits, '_', '.', '-'")
+              env_overrides=None, git_cache=None, scope="") -> dict:
+    if name is not None and key is None:
+        check_name(name)
     return {
-        "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project,
+        "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project, "scope": scope,
         "name": name, "tags": list(tags), "when": when, "deps": deps_of(when),
         "time_limit": time_limit, "grace": grace, "tier": tier, "allow_daemons": allow_daemons,
         "parent": parent, "key": key, "env_overrides": env_overrides or {},
@@ -114,7 +142,7 @@ def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, tim
 
 def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None, tags=(),
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
-                   allow_daemons=False, env=None) -> int:
+                   allow_daemons=False, env=None, scope=None, env_overrides=None) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
 
@@ -122,13 +150,12 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
     env = dict(os.environ if env is None else env)
     argv, display = command_argv(cmd, shell)
 
-    def resolver(ref: str):
-        if not ref.isdigit() or not store.exists(int(ref)):
-            raise C.ConditionError(f"no such job: {ref}" + ("" if ref.isdigit() else " (use a job id)"))
-        return [int(ref)]
-
-    cond = build_condition(list(when), list(after), resolver)
-    spec = task_spec(argv=argv, display=display, cwd=cwd, project=project or default_project(cwd),
+    project = project or default_project(cwd)
+    scope = check_scope(scope)
+    cond = build_condition(list(when), list(after), store_resolver(store, project, scope))
+    if env_overrides:
+        env.update({k: str(v) for k, v in env_overrides.items()})
+    spec = task_spec(argv=argv, display=display, cwd=cwd, project=project, scope=scope,
                      name=name, tags=tags, when=cond, time_limit=_duration(time_limit),
                      grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env)
     jid = store.create_job(spec, env=env)
@@ -203,8 +230,7 @@ def expand_tasks(data: dict) -> list[dict]:
         if unknown:
             raise SubmitError(f"task #{i + 1}: unknown field(s) {sorted(unknown)}")
         name = t.get("name") or f"task{i + 1}"
-        if not NAME_RE.match(name):
-            raise SubmitError(f"invalid task name {name!r}: use letters, digits, '_', '.', '-'")
+        check_name(name, "task name")
         if name in groups:
             raise SubmitError(f"duplicate task name {name!r}")
         if "cmd" not in t:
@@ -226,22 +252,36 @@ def expand_tasks(data: dict) -> list[dict]:
     return out, groups
 
 
-def submit_flow(store, text: str, *, cwd=None, project=None, name=None, tier=None, env=None,
-                max_parallel=None) -> int:
+def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, env=None,
+                max_parallel=None, scope=None) -> int:
+    """Submit a flow given as TOML/JSON text or as an already-parsed dict."""
     from .scheduler import schedule_tick, tick
 
-    data = parse_flow_text(text)
+    data = text if isinstance(text, dict) else parse_flow_text(text)
+    if isinstance(text, dict):
+        text = json.dumps(text)
     cwd = os.path.abspath(cwd or os.getcwd())
     env = dict(os.environ if env is None else env)
     tasks, groups = expand_tasks(data)
     by_key = {t["key"]: t for t in tasks}
 
+    project = project or data.get("project") or default_project(cwd)
+    scope = check_scope(scope if scope is not None else data.get("scope"))
+    if data.get("name") is not None or name is not None:
+        check_name(name or data.get("name"), "flow name")
+    external = store_resolver(store, project, scope)
+
     def names_for(ref: str) -> list[str]:
+        """Sibling tasks first (by group or exact key); otherwise any job in the store, kept as
+        '#<id>' so it is not mistaken for a sibling."""
         if ref in groups:
             return groups[ref]
         if ref in by_key:
             return [ref]
-        raise C.ConditionError(f"unknown task {ref!r} in condition")
+        try:
+            return [f"#{i}" for i in external(ref)]
+        except C.ConditionError as e:
+            raise C.ConditionError(f"{ref!r} is neither a task of this flow nor an existing job: {e}") from None
 
     # Parse every condition against task keys, then check the graph is acyclic.
     parsed: dict[str, object] = {}
@@ -262,20 +302,19 @@ def submit_flow(store, text: str, *, cwd=None, project=None, name=None, tier=Non
                 raise SubmitError(f"task {t['key']!r}: {e}") from None
             # resolve() above maps names -> keys; JobAtom.ref now holds keys
             parsed[t["key"]] = node
-            edges[t["key"]] = {a.ref for a in C.job_atoms(node)}
+            edges[t["key"]] = {a.ref for a in C.job_atoms(node) if not a.ref.startswith("#")}
         else:
             edges[t["key"]] = set()
         if t["key"] in edges[t["key"]]:
             raise SubmitError(f"task {t['key']!r} depends on itself")
     order = _toposort(edges)
 
-    project = project or data.get("project") or default_project(cwd)
     flow_name = name or data.get("name")
     mp = max_parallel if max_parallel is not None else data.get("max_parallel")
     git_cache: dict = {}
     with store.lock():
         flow_id = store.create_job({
-            "kind": "flow", "project": project, "name": flow_name, "tags": data.get("tags", []),
+            "kind": "flow", "project": project, "scope": scope, "name": flow_name, "tags": data.get("tags", []),
             "display": f"flow: {len(tasks)} tasks", "max_parallel": mp, "cwd": cwd,
             "provenance": provenance.capture([], cwd, env, git_cache), "source": text,
         }, env=env)
@@ -287,14 +326,14 @@ def submit_flow(store, text: str, *, cwd=None, project=None, name=None, tier=Non
             tcwd = os.path.abspath(os.path.join(cwd, t.get("cwd") or "."))
             cond = None
             if key in parsed:
-                node = C.resolve(parsed[key], lambda k: [ids[k]])
+                node = C.resolve(parsed[key], lambda k: [int(k[1:])] if k.startswith("#") else [ids[k]])
                 cond = C.unparse(node)
             spec = task_spec(argv=argv, display=display, cwd=tcwd, project=project, name=key,
                              tags=t.get("tags", []), when=cond, time_limit=_duration(t.get("time_limit")),
                              grace=float(t.get("grace", 30)), tier=t.get("tier") or tier,
                              allow_daemons=bool(t.get("allow_daemons", False)), env=env,
                              parent=flow_id, key=key, env_overrides=t.get("env") or {},
-                             git_cache=git_cache)
+                             git_cache=git_cache, scope=scope)
             spec["params"] = t.get("params") or {}
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
             for ta in C.time_atoms(parsed[key]) if key in parsed else []:

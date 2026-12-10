@@ -1,26 +1,42 @@
 """nodus: a project-oriented job manager and process monitor for shared Linux servers.
 
 ``import nodus`` is cheap and has no side effects (no logging setup, no RNG use, no output).
-The Python API mirrors the CLI::
+
+::
 
     import nodus
-    a = nodus.submit(["python", "prep.py"], project="demo")      # job id
-    b = nodus.submit("python train.py --lr 0.1", when=f"ok({a})")
-    nodus.wait([b])                                              # {id: status}
+    from nodus import JobManager, Project, Scope
+
+    with JobManager():
+        with Project("demo"), Scope("sweep", time_limit="2h"):
+            a = nodus.submit(["python", "prep.py"], name="prep")
+            b = nodus.submit("python check.py", name="check")
+            c = nodus.submit("python train.py", when=a & nodus.NOT(b))
+            c.wait()
+
+See ``nodus.session`` for the full API.
 """
 
-__version__ = "0.2.0a0"
+__version__ = "0.2.0a1"
 
-__all__ = ["Store", "submit", "submit_flow", "status", "wait", "cancel", "__version__"]
+_SESSION = ("JobManager", "Project", "Scope", "Job", "Cond", "submit", "flow", "job", "jobs", "wait",
+            "cancel", "status", "ok", "failed", "done", "started", "after", "before", "NOT", "AND", "OR",
+            "XOR")
+
+__all__ = ["Store", "submit_flow", "__version__", *_SESSION]
 
 
-def __getattr__(name):  # lazy: keep `import nodus` fast
+def __getattr__(name):  # lazy: keep `import nodus` fast and side-effect free
     if name == "Store":
         from .store import Store
 
         return Store
-    if name in ("submit", "submit_flow", "status", "wait", "cancel"):
-        from . import api
+    if name == "submit_flow":  # 0.2.0a0 name
+        from .session import flow
 
-        return getattr(api, name)
-    raise AttributeError(name)
+        return flow
+    if name in _SESSION:
+        from . import session
+
+        return getattr(session, name)
+    raise AttributeError(f"module 'nodus' has no attribute {name!r}")

@@ -94,7 +94,7 @@ class Xor:
 # --------------------------------------------------------------------------- parsing
 
 _TOKEN = re.compile(
-    r"\s*(?:(?P<op>&&|\|\||\^|!|\(|\))|(?P<str>\"[^\"]*\"|'[^']*')|(?P<word>[A-Za-z0-9_.:\-\[\]=*/+@]+))"
+    r"\s*(?:(?P<op>&&|\|\||\^|!|\(|\))|(?P<str>\"[^\"]*\"|'[^']*')|(?P<word>[A-Za-z0-9_.:\-\[\]=*/+@,]+))"
 )
 
 
@@ -196,8 +196,10 @@ def parse(text: str, now: float | None = None):
 
 def parse_time(text: str, now: float) -> float:
     t = text.strip()
+    if re.fullmatch(r"@-?\d+(\.\d+)?", t):
+        return float(t[1:])  # normalised form: @epoch-seconds
     if re.fullmatch(r"\d+(\.\d+)?", t) and float(t) > 1e9:
-        return float(t)  # already epoch seconds (normalised form)
+        return float(t)  # epoch seconds (normalised form of 0.2.0a0)
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
         try:
             return datetime.strptime(t, fmt).timestamp()
@@ -264,21 +266,23 @@ def unparse(node, top: bool = True) -> str:
     if isinstance(node, JobAtom):
         return f"{node.func}({node.ref})"
     if isinstance(node, TimeAtom):
-        return f"{node.func}({node.when:.0f})"
+        return f"{node.func}(@{node.when:.0f})"
     if isinstance(node, Not):
         return "!" + unparse(node.arg, False)
     s = _SEP[type(node)].join(unparse(a, False) for a in node.args)
     return s if top else f"({s})"
 
 
-def pretty(node, top: bool = True) -> str:
-    """Human form: like unparse, but with readable times."""
+def pretty(node, top: bool = True, label=None) -> str:
+    """Human form: like unparse, but with readable times and, given *label(id)*, job names."""
+    if isinstance(node, JobAtom) and label is not None and node.ref.isdigit():
+        return f"{node.func}({label(int(node.ref))})"
     if isinstance(node, TimeAtom):
         return f'{node.func}("{datetime.fromtimestamp(node.when):%Y-%m-%d %H:%M}")'
     if isinstance(node, Not):
-        return "!" + pretty(node.arg, False)
+        return "!" + pretty(node.arg, False, label)
     if isinstance(node, (And, Or, Xor)):
-        s = _SEP[type(node)].join(pretty(a, False) for a in node.args)
+        s = _SEP[type(node)].join(pretty(a, False, label) for a in node.args)
         return s if top else f"({s})"
     return unparse(node, top)
 
@@ -347,13 +351,13 @@ def blames_failure(node, lookup) -> bool:
     return go(node, True)
 
 
-def explain(node, lookup, now: float | None = None) -> str:
+def explain(node, lookup, now: float | None = None, label=None) -> str:
     """Condition annotated with each atom's current value, for `nodus show`/`tree`."""
     mark = {True: "✓", False: "✗", None: "…"}
 
     def go(n, top):
         if isinstance(n, (JobAtom, TimeAtom, Const)):
-            return f"{pretty(n)}{mark[evaluate(n, lookup, now)]}"
+            return f"{pretty(n, label=label)}{mark[evaluate(n, lookup, now)]}"
         if isinstance(n, Not):
             return "!" + go(n.arg, False)
         s = _SEP[type(n)].join(go(a, False) for a in n.args)

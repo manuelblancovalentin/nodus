@@ -231,6 +231,16 @@ def test_T08_crash_before_launch_never_duplicates(store):
 
 
 @pytest.mark.parametrize("tier", TIERS)
+def test_cancel_immediately_after_submit(store, tier):
+    """Cancelling in the first instant (supervisor not set up yet) gives cancelled, at once."""
+    for _ in range(3):
+        jid = submit(store, ["sleep", "30"], tier, grace=1)
+        api.cancel([jid], store)
+        st = api.wait([jid], store, timeout=15)[jid]
+        assert st["state"] == S.CANCELLED, st
+
+
+@pytest.mark.parametrize("tier", TIERS)
 def test_time_limit(store, tier):
     jid = submit(store, ["sleep", "60"], tier, time_limit="1s", grace=1)
     st = api.wait([jid], store, timeout=30)[jid]

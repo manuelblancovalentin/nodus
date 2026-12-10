@@ -47,13 +47,25 @@ def _store(args):
     return Store(args.home)
 
 
-def _ids(values: list[str]) -> list[int]:
-    out = []
+def _resolve(store, values: list[str]) -> list[int]:
+    """Job references -> ids: 12, name, project::name, flow/task, project::flow/task."""
+    from .jobspec import default_project
+
+    project = default_project(os.getcwd())
+    out: list[int] = []
     for v in values:
-        if not v.isdigit():
-            raise ValueError(f"not a job id: {v!r}")
-        out.append(int(v))
+        for i in store.resolve_ref(v, project):
+            if i not in out:
+                out.append(i)
     return out
+
+
+def _one(store, value: str) -> int:
+    ids = _resolve(store, [value])
+    if len(ids) != 1:
+        names = ", ".join(store.label(i) for i in ids[:6]) + (" ..." if len(ids) > 6 else "")
+        raise ValueError(f"{value!r} matches {len(ids)} jobs ({names}); name one of them")
+    return ids[0]
 
 
 def _one_line(cmd: str | None) -> str:
@@ -83,7 +95,7 @@ def cmd_submit(args) -> int:
                            "or pipe a flow on stdin (nodus submit < flow.toml)")
             text = sys.stdin.read()
             jid = submit_flow(store, text, project=args.project, name=args.name, tier=args.tier,
-                              max_parallel=args.max_parallel)
+                              max_parallel=args.max_parallel, scope=args.scope)
         else:
             if len(command) == 1 and not args.shell and any(c in command[0] for c in " |&;<>$`*?"):
                 return die(f"{command[0]!r} looks like a shell command line. Use --shell to run it "
@@ -93,7 +105,7 @@ def cmd_submit(args) -> int:
             jid = submit_command(store, command, shell=args.shell, project=args.project, name=args.name,
                                  tags=args.tag, when=args.when, after=after, time_limit=args.time_limit,
                                  grace=args.grace, tier=args.tier, allow_daemons=args.allow_daemons,
-                                 cwd=args.cwd)
+                                 cwd=args.cwd, scope=args.scope)
     except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     st = store.refresh(jid)
@@ -132,6 +144,9 @@ def _rows(store, args):
             wanted = [w for w in wanted if w != "active"] + list(S.ACTIVE)
         q += " AND state IN (%s)" % ",".join("?" * len(wanted))
         params += wanted
+    if args.scope is not None:
+        q += " AND (scope=? OR scope LIKE ?)"
+        params += [args.scope, args.scope + "::%"]
     if args.tag:
         q += " AND tags LIKE ?"
         params.append(f'%"{args.tag}"%')
@@ -157,7 +172,8 @@ def cmd_ls(args) -> int:
     table = []
     for r in rows:
         state = r["state"] + ("*" if r["resolved"] else "")
-        table.append((str(r["id"]), state, r["project"], r["name"] or "-",
+        name = "::".join(x for x in (r["scope"], r["name"]) if x) or "-"
+        table.append((str(r["id"]), state, r["project"], name,
                       fmt_time(r["created"])[5:16], fmt_duration(_elapsed(r)),
                       fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-", _one_line(r["cmd"])))
     widths = [max(len(head[i]), *(len(t[i]) for t in table)) for i in range(len(head) - 1)]
@@ -188,7 +204,7 @@ def cmd_show(args) -> int:
     store = _store(args)
     tick(store)
     try:
-        jid = _ids([args.id])[0]
+        jid = _one(store, args.id)
         spec = store.spec(jid)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
@@ -213,7 +229,7 @@ def cmd_show(args) -> int:
     if spec.get("cwd"):
         p(f"  cwd        {spec['cwd']}")
     if spec.get("when"):
-        p(f"  condition  {C.explain(C.parse(spec['when']), _lookup_fn(store))}")
+        p(f"  condition  {C.explain(C.parse(spec['when']), _lookup_fn(store), label=store.label)}")
     p(f"  submitted  {fmt_time(spec['created'])}")
     if st.get("started"):
         p(f"  started    {fmt_time(st['started'])}")
@@ -313,7 +329,7 @@ def render_tree(store, ids: set[int], show_conditions: bool = True) -> list[str]
         child_prefix = prefix + ("" if depth == 0 else ("   " if last else "│  "))
         spec_when = store.spec(j).get("when")
         if show_conditions and spec_when and len(parents[j]) > 1:
-            out.append(f"{child_prefix}   when: {C.explain(C.parse(spec_when), lookup)}")
+            out.append(f"{child_prefix}   when: {C.explain(C.parse(spec_when), lookup, label=store.label)}")
         ch = sorted((c, f) for c, f in kids[j] if primary.get(c) == j)
         for k, (c, f) in enumerate(ch):
             walk(c, child_prefix, k == len(ch) - 1, f, depth + 1)
@@ -331,7 +347,7 @@ def cmd_tree(args) -> int:
     store = _store(args)
     tick(store)
     try:
-        jid = _ids([args.id])[0]
+        jid = _one(store, args.id)
         spec = store.spec(jid)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
@@ -352,7 +368,7 @@ def cmd_tree(args) -> int:
 def cmd_logs(args) -> int:
     store = _store(args)
     try:
-        jid = _ids([args.id])[0]
+        jid = _one(store, args.id)
         spec = store.spec(jid)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
@@ -411,15 +427,13 @@ def cmd_wait(args) -> int:
 
     store = _store(args)
     try:
-        ids = _ids(args.ids)
-        for j in ids:
-            store.spec(j)
+        ids = _resolve(store, args.ids)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
 
     def on_change(j, st):
         if not args.quiet and st["state"] in S.TERMINAL | {S.UNKNOWN}:
-            print(f"job {j} {paint(st['state'])}", file=sys.stderr)
+            print(f"job {store.label(j)} {paint(st['state'])}", file=sys.stderr)
 
     try:
         res = wait(ids, store, timeout=args.timeout, on_change=on_change)
@@ -438,9 +452,7 @@ def cmd_cancel(args) -> int:
 
     store = _store(args)
     try:
-        ids = _ids(args.ids)
-        for j in ids:
-            store.spec(j)
+        ids = _resolve(store, args.ids)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     for jid, msg in cancel(ids, store):
@@ -453,7 +465,7 @@ def cmd_rerun(args) -> int:
 
     store = _store(args)
     try:
-        jid = _ids([args.id])[0]
+        jid = _one(store, args.id)
         n = rerun(jid, store)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
@@ -467,7 +479,8 @@ def cmd_resolve(args) -> int:
     from .api import resolve
 
     try:
-        st = resolve(_ids([args.id])[0], args.as_state, args.note or "", _store(args))
+        store = _store(args)
+        st = resolve(_one(store, args.id), args.as_state, args.note or "", store)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     print(f"job {args.id} resolved as {paint(st['state'])} (recorded: {st.get('recorded_state')})")
@@ -564,16 +577,19 @@ def build_parser() -> argparse.ArgumentParser:
     def submit_parser(name, help_, wait_default):
         sp = sub.add_parser(name, help=help_, description=help_ + (
             "\n\nWith no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml"
-            "\n\nConditions (--when) combine ok(ID), failed(ID), done(ID), started(ID), after(\"HH:MM\"),"
-            " before(...), with &&, ||, ^ (xor), ! and parentheses."), formatter_class=argparse.RawDescriptionHelpFormatter)
+            "\n\nConditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), after(\"HH:MM\"),"
+            " before(...), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep),"
+            " project::name, flow/task or project::flow/task; names mean the latest such job."), formatter_class=argparse.RawDescriptionHelpFormatter)
         sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
         sp.add_argument("-n", "--name", help="job name")
+        sp.add_argument("-s", "--scope", help="namespace inside the project, e.g. sweep or sweep::lr "
+                        "(job is then wsbmr::sweep::NAME); bare names in conditions look here first")
         sp.add_argument("-t", "--tag", action="append", default=[], help="tag (repeatable)")
         sp.add_argument("--when", action="append", default=[], metavar="COND",
                         help="launch condition, e.g. 'ok(12) && (failed(13) || done(14))' (repeatable: ANDed)")
-        sp.add_argument("--after", action="append", default=[], metavar="ID", help="start after job ID succeeds (= ok(ID))")
-        sp.add_argument("--after-any", action="append", default=[], metavar="ID", help="start after job ID ends either way")
-        sp.add_argument("--after-fail", action="append", default=[], metavar="ID", help="start only if job ID fails")
+        sp.add_argument("--after", action="append", default=[], metavar="JOB", help="start after JOB succeeds (= ok(JOB)); JOB is an id, name, project::name or flow/task")
+        sp.add_argument("--after-any", action="append", default=[], metavar="JOB", help="start after JOB ends either way")
+        sp.add_argument("--after-fail", action="append", default=[], metavar="JOB", help="start only if JOB fails")
         sp.add_argument("--shell", action="store_true", help="run the command line through /bin/sh -c")
         sp.add_argument("--time-limit", metavar="DUR", help="stop the job after DUR (90s, 15m, 2h, 1d)")
         sp.add_argument("--grace", type=float, default=30.0, metavar="SEC", help="seconds between SIGTERM and SIGKILL (default 30)")
@@ -594,46 +610,47 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-p", "--project")
     sp.add_argument("-s", "--state", help="comma-separated states, or 'active'")
     sp.add_argument("-t", "--tag")
+    sp.add_argument("--scope", help="only this scope and the scopes inside it")
     sp.add_argument("-a", "--all", action="store_true", help="include tasks of flows")
     sp.add_argument("-n", "--limit", type=int, default=50)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_ls)
 
     sp = sub.add_parser("show", help="details, evidence and provenance of a job")
-    sp.add_argument("id")
+    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_show)
 
     sp = sub.add_parser("tree", help="dependency graph of a flow, or of the jobs connected to a job")
-    sp.add_argument("id")
+    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
     sp.add_argument("--no-conditions", action="store_true", help="do not print multi-dependency conditions")
     sp.set_defaults(func=cmd_tree)
 
     sp = sub.add_parser("logs", help="print (or follow) a job's output")
-    sp.add_argument("id")
+    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
     sp.add_argument("-f", "--follow", action="store_true")
     sp.add_argument("-n", "--lines", type=int, metavar="N", help="only the last N lines")
     sp.add_argument("--attempt", type=int)
     sp.set_defaults(func=cmd_logs)
 
     sp = sub.add_parser("wait", help="wait for jobs; exit code of the first that did not succeed")
-    sp.add_argument("ids", nargs="+")
+    sp.add_argument("ids", nargs="+", metavar="JOB")
     sp.add_argument("--timeout", type=float)
     sp.add_argument("--json", action="store_true")
     sp.add_argument("-q", "--quiet", action="store_true")
     sp.set_defaults(func=cmd_wait)
 
     sp = sub.add_parser("cancel", help="cancel jobs or flows (whole process tree)")
-    sp.add_argument("ids", nargs="+")
+    sp.add_argument("ids", nargs="+", metavar="JOB")
     sp.set_defaults(func=cmd_cancel)
 
     sp = sub.add_parser("rerun", help="start a new attempt of a finished job")
-    sp.add_argument("id")
+    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
     sp.add_argument("--wait", action="store_true")
     sp.set_defaults(func=cmd_rerun)
 
     sp = sub.add_parser("resolve", help="record what really happened to a lost/unknown job")
-    sp.add_argument("id")
+    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
     sp.add_argument("--as", dest="as_state", required=True, choices=sorted(S.RESOLVE_TARGETS))
     sp.add_argument("--note")
     sp.set_defaults(func=cmd_resolve)
