@@ -42,7 +42,7 @@ States marked with `*` in `ls` were resolved by hand with `nodus resolve`.
 - **Shell syntax in a list command.** `nodus submit -- a | b` pipes nodus's own output. Use
   `--shell -- 'a | b'`.
 - **A name pointing at an old job.** Names mean the latest job with that name *at submit time*, and
-  `nodus show` lists the resolved ids. Use `project::name` or an id to be explicit.
+  `nodus show` lists the resolved ids. Use an absolute path (`@project/name`) or an id to be explicit.
 - **Daemons left behind.** By default nodus kills whatever the job leaves running when it exits
   (`--allow-daemons` keeps them). The evidence then says "N leftover process(es) killed".
 

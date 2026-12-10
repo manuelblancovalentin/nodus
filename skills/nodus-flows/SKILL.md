@@ -8,8 +8,10 @@ description: Build nodus job graphs — dependencies with boolean conditions (ok
 ## Referring to jobs
 
 Anywhere a job is expected: `12` (id), `prep` (latest job named prep in the current project and
-scope), `proj::prep`, `proj::scope::prep`, `flow/task`, `proj::flow/task`. A matrix group such as
-`grid/train` means all of its members. Names are bound to ids when you submit, so a typo fails at
+scope, then outwards), relative paths `sweep/prep` (a scope or a flow), absolute paths
+`@proj/sweep/prep`, `flow/task`. A matrix task such as `grid/train` means all of its runs;
+`grid/train:0` picks one by position and `grid/train:lr=0.1` by its values. `nodus show JOB`
+prints a job's full path. Names are bound to ids when you submit, so a typo fails at
 once with a hint.
 
 ## Conditions (`--when`)
@@ -27,7 +29,7 @@ also work. `--after J` = `ok(J)`, `--after-any J` = `done(J)`, `--after-fail J` 
 Repeated options are ANDed.
 
 ```bash
-nodus submit -n report --when 'ok(train) && (failed(check) || done(other::baseline))' -- python report.py
+nodus submit -n report --when 'ok(train) && (failed(check) || done(@other/baseline))' -- python report.py
 nodus submit -n cleanup --when '!ok(train)' -- ./cleanup.sh       # only if train didn't succeed
 nodus submit -n heavy --when 'ok(prep) && after("02:00")' -- python heavy.py
 ```
@@ -79,7 +81,7 @@ when = "done(train) && !failed(prep)"            # train = all 4 members
 `within_window` (with `time_limit`: only start if it finishes before the resource's window closes).
 
 - **References inside a flow:** names refer to sibling tasks first, then to jobs outside the flow
-  (`proj::name` works too).
+  (`@proj/name` works too). `train:0` or `train:lr=0.1` names one run of a sibling matrix task.
 - **Matrix values** are substituted into `{placeholders}` in `cmd`.
 - **Using the flow:** it behaves as one job, so `nodus wait 40`, `nodus cancel sweep` and
   `nodus tree sweep` act on the whole flow. Address one task as `sweep/train`.
@@ -88,7 +90,7 @@ when = "done(train) && !failed(prep)"            # train = all 4 members
 ## Scopes
 
 `-s sweep` (or `Scope("sweep")` in Python) puts jobs in a namespace inside the project:
-`proj::sweep::train`. Bare names in conditions look in the current scope first, then outwards.
+`@proj/sweep/train`. Bare names in conditions look in the current scope first, then outwards.
 Use scopes to run the same pipeline several times without name clashes.
 
 ## Checklist before submitting a graph

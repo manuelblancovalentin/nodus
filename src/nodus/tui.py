@@ -265,8 +265,8 @@ class NodusApp(App):
                 nodes[pk] = Node(pk, "project", project, project=project)
                 roots.append(nodes[pk])
             parent, path = nodes[pk], ""
-            for part in scope.split("::") if scope else []:
-                path = f"{path}::{part}" if path else part
+            for part in scope.split("/") if scope else []:
+                path = f"{path}/{part}" if path else part
                 sk = f"s:{project}:{path}"
                 if sk not in nodes:
                     nodes[sk] = Node(sk, "scope", part, project=project, scope=path)
@@ -509,7 +509,7 @@ class NodusApp(App):
             line("Project", n.project)
             if n.scope:
                 line("Scope", n.scope)
-            line("Reference", "::".join(x for x in (n.project, n.scope) if x) + "::<name>")
+            line("Reference", self.store.path(n.project, n.scope, "<name>"))
             line("Jobs", sum(acc["counts"].values()))
             for st, c in sorted(acc["counts"].items()):
                 line(f"  {st}"[:11], c, STATE_STYLE.get(st, ""))
@@ -524,8 +524,7 @@ class NodusApp(App):
             st = self.store.status(jid, spec)
         except Exception as e:  # noqa: BLE001
             return Text(f"cannot read job {jid}: {e}", style="red")
-        path = "::".join(x for x in (spec["project"], spec.get("scope"), spec.get("name") or spec.get("key")) if x)
-        line("Job", f"{jid}  {path}")
+        line("Job", f"{jid}  {self.store.ref_of(jid)}")
         line("State", state_text(st["state"], st.get("resolved")))
         if n.row.get("queue") and st["state"] == S.WAITING:
             line("Queued", Text(n.row["queue"], style="yellow"))

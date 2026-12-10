@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   parent INTEGER,               -- flow id for tasks of a flow
   key TEXT,                     -- task key within its flow
   project TEXT NOT NULL,
-  scope TEXT NOT NULL DEFAULT '',  -- nested namespace inside the project: 'sweep' or 'sweep::lr'
+  scope TEXT NOT NULL DEFAULT '',  -- nested namespace inside the project: 'sweep' or 'sweep/lr'
   name TEXT,
   tags TEXT NOT NULL DEFAULT '[]',
   cmd TEXT,
@@ -162,6 +162,7 @@ class Store:
                 if col not in cols:  # index created by an older version
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_name ON jobs(project, scope, name)")
+            db.execute("UPDATE jobs SET scope=replace(scope, '::', '/') WHERE scope LIKE '%::%'")  # 0.2.0a0
             self._db = db
         return self._db
 
@@ -205,7 +206,7 @@ class Store:
             "INSERT OR REPLACE INTO jobs(id, kind, parent, key, project, scope, name, tags, cmd, state, created,"
             " priority, slots, needs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (spec["id"], spec.get("kind", "task"), spec.get("parent"), spec.get("key"), spec["project"],
-             spec.get("scope") or "",
+             (spec.get("scope") or "").replace("::", "/"),  # 0.2.0a0 stored 'a::b'
              spec.get("name"), json.dumps(spec.get("tags", [])), spec.get("display"),
              S.WAITING, spec["created"], int(spec.get("priority") or 0),
              int(spec["slots"]) if spec.get("slots") is not None else 1,
@@ -265,78 +266,125 @@ class Store:
 
     # ------------------------------------------------------------------ references
     def resolve_ref(self, ref: str, project: str | None, scope: str = "") -> list[int]:
-        """Job references, as accepted everywhere a job id is::
+        """Job references are paths, as accepted everywhere a job id is::
 
-            12                         job 12
-            prep                       latest top-level job named 'prep' in *project*, looked up in
-                                       *scope* first, then in each enclosing scope up to the root
-            vision::prep                latest 'prep' in project 'vision' (root scope)
-            vision::sweep::prep         ... in scope 'sweep' of project 'vision' (scopes nest)
-            sweep/train                task(s) 'train' of the latest flow named 'sweep'
-                                       (a matrix group name means all of its members)
-            vision::sweep/train         ... a flow in another project
-            12/train                   tasks of flow 12
+            12                    job 12
+            prep                  latest top-level job 'prep' in *project*: in *scope* first, then
+                                  in each enclosing scope up to the project's root
+            sweep/prep            'prep' in scope 'sweep' (relative, like a bare name), or task
+                                  'prep' of a flow named 'sweep'; scopes nest: a/b/c/prep
+            @vision/prep          absolute: '@' starts at the root of project 'vision'
+            @vision/sweep/train   ... and so on down
+            sweep/train           a matrix task's name means all of its runs; one run:
+            sweep/train:0         by position (from 0), or
+            sweep/train:lr=0.1    by its matrix values (any subset, comma-separated)
+            12/train              tasks of flow 12
 
+        The old form ``project::scope::name`` is still read, as ``@project/scope/name``.
         Raises StoreError with a helpful message when nothing matches.
         """
-        ref = ref.strip()
+        orig = ref = ref.strip()
         if ref.isdigit():
             if not self.exists(int(ref)):
                 raise StoreError(f"no such job: {ref}")
             return [int(ref)]
-        parts = ref.split("::")
-        if any(not p for p in parts):
-            raise StoreError(f"malformed reference {ref!r}")
-        last = parts[-1]
-        if len(parts) == 1:
-            proj = project
-            scopes = []
-            cur = scope or ""
+        if "::" in ref:  # 0.2.0a0 syntax
+            head, _, rest = ref.partition("::")
+            ref = "@" + head + "/" + rest.replace("::", "/")
+        absolute = ref.startswith("@")
+        segs = ref[1:].split("/") if absolute else ref.split("/")
+        member = None
+        if ":" in segs[-1] and "[" not in segs[-1]:
+            segs[-1], member = segs[-1].split(":", 1)
+            if not member:
+                raise StoreError(f"malformed reference {orig!r}: nothing after ':'")
+        if any(not x for x in segs) or (absolute and len(segs) < 2):
+            raise StoreError(f"malformed reference {orig!r}" + (" (an absolute reference is @project/name)"
+                                                                if absolute else ""))
+        if absolute:
+            proj, bases, segs = segs[0], [""], segs[1:]
+        else:
+            proj, bases, cur = project, [], scope or ""
             while True:  # current scope, then its ancestors
-                scopes.append(cur)
+                bases.append(cur)
                 if not cur:
                     break
-                cur = cur.rpartition("::")[0]
-        else:
-            proj, scopes = parts[0], ["::".join(parts[1:-1])]
-        where = (f" in project {proj!r}" if proj else "") + (f", scope {scopes[0]!r}" if scopes and scopes[0] else "")
+                cur = cur.rpartition("/")[0]
 
-        def find(kind_sql: str, name: str):
-            for sc in scopes if proj else [None]:
-                q = f"SELECT id FROM jobs WHERE {kind_sql} AND name=?"
-                args: list = [name]
-                if proj:
-                    q += " AND project=? AND scope=?"
-                    args += [proj, sc]
-                row = self.db.execute(q + " ORDER BY id DESC LIMIT 1", args).fetchone()
-                if row:
-                    return row["id"]
-            return None
+        def top(sc: str, name: str):
+            q, args = "SELECT id FROM jobs WHERE parent IS NULL AND name=?", [name]
+            if proj:
+                q += " AND project=? AND scope=?"
+                args += [proj, sc]
+            row = self.db.execute(q + " ORDER BY id DESC LIMIT 1", args).fetchone()
+            return row["id"] if row else None
 
-        if "/" in last:
-            flow_ref, task = last.split("/", 1)
-            if flow_ref.isdigit():
-                row = self.db.execute("SELECT id FROM jobs WHERE id=? AND kind='flow'", (int(flow_ref),)).fetchone()
-                fid = row["id"] if row else None
-            else:
-                fid = find("kind='flow' AND parent IS NULL", flow_ref)
-            if fid is None:
-                raise StoreError(f"no flow named {flow_ref!r}{where}")
-            ids = [r["id"] for r in self.db.execute("SELECT id, key FROM jobs WHERE parent=? ORDER BY id", (fid,))
-                   if r["key"] == task or (r["key"] or "").split("[", 1)[0] == task]
+        def tasks(fid: int, task: str) -> list[int]:
+            rows = self.db.execute("SELECT id, key FROM jobs WHERE parent=? ORDER BY id", (fid,)).fetchall()
+            ids = [r["id"] for r in rows if r["key"] == task or (r["key"] or "").split("[", 1)[0] == task]
+            if member is None or not ids:
+                return ids
+            if member.isdigit():
+                return ids[int(member):int(member) + 1]
+            want = set(member.split(","))
+            keys = {r["id"]: r["key"] or "" for r in rows}
+            return [i for i in ids if "[" in keys[i]
+                    and want <= set(keys[i].split("[", 1)[1].rstrip("]").split(","))]
+
+        if len(segs) == 2 and segs[0].isdigit() and not absolute:  # 12/train
+            row = self.db.execute("SELECT id FROM jobs WHERE id=? AND kind='flow'", (int(segs[0]),)).fetchone()
+            if row is None:
+                raise StoreError(f"no flow with id {segs[0]}")
+            ids = tasks(row["id"], segs[1])
             if not ids:
-                raise StoreError(f"flow {flow_ref!r} has no task {task!r}")
+                raise StoreError(f"flow {segs[0]} has no task {segs[1] + (':' + member if member else '')!r}")
             return ids
-        jid = find("parent IS NULL", last)
-        if jid is None:
-            hint = ""
-            other = self.db.execute("SELECT project, scope FROM jobs WHERE parent IS NULL AND name=? ORDER BY id DESC LIMIT 1",
-                                    (last,)).fetchone()
-            if other and proj:
-                full = "::".join(x for x in (other["project"], other["scope"], last) if x)
-                hint = f" (there is one at {full})"
-            raise StoreError(f"no job named {last!r}{where}{hint}")
-        return [jid]
+        join = lambda *xs: "/".join(x for x in xs if x)  # noqa: E731
+        flow_seen = None
+        for base in bases:
+            as_job = None if member else top(join(base, *segs[:-1]), segs[-1])
+            as_task: list[int] = []
+            if len(segs) >= 2:
+                fid = top(join(base, *segs[:-2]), segs[-2])
+                if fid is not None and self.db.execute("SELECT kind FROM jobs WHERE id=?", (fid,)).fetchone()[0] == "flow":
+                    as_task = tasks(fid, segs[-1])
+                    flow_seen = flow_seen or (fid, segs[-2])
+            if as_job is not None and as_task:
+                raise StoreError(f"{orig!r} is ambiguous: job {as_job} in scope {join(base, *segs[:-1])!r}, or "
+                                 f"task(s) {', '.join(map(str, as_task))} of a flow; use the id")
+            if as_job is not None:
+                return [as_job]
+            if as_task:
+                return as_task
+        where = f" in project {proj!r}" if proj else ""
+        if flow_seen and not member:
+            raise StoreError(f"flow {flow_seen[1]!r} ({flow_seen[0]}) has no task {segs[-1]!r}")
+        if member:
+            raise StoreError(f"no run {member!r} of {'/'.join(segs)!r}{where} "
+                             "(':' picks one run of a matrix task: flow/task:0 or flow/task:lr=0.1)")
+        hint = ""
+        other = self.db.execute("SELECT project, scope FROM jobs WHERE parent IS NULL AND name=? ORDER BY id DESC LIMIT 1",
+                                (segs[-1],)).fetchone()
+        if other and proj:
+            hint = f" (there is one at {self.path(other['project'], other['scope'], segs[-1])})"
+        raise StoreError(f"no job named {'/'.join(segs)!r}{where}{hint}")
+
+    def ref_of(self, job_id: int) -> str:
+        """The absolute reference of a job (@project/scope/name, or .../flow/task), else its id."""
+        r = self.db.execute("SELECT project, scope, name, parent, key FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if r is None:
+            return str(job_id)
+        if r["parent"] is not None:
+            f = self.db.execute("SELECT project, scope, name FROM jobs WHERE id=?", (r["parent"],)).fetchone()
+            if f and f["name"]:
+                return self.path(f["project"], f["scope"], f["name"] + "/" + (r["key"] or str(job_id)))
+            return f"{r['parent']}/{r['key']}"
+        return self.path(r["project"], r["scope"], r["name"]) if r["name"] else str(job_id)
+
+    @staticmethod
+    def path(project: str | None, scope: str | None, name: str | None = None) -> str:
+        """Absolute reference: @project/scope/name."""
+        return "@" + "/".join(x for x in (project, scope, name) if x)
 
     def label(self, job_id: int) -> str:
         """Short human label for a job: its name (or flow/task key) and id."""

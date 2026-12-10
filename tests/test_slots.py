@@ -116,8 +116,8 @@ def test_cli_slots_priority_and_reindex(home):
     run_cli("submit", "-p", "c", "-n", "y", "--", "true", home=home, check=True)
     ls = run_cli("ls", "-p", "c", home=home).stdout
     assert "queued" in ls and "x (p3)" in ls
-    assert "slot" in run_cli("show", "c::y", home=home).stdout
-    run_cli("priority", "7", "c::y", home=home, check=True)
+    assert "slot" in run_cli("show", "@c/y", home=home).stdout
+    run_cli("priority", "7", "@c/y", home=home, check=True)
     rows = json.loads(run_cli("slots", "--json", home=home).stdout)
     assert rows[0]["pool"] == "" and rows[0]["limit"] == 1 and rows[0]["queued"] == 2
     st = Store(home)
@@ -125,7 +125,7 @@ def test_cli_slots_priority_and_reindex(home):
     st.reindex()
     st = Store(home)
     assert st.db.execute("SELECT priority FROM jobs WHERE name='y'").fetchone()[0] == 7
-    assert wait_for(lambda: run_cli("wait", "c::x", "c::y", home=home).returncode == 0, 30)
+    assert wait_for(lambda: run_cli("wait", "@c/x", "@c/y", home=home).returncode == 0, 30)
     assert run_cli("slots", "zero", home=home).returncode == 2
     assert run_cli("slots", "off", home=home, check=True)
     assert SL.limits(st) == {}

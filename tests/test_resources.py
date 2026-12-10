@@ -151,15 +151,15 @@ def test_cli_resource_commands_and_rerun(home, tmp_path):
     assert json.loads(run_cli("resource", "--json", home=home).stdout)[1]["windows"] == []
     run_cli("submit", "-p", "c", "-n", "g", "--needs", "gpu=2", "--", "sh", "-c", "echo $CUDA_VISIBLE_DEVICES",
             home=home, check=True)
-    assert run_cli("wait", "c::g", home=home).returncode == 0
-    assert run_cli("logs", "c::g", home=home).stdout.strip() == "a,b"
-    assert "gpu=2 (devices a,b)" in run_cli("show", "c::g", home=home).stdout
+    assert run_cli("wait", "@c/g", home=home).returncode == 0
+    assert run_cli("logs", "@c/g", home=home).stdout.strip() == "a,b"
+    assert "gpu=2 (devices a,b)" in run_cli("show", "@c/g", home=home).stdout
     run_cli("submit", "-p", "c", "-n", "hog", "--needs", "gpu", "--", "sleep", "20", home=home, check=True)
     st = Store(home)
-    gid = st.resolve_ref("c::g", None)[0]
+    gid = st.resolve_ref("@c/g", None)[0]
     with pytest.raises(ValueError, match="1 of 2 free, needs 2"):
         api.rerun(gid, st)
-    api.cancel(st.resolve_ref("c::hog", None), st)
+    api.cancel(st.resolve_ref("@c/hog", None), st)
     run_cli("resource", "rm", "lab", home=home, check=True)
     assert [r["name"] for r in json.loads(run_cli("resource", "--json", home=home).stdout)] == ["gpu"]
     assert run_cli("submit", "--needs", "lab", "--", "true", home=home).returncode == 2

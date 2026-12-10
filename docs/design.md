@@ -109,13 +109,22 @@ the shim (about 10 MiB).
 
 ## References and scopes
 
-Every job has a project, an optional scope (a `::`-separated path such as `sweep::lr`) and an
-optional name. `Store.resolve_ref` accepts these forms:
+Every job has a project, an optional scope (a `/`-separated path such as `sweep/lr`) and an
+optional name. References are paths, resolved by `Store.resolve_ref`:
 
-- `12`;
-- `name`: the current scope first, then each enclosing scope, then the project root;
-- `project::name` and `project::scope::…::name`;
-- `flow/task` and `project::flow/task`: a task key, or a matrix group meaning all of its members.
+- `12`, and `12/task` for a task of flow 12;
+- a relative path `a/b/name` is tried from the current scope, then from each enclosing scope up to
+  the project root; the first scope where it matches wins;
+- `@project/a/b/name` starts at the root of that project;
+- in each scope, the last segment is either a top-level job in scope `a/b`, or task `name` of a
+  flow named `b` in scope `a`. If both exist the reference is refused as ambiguous (use the id);
+- a task segment is a task key (`train[lr=1]`) or a matrix group (all of its runs); `:N` picks the
+  Nth run (from 0) and `:k=v,...` the runs whose matrix values include those.
+
+`Store.ref_of(id)` gives the absolute path, which always resolves back to the job. Scopes and the
+old `project::scope::name` form of 0.2.0a0 are still read: `::` becomes `/` in the index and in
+references. Project names can't contain `/`, `:` or `@`; a default project taken from a git
+repository's directory name has those replaced by `-`.
 
 Conditions are stored with the resolved ids (`ok(12)`), so a later job reusing a name never changes
 what an existing condition means. Inside a flow file, sibling task names take precedence over the

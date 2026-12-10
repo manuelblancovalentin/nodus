@@ -1,7 +1,7 @@
 # nodus
 
 > Run commands as supervised background jobs, grouped by project, with dependencies and a live monitor.
-> Jobs can be named and referred to as `name`, `project::name`, `project::scope::name` or `flow/task`.
+> Jobs can be named and referred to as paths: `name`, `scope/name`, `flow/task`, `flow/task:0`, or `@project/scope/name`.
 > More information: <https://github.com/manuelblancovalentin/nodus>.
 
 - Submit a named job in the background (prints its ID):

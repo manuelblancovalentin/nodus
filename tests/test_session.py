@@ -20,11 +20,11 @@ def test_contexts_set_project_scope_and_defaults(jm):
             with Scope("lr"):
                 a = nodus.submit(["sh", "-c", 'echo "$FOO"'], name="prep", tags=["x"])
     sp = a.spec
-    assert (sp["project"], sp["scope"], sp["name"]) == ("vision", "sweep::lr", "prep")
+    assert (sp["project"], sp["scope"], sp["name"]) == ("vision", "sweep/lr", "prep")
     assert sp["tags"] == ["v3", "x"] and sp["time_limit"] == 3600
     assert a.wait()["state"] == S.SUCCEEDED
     assert a.logs() == "1\n"
-    assert repr(a).startswith(f"Job({int(a)}, 'vision::sweep::lr::prep'")
+    assert repr(a).startswith(f"Job({int(a)}, '@vision/sweep/lr/prep'")
 
 
 def test_operators_build_conditions(jm):
@@ -73,7 +73,7 @@ def test_scope_lookup_walks_outwards(jm):
                 assert nodus.job("setup") == root          # ... up to the project root
                 inner = nodus.submit(["true"], name="data")
                 assert nodus.job("data") == inner          # the closest scope wins
-                assert nodus.job("p::outer::data") == outer  # explicit path
+                assert nodus.job("@p/outer/data") == outer  # explicit path
                 x = nodus.submit(["true"], when="ok(data) && ok(setup)")
                 assert x.spec["when"] == f"ok({inner}) && ok({root})"
         nodus.wait(nodus.jobs(), timeout=30)

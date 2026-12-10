@@ -14,7 +14,7 @@ from nodus import JobManager, Project, Scope
 
 with JobManager():                                  # store: $NODUS_HOME or ~/.local/state/nodus
     with Project("vision", tags=["v3"]):             # project + defaults for everything inside
-        with Scope("sweep", time_limit="2h"):       # namespace: jobs are vision::sweep::<name>
+        with Scope("sweep", time_limit="2h"):       # namespace: jobs are @vision/sweep/<name>
             prep  = nodus.submit(["python", "prep.py"], name="prep")      # list = argv
             check = nodus.submit("python check.py", name="check")        # str = /bin/sh -c
             train = nodus.submit("python train.py", name="train", when=prep & ~check)
@@ -28,7 +28,7 @@ with JobManager():                                  # store: $NODUS_HOME or ~/.l
   `job.started` give the other atoms.
 - **Operators:** combine with `&` (and), `|` (or), `^` (xor) and `~` (not).
 - **Time windows:** `nodus.after("02:00")` and `nodus.before(datetime(...))`.
-- **Strings work too:** `when="ok(prep) && failed(other::job)"`. A list of conditions is ANDed.
+- **Strings work too:** `when="ok(prep) && failed(@other/job)"`. A list of conditions is ANDed.
 - `after=job` (or a list) is shorthand for `ok(...)`.
 - **Never use `and`, `or`, `not` or `if job:`** on jobs or conditions. They raise `TypeError` on
   purpose, because Python would otherwise silently ignore the job's state.
@@ -58,7 +58,8 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
 
 - `nodus.flow(dict_or_toml_text, name=..., scope=...)`: submit a whole graph (same schema as flow
   files: see the `nodus-flows` skill). It returns a `Job` for the flow.
-- `nodus.job("prep")` or `nodus.job("vision::sweep::prep")`: look up one job by reference.
+- `nodus.job("prep")` or `nodus.job("@vision/sweep/prep")`: look up one job by reference
+  (paths, as on the command line); `job.ref` is its absolute path.
 - `nodus.jobs(project=..., scope=..., state="failed")`: a list of `Job`s.
 - `nodus.set_slots(14)` / `nodus.set_slots(4, project="p")` / `nodus.set_slots(None)` caps how
   many jobs run at once; `nodus.slots()` lists the pools. `job.set_priority(n)` reorders a waiting
@@ -72,7 +73,7 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
 ## Errors
 
 - `nodus.store.StoreError`: an unknown or ambiguous reference. The message includes a hint
-  (`there is one at p2::prep`).
+  (`there is one at @p2/prep`).
 - `nodus.conditions.ConditionError`: a malformed condition.
 - `ValueError`: an invalid name or option.
 - `TimeoutError`: `wait(timeout=...)` expired.

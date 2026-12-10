@@ -82,26 +82,27 @@ the latest job named
 in the current project and scope; a bare name looks in the current scope first, then in each
 enclosing scope.
 .TP
-.B vision::prep
-the latest
+.B sweep/prep
+relative path:
 .B prep
-in project
+in scope
+.B sweep
+(scopes nest like folders), or task
+.B prep
+of a flow named
+.BR sweep .
+Looked up from the current scope outwards.
+.TP
+.B @vision/sweep/prep
+absolute path, from the root of project
 .BR vision .
 .TP
-.B vision::sweep::prep
-the same, inside scope
-.BR sweep .
-Scopes nest.
-.TP
 .B grid/train
-task
-.B train
-of the latest flow named
-.BR grid ;
-a matrix group means all of its members.
-.TP
-.B vision::grid/train
-the same, in another project.
+a matrix task means all of its runs;
+.B grid/train:0
+picks one by position (from 0) and
+.B grid/train:lr=0.1
+by its matrix values.
 .PP
 Names are bound to ids at submit time.
 Names consisting only of digits are rejected.
@@ -167,7 +168,7 @@ job name.
 namespace inside the project, e.g.
 .B sweep
 or
-.BR sweep::lr .
+.BR sweep/lr .
 .TP
 .BI \-t ", " \-\-tag " TAG"
 tag (repeatable).
@@ -452,7 +453,7 @@ nodus submit \-n train \-\-after prep \-\- python train.py
 nodus submit \-\-when 'ok(train) && after("02:00")' \-\- python heavy.py
 nodus submit < sweep.toml
 nodus logs \-f train
-nodus cancel vision::sweep::train
+nodus cancel @vision/sweep/train
 nodus
 .fi
 .SH SEE ALSO

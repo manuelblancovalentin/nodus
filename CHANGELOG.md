@@ -10,6 +10,12 @@
   - Names are bound at submit time, with hints on typos.
   - Flow tasks can depend on jobs outside their flow.
 - **Scopes** (`--scope`, `Scope(...)`): nested namespaces inside a project.
+- **References are paths.** `sweep/prep` (relative: from the current scope outwards),
+  `@vision/sweep/prep` (absolute), `flow/task`, and `flow/task:0` or `flow/task:lr=0.1` for one run
+  of a matrix task, on the command line, in conditions, in flows and in Python. Scopes are
+  `/`-separated (`--scope sweep/lr`). Ambiguous paths are refused. `nodus show` prints a job's
+  path, `Job.ref` returns it. The 0.2.0a0 form `project::scope::name` is still read. Project names
+  can't contain `/`, `:` or `@`.
 - **Named resources and time windows.** `nodus resource add NAME CAPACITY [--devices IDS --env VAR]
   [--window SPEC]... [--on-close warn|stop]`; jobs ask with `--needs NAME[=N]` (flows: `needs`).
   Admission respects capacity in priority order; devices are allocated exclusively and passed in the

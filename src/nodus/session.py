@@ -20,7 +20,7 @@ job or a condition in a boolean context raises a ``TypeError`` instead of silent
 wrong thing. A :class:`Job` used in a condition means ``ok(job)``; ``job.ok``, ``job.failed``,
 ``job.done`` and ``job.started`` give the other atoms. ``nodus.after("02:00")`` and
 ``nodus.before(...)`` are time conditions. Strings are accepted too:
-``when="ok(prep) && failed(other::job)"``.
+``when="ok(prep) && failed(@other/job)"``.
 
 A :class:`Job` is an ``int`` (its id), so it works anywhere an id does.
 """
@@ -97,7 +97,7 @@ class Settings:
             if f.kind == "project":
                 project, scope = f.project, ""
             elif f.kind == "scope":
-                scope = f"{scope}::{f.scope}" if scope else f.scope
+                scope = f"{scope}/{f.scope}" if scope else f.scope
             defaults = _merge_defaults(defaults, f.defaults)
         if store is None:
             if _default_store is None:
@@ -169,13 +169,16 @@ class Project(_Context):
         from .jobspec import check_name
 
         check_name(name, "project")
+        from .jobspec import check_project
+
+        name = check_project(name)
         self.name = name
         self._frame = _Frame("project", project=name, defaults=_check_defaults(defaults))
 
 
 class Scope(_Context):
     """A namespace inside the current project. Scopes nest: Scope("a") inside Scope("b") is
-    ``b::a``. Bare names in conditions look in the current scope first, then outwards."""
+    ``b/a``. Bare names in conditions look in the current scope first, then outwards."""
 
     def __init__(self, name: str, **defaults):
         from .jobspec import check_scope
@@ -236,7 +239,7 @@ def _ref(x) -> str:
         return str(int(x))
     if isinstance(x, str) and x.strip():
         return x.strip()
-    raise TypeError(f"not a job reference: {x!r} (use a Job, an id, or a name like 'prep' or 'proj::prep')")
+    raise TypeError(f"not a job reference: {x!r} (use a Job, an id, or a name like 'prep', 'sweep/prep' or '@proj/prep')")
 
 
 def _node(x):
@@ -425,11 +428,15 @@ class Job(int):
         return [Job(k, self.store) for k in self.store.children(int(self))]
 
     def __repr__(self):
-        r = self.store.db.execute("SELECT name, project, scope, state FROM jobs WHERE id=?", (int(self),)).fetchone()
+        r = self.store.db.execute("SELECT state FROM jobs WHERE id=?", (int(self),)).fetchone()
         if not r:
             return f"Job({int(self)})"
-        path = "::".join(x for x in (r["project"], r["scope"], r["name"]) if x)
-        return f"Job({int(self)}, {path!r}, {r['state']})"
+        return f"Job({int(self)}, {self.store.ref_of(int(self))!r}, {r['state']})"
+
+    @property
+    def ref(self) -> str:
+        """Absolute reference, e.g. '@vision/sweep/train'."""
+        return self.store.ref_of(int(self))
 
 
 def _when_list(when) -> list[str]:
@@ -483,7 +490,7 @@ def flow(spec, *, name: str | None = None, project: str | None = None, scope: st
 
 
 def job(ref) -> Job:
-    """Look a job up by id or name (``prep``, ``proj::scope::prep``, ``sweep/train``)."""
+    """Look a job up by id or name (``prep``, ``sweep/prep``, ``@proj/sweep/prep``, ``flow/train:0``)."""
     from .store import StoreError
 
     ctx = current()
@@ -497,7 +504,7 @@ def jobs(*, project: str | None = None, scope: str | None = None, state: str | N
          name: str | None = None, include_tasks: bool = False, limit: int | None = None) -> list[Job]:
     """Jobs in the store, oldest first. Defaults to the current project/scope context."""
     ctx = current()
-    project = project or ctx.project
+    project = (project or ctx.project or "").removeprefix("@") or None
     scope = scope if scope is not None else (ctx.scope or None)
     q, args = "SELECT id FROM jobs WHERE 1=1", []
     if not include_tasks:
@@ -507,7 +514,7 @@ def jobs(*, project: str | None = None, scope: str | None = None, state: str | N
         args.append(project)
     if scope:
         q += " AND (scope=? OR scope LIKE ?)"
-        args += [scope, scope + "::%"]
+        args += [scope, scope + "/%"]
     if state:
         q += " AND state=?"
         args.append(state)

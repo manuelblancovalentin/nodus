@@ -106,27 +106,31 @@ Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to s
 
 ## Referring to jobs
 
-Every command, condition and flow file accepts any of these forms:
+References are paths, like files: a project holds scopes (`--scope`, which nest like folders),
+scopes hold jobs, and flows hold tasks. Every command, condition and flow file accepts:
 
 | Reference | Means |
 |---|---|
 | `12` | job 12 (scripts get the bare id: `A=$(nodus submit -- ./step1.sh)`) |
-| `prep` | the latest job named `prep` in the current project (`-p`, `$NODUS_PROJECT`, or the git repo's name) and scope |
-| `vision::prep` | the latest `prep` in project `vision` |
-| `vision::sweep::prep` | the same, inside scope `sweep` of that project. Scopes (`--scope`) are namespaces and can nest. |
-| `sweep/train` | task `train` of the latest flow named `sweep` (a matrix group means all of its members) |
-| `vision::sweep/train` | the same, in another project |
+| `prep` | the latest job named `prep` here: in the current project (`-p`, `$NODUS_PROJECT`, or the git repo's name) and scope |
+| `sweep/prep` | relative: `prep` in scope `sweep`, or task `prep` of a flow named `sweep` |
+| `@vision/sweep/prep` | absolute: `@` starts at the root of project `vision` |
+| `grid/train` | a matrix task means all of its runs… |
+| `grid/train:0` | …and `:` picks one: by position (from 0) |
+| `grid/train:lr=0.1` | or by its matrix values (any of them, comma-separated) |
 
-A name is bound to a job id when you submit, so a typo fails immediately, with a hint if the name
-exists in another project. A bare name looks in the current scope first, then in each enclosing
-scope. Names can't consist only of digits, because they would read as ids.
+Relative references look in the current scope first, then in each enclosing one. A name is bound to
+a job id when you submit, so a typo fails immediately, with a hint if the name exists elsewhere
+(`there is one at @vision/prep`). `nodus show` prints a job's full path. Names can't consist only
+of digits, which would read as ids, or contain `/`, `:` or `@`. The 0.2.0a0 form
+`project::scope::name` is still read for now.
 
 ## Conditions: jobs that start on logic
 
 `--when` takes a boolean expression over other jobs' outcomes and over time:
 
 ```bash
-nodus submit --when 'ok(train) && (failed(check) || done(vision::baseline))' -- python report.py
+nodus submit --when 'ok(train) && (failed(check) || done(@vision/baseline))' -- python report.py
 nodus submit --when 'ok(run_a) ^ ok(run_b)'  -- ./exactly_one_worked.sh      # xor
 nodus submit --when 'started(train)'         -- python monitor.py           # run alongside train
 nodus submit --when '!ok(train)'             -- ./cleanup.sh                # only if train did not succeed
@@ -357,7 +361,7 @@ with JobManager():                                   # the store (default ~/.loc
 - **Conditions** use Python's operators: `&` (and), `|` (or), `^` (xor) and `~` (not).
 - **A `Job` in a condition** means "it succeeded". `job.ok`, `job.failed`, `job.done` and
   `job.started` give the other atoms.
-- **Strings work too:** `when="ok(prep) && failed(other::job)"`.
+- **Strings work too:** `when="ok(prep) && failed(@other/job)"`.
 - **`and`/`or`/`not` and `if job:`** raise an error instead of silently ignoring the job's state.
 - **A `Job` is an `int`** (its id) with `.state`, `.wait()`, `.cancel()`, `.logs()`, `.rerun()` and
   `.children()`.
@@ -367,7 +371,7 @@ with JobManager():                                   # the store (default ~/.loc
 - **Slots and priorities:** `nodus.set_slots(14)`, `nodus.set_slots(4, project="vision")`,
   `nodus.slots()`; `submit(..., priority=5, slots=2)` (also as context defaults);
   `job.set_priority(9)` and `job.queue` (why it is waiting).
-- **Looking jobs up:** `nodus.job("prep")` (or `"vision::sweep::prep"`) returns one job and `nodus.jobs(state="failed")`
+- **Looking jobs up:** `nodus.job("prep")` (or `"@vision/sweep/prep"`; `job.ref` gives a job's path) returns one job and `nodus.jobs(state="failed")`
   returns a list.
 
 `import nodus` is side-effect free: it sets up no logging, touches no RNG, prints nothing and is

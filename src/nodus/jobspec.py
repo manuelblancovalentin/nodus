@@ -48,18 +48,34 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 
 def check_name(name: str, what: str = "name") -> None:
-    """Names are references (`prep`, `proj::prep`, `sweep/train`), so they must not look like ids
-    or contain the scope separators."""
+    """Names are path segments of references (`prep`, `sweep/prep`, `@proj/prep`), so they must not
+    look like ids or contain the separators."""
     if not NAME_RE.match(name) or name.isdigit():
         raise SubmitError(f"invalid {what} {name!r}: use letters, digits, '_', '.', '-' "
                           "(and not only digits, which would read as a job id)")
 
 
 def check_scope(scope: str | None) -> str:
-    scope = (scope or "").strip()
-    for part in scope.split("::") if scope else []:
+    """A scope path, 'sweep' or 'sweep/lr' (the old 'sweep::lr' is read too). Returns it normalised."""
+    scope = (scope or "").strip().replace("::", "/").strip("/")
+    for part in scope.split("/") if scope else []:
         check_name(part, "scope")
     return scope
+
+
+def _no_run(ref: str, keys: list[str]):
+    raise C.ConditionError(f"no run {ref!r}; this task's runs are: {', '.join(keys)}")
+
+
+def check_project(project: str | None) -> str | None:
+    """'@vision' and 'vision' are the same project; '/', ':' and '@' can't appear inside it."""
+    if project is None:
+        return None
+    project = project.strip().removeprefix("@")
+    if not project or any(c in project for c in "/:@") or project.isdigit():
+        raise SubmitError(f"invalid project {project!r}: no '/', ':' or '@' (it is the first part of "
+                          "references like @project/name), and not only digits")
+    return project
 
 
 def store_resolver(store, project, scope: str = ""):
@@ -83,7 +99,8 @@ def default_project(cwd: str) -> str:
     if os.environ.get("NODUS_PROJECT"):
         return os.environ["NODUS_PROJECT"]
     g = provenance._git(cwd, "rev-parse", "--show-toplevel")
-    return os.path.basename(g) if g else "default"
+    name = re.sub(r"[/:@\s]+", "-", os.path.basename(g)).strip("-") if g else ""
+    return name if name and not name.isdigit() else "default"
 
 
 def _duration(v) -> float | None:
@@ -180,7 +197,7 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
     env = dict(os.environ if env is None else env)
     argv, display = command_argv(cmd, shell)
 
-    project = project or default_project(cwd)
+    project = check_project(project or default_project(cwd))
     scope = check_scope(scope)
     cond = build_condition(list(when), list(after), store_resolver(store, project, scope))
     if env_overrides:
@@ -303,7 +320,7 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
         except SubmitError as e:
             raise SubmitError(f"task {t['key']!r}: {e}") from None
 
-    project = project or data.get("project") or default_project(cwd)
+    project = check_project(project or data.get("project") or default_project(cwd))
     scope = check_scope(scope if scope is not None else data.get("scope"))
     if data.get("name") is not None or name is not None:
         check_name(name or data.get("name"), "flow name")
@@ -316,6 +333,14 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
             return groups[ref]
         if ref in by_key:
             return [ref]
+        base, _, member = ref.partition(":")
+        if member and base in groups:  # one run of a sibling matrix task: train:0, train:lr=0.1
+            keys = groups[base]
+            if member.isdigit():
+                return keys[int(member):int(member) + 1] or _no_run(ref, keys)
+            want = set(member.split(","))
+            hit = [k for k in keys if "[" in k and want <= set(k.split("[", 1)[1].rstrip("]").split(","))]
+            return hit or _no_run(ref, keys)
         try:
             return [f"#{i}" for i in external(ref)]
         except C.ConditionError as e:

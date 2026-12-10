@@ -54,7 +54,7 @@ def _store(args):
 
 
 def _resolve(store, values: list[str]) -> list[int]:
-    """Job references -> ids: 12, name, project::name, flow/task, project::flow/task."""
+    """Job references -> ids: 12, name, scope/name, flow/task, @project/scope/name, flow/task:0."""
     from .jobspec import default_project
 
     project = default_project(os.getcwd())
@@ -154,8 +154,11 @@ def _rows(store, args):
         q += " AND state IN (%s)" % ",".join("?" * len(wanted))
         params += wanted
     if args.scope is not None:
+        from .jobspec import check_scope
+
+        sc = check_scope(args.scope)
         q += " AND (scope=? OR scope LIKE ?)"
-        params += [args.scope, args.scope + "::%"]
+        params += [sc, sc + "/%"]
     if args.tag:
         q += " AND tags LIKE ?"
         params.append(f'%"{args.tag}"%')
@@ -189,7 +192,7 @@ def cmd_ls(args) -> int:
     table = []
     for r in rows:
         state = _shown_state(r)
-        name = "::".join(x for x in (r["scope"], r["name"]) if x) or "-"
+        name = "/".join(x for x in (r["scope"], r["name"]) if x) or "-"
         if show_pri and r["priority"]:
             name += f" (p{r['priority']})"
         table.append((str(r["id"]), state, r["project"], name,
@@ -242,6 +245,8 @@ def cmd_show(args) -> int:
     p(f"{kind} {jid}{' ' + spec['name'] if spec.get('name') else ''}   {paint(st['state'])}"
       + ("   (resolved by user; recorded: " + st["recorded_state"] + ")" if st.get("resolved") else ""))
     p(f"  project    {spec['project']}" + (f"   tags: {', '.join(spec['tags'])}" if spec.get("tags") else ""))
+    if spec.get("name") or spec.get("parent") is not None:
+        p(f"  ref        {store.ref_of(jid)}")
     if spec.get("parent"):
         p(f"  flow       {spec['parent']}")
     p(f"  command    {spec.get('display')}")
@@ -744,15 +749,15 @@ def build_parser() -> argparse.ArgumentParser:
             "\n\nWith no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml"
             "\n\nConditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), after(\"HH:MM\"),"
             " before(...), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep),"
-            " project::name, flow/task or project::flow/task; names mean the latest such job."), formatter_class=argparse.RawDescriptionHelpFormatter)
+            " scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job."), formatter_class=argparse.RawDescriptionHelpFormatter)
         sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
         sp.add_argument("-n", "--name", help="job name")
-        sp.add_argument("-s", "--scope", help="namespace inside the project, e.g. sweep or sweep::lr "
-                        "(job is then vision::sweep::NAME); bare names in conditions look here first")
+        sp.add_argument("-s", "--scope", help="namespace inside the project, e.g. sweep or sweep/lr "
+                        "(job is then @vision/sweep/NAME); bare names in conditions look here first")
         sp.add_argument("-t", "--tag", action="append", default=[], help="tag (repeatable)")
         sp.add_argument("--when", action="append", default=[], metavar="COND",
                         help="launch condition, e.g. 'ok(12) && (failed(13) || done(14))' (repeatable: ANDed)")
-        sp.add_argument("--after", action="append", default=[], metavar="JOB", help="start after JOB succeeds (= ok(JOB)); JOB is an id, name, project::name or flow/task")
+        sp.add_argument("--after", action="append", default=[], metavar="JOB", help="start after JOB succeeds (= ok(JOB)); JOB is an id, name, scope/name, flow/task or @project/name")
         sp.add_argument("--after-any", action="append", default=[], metavar="JOB", help="start after JOB ends either way")
         sp.add_argument("--after-fail", action="append", default=[], metavar="JOB", help="start only if JOB fails")
         sp.add_argument("--shell", action="store_true", help="run the command line through /bin/sh -c")
@@ -791,17 +796,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_ls)
 
     sp = sub.add_parser("show", help="details, evidence and provenance of a job")
-    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
+    sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_show)
 
     sp = sub.add_parser("tree", help="dependency graph of a flow, or of the jobs connected to a job")
-    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
+    sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("--no-conditions", action="store_true", help="do not print multi-dependency conditions")
     sp.set_defaults(func=cmd_tree)
 
     sp = sub.add_parser("logs", help="print (or follow) a job's output")
-    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
+    sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("-f", "--follow", action="store_true")
     sp.add_argument("-n", "--lines", type=int, metavar="N", help="only the last N lines")
     sp.add_argument("--attempt", type=int)
@@ -870,12 +875,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_archive)
 
     sp = sub.add_parser("rerun", help="start a new attempt of a finished job")
-    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
+    sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("--wait", action="store_true")
     sp.set_defaults(func=cmd_rerun)
 
     sp = sub.add_parser("resolve", help="record what really happened to a lost/unknown job")
-    sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
+    sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("--as", dest="as_state", required=True, choices=sorted(S.RESOLVE_TARGETS))
     sp.add_argument("--note")
     sp.set_defaults(func=cmd_resolve)

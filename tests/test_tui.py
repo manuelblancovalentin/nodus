@@ -61,7 +61,7 @@ def test_archive_hides_and_undo(home):
     assert api.archive([a], st) == [(a, "archived")]
     assert "old" not in run_cli("ls", "-p", "arch", home=home).stdout
     assert "old" in run_cli("ls", "-p", "arch", "--archived", home=home).stdout
-    run_cli("archive", "--undo", "arch::old", home=home, check=True)
+    run_cli("archive", "--undo", "@arch/old", home=home, check=True)
     assert "old" in run_cli("ls", "-p", "arch", home=home).stdout
     b.cancel()
 
