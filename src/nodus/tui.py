@@ -31,6 +31,7 @@ from . import api, cli
 from . import conditions as C
 from . import monitor as M
 from . import pools as SL
+from . import milestones as MS
 from . import registry as R
 from . import states as S
 from .scheduler import tick
@@ -56,6 +57,38 @@ def tilde(path: str | None) -> str:
 
 def state_text(state: str, resolved: bool = False) -> Text:
     return Text(state + ("*" if resolved else ""), style=STATE_STYLE.get(state, ""))
+
+
+PROG_W = 34
+
+
+def bar_text(frac, width: int, state: str, now: float | None = None) -> Text:
+    t = Text()
+    for seg, style in MS.bar_segments(frac, width, state, now):
+        t.append(seg, style=style)
+    return t
+
+
+def progress_cell(pg: dict, state: str, now: float) -> Text:
+    """Table cell: a coloured bar, the percentage, and the current milestone with its count."""
+    f = pg["fraction"]
+    t = bar_text(f, 12, state, now)
+    t.append(f" {f * 100:3.0f}%" if f is not None else "    …",
+             style="bold" if state in S.LAUNCHED else "")
+    cur = next((m for m in pg["milestones"] if m["current"]), None)
+    if cur and state not in S.TERMINAL:
+        bits = " ".join(x for x in ((cur["name"] if len(pg["milestones"]) > 1 or pg.get("flow") is False else ""),
+                                     cur["count"]) if x)
+        if pg.get("flow"):
+            done = sum(1 for m in pg["milestones"] if m["state"] == S.SUCCEEDED)
+            bits = f"{done}/{len(pg['milestones'])}"
+        if bits:
+            t.append(" " + bits, style="dim")
+    elif pg.get("flow") and state in S.TERMINAL:
+        done = sum(1 for m in pg["milestones"] if m["state"] == S.SUCCEEDED)
+        t.append(f" {done}/{len(pg['milestones'])}", style="dim")
+    t.truncate(PROG_W, overflow="ellipsis")
+    return t
 
 
 def dot(state: str | None) -> Text:
@@ -149,7 +182,7 @@ class NodusApp(App):
     ]
 
     COLUMNS = (("", "dot", 1), ("ID", "id", 6), ("NAME", "name", 34), ("STATE", "state", 18),
-               ("ELAPSED", "elapsed", 8), ("CPU%", "cpu_pct", 6), ("MEM", "mem", 7), ("CPU", "cpu", 8),
+               ("PROGRESS", "progress", PROG_W), ("ETA", "eta", 7), ("ELAPSED", "elapsed", 8), ("CPU%", "cpu_pct", 6), ("MEM", "mem", 7), ("CPU", "cpu", 8),
                ("STARTED", "started", 11), ("COMMAND", "cmd", None))
 
     def __init__(self, store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
@@ -167,6 +200,8 @@ class NodusApp(App):
         self.row_cells: dict[str, tuple] = {}
         self.selected: str | None = None
         self.rates = M.RateTracker()
+        self.progress = MS.Reader()
+        self.prog_done: dict[int, tuple] = {}  # finished jobs: (attempts, summary), never re-read
         self.proc_rates = M.RateTracker()
         self.live: dict[int, dict] = {}
         self.cycle = 0
@@ -384,7 +419,7 @@ class NodusApp(App):
             if others:
                 summary.append(f"{others}·", style="magenta")
             name = Text(prefix) + Text(n.label, style="bold" if n.kind == "project" else "bold italic")
-            return (Text(" "), Text(""), name, summary, Text(""),
+            return (Text(" "), Text(""), name, summary, Text(""), Text(""), Text(""),
                     Text(f"{acc['cpu_pct']:.0f}" if acc["cpu_pct"] else ""), Text(M.fmt_bytes(acc["mem"]) if acc["mem"] else ""),
                     Text(fmt_duration(acc["cpu_s"]) if acc["cpu_s"] else ""), Text(""), Text(""))
         r = n.row
@@ -401,7 +436,14 @@ class NodusApp(App):
         cpu_pct = lv.get("cpu_pct")
         shown = Text("queued", style="yellow italic") if st == S.WAITING and r["queue"] else \
             state_text(st, bool(r["resolved"]))
-        return (dot(st), Text(str(r["id"]), style="dim"), name, shown,
+        pg = self._progress(r)
+        prog, left = Text(""), Text("")
+        if pg:
+            prog = progress_cell(pg, st, now)
+            secs = MS.eta(None, pg["fraction"], r["started"], now) if st in S.LAUNCHED else None
+            left = Text(fmt_duration(secs) if secs else ("done" if st == S.SUCCEEDED else ""),
+                        style="dim" if st == S.SUCCEEDED else "")
+        return (dot(st), Text(str(r["id"]), style="dim"), name, shown, prog, left,
                 Text(fmt_duration(elapsed) if elapsed is not None else "-"),
                 Text(f"{cpu_pct:.0f}" if cpu_pct else ("" if st in S.TERMINAL else "-")),
                 Text(M.fmt_bytes(lv.get("mem_bytes")) if lv.get("mem_bytes") else ""),
@@ -409,6 +451,20 @@ class NodusApp(App):
                      if (lv.get("cpu_s") is not None or r["cpu_s"] is not None) else ""),
                 Text(fmt_time(r["started"])[5:16] if r["started"] else ""),
                 Text(cli._one_line(r["cmd"])[:200], style="dim"))
+
+    def _progress(self, r: dict) -> dict | None:
+        """Progress to draw for a row; finished jobs are read once."""
+        jid = r["id"]
+        if r["state"] in S.TERMINAL:
+            hit = self.prog_done.get(jid)
+            if hit and hit[0] == (r["attempts"], r["state"]):
+                return hit[1]
+            pg = MS.summary(self.store, jid, r["state"], self.progress)
+            self.prog_done[jid] = ((r["attempts"], r["state"]), pg)
+            return pg
+        if r["state"] == S.WAITING and r["kind"] != "flow":
+            return None
+        return MS.summary(self.store, jid, r["state"], self.progress)
 
     def sample_live(self) -> None:
         running = [r["id"] for r in self.store.db.execute(
@@ -526,6 +582,7 @@ class NodusApp(App):
             return Text(f"cannot read job {jid}: {e}", style="red")
         line("Job", f"{jid}  {self.store.ref_of(jid)}")
         line("State", state_text(st["state"], st.get("resolved")))
+        self._details_progress(jid, st, line, out)
         if n.row.get("queue") and st["state"] == S.WAITING:
             line("Queued", Text(n.row["queue"], style="yellow"))
         if spec.get("kind") != "flow" and (n.row.get("priority") or n.row.get("slots", 1) != 1):
@@ -582,6 +639,44 @@ class NodusApp(App):
         if spec.get("tags"):
             line("Tags", ", ".join(spec["tags"]))
         return out
+
+    def _details_progress(self, jid: int, st: dict, line, out: Text) -> None:
+        pg = MS.summary(self.store, jid, st["state"], self.progress)
+        if not pg:
+            return
+        now = time.time()
+        width = max(24, self.query_one("#details").size.width - 2)
+        f = pg["fraction"]
+        head = bar_text(f, max(8, width - 11 - 14), st["state"], now)
+        head.append(f" {f * 100:3.0f}%" if f is not None else "    …", style="bold")
+        secs = MS.eta(None, f, st.get("started"), now) if st["state"] in S.LAUNCHED else None
+        if secs:
+            head.append(f"  eta {fmt_duration(secs)}", style="dim")
+        line("Progress", head)
+        if pg.get("message"):
+            line("", Text(pg["message"], style="italic"))
+        ms = pg["milestones"]
+        if len(ms) > 1 or (ms and ms[0]["name"]):
+            nw = min(16, max(len(m["name"]) for m in ms) or 1)
+            bw = max(6, width - nw - 4 - 5 - 8)
+            for m in ms:
+                t = Text("  ")
+                if m["current"]:
+                    t.append("▸ ", style="bold " + MS.STYLE.get(m["state"], ""))
+                elif m["closed"] or m["state"] == S.SUCCEEDED:
+                    t.append("✓ ", style=MS.STYLE["succeeded"])
+                else:
+                    t.append("  ")
+                t.append(f"{(m['name'] or '-')[:nw]:<{nw}} ", style="bold" if m["current"] else "")
+                ms_state = "cancelled" if m["short"] else m["state"]
+                t.append_text(bar_text(m["fraction"], bw, ms_state, now))
+                t.append(f" {m['fraction'] * 100:3.0f}%" if m["fraction"] is not None else "    ·")
+                if m["count"]:
+                    t.append(f" {m['count']}", style="dim")
+                if m["short"]:
+                    t.append(" moved on", style="dim italic")
+                out.append_text(t)
+                out.append("\n")
 
     def _read(self, jid: int, n: int, name: str):
         from .util import read_json

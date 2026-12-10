@@ -15,6 +15,7 @@ description: Conventions for changing the nodus source code itself — module ma
 | `store.py` | Files (the truth), SQLite index (rebuildable), references and scopes, status. |
 | `conditions.py` | Condition language: parse, three-valued evaluation, explain. |
 | `pools.py` | Slot pools: limits file, usage, summary. |
+| `milestones.py` | Progress files: format, incremental reader, milestones, bar rendering. |
 | `registry.py`, `windows.py` | Named resources (capacity, devices) and their time windows. |
 | `scheduler.py` | `tick`: admission (conditions, priority order, flow and slot limits) to a fixed point under the store lock. |
 | `jobspec.py` | Submit, flows, validation, matrix expansion. |

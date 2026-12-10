@@ -41,6 +41,7 @@ and keeps a durable record you can query at any later moment:
 [Referring to jobs](#referring-to-jobs) · [Conditions](#conditions-jobs-that-start-on-logic) ·
 [Flows](#flows-a-whole-graph-as-one-job) · [Slots and priorities](#slots-and-priorities) ·
 [Resources and time windows](#resources-gpus-licences-boards-and-time-windows) ·
+[Progress](#progress-and-milestones) ·
 [Python API](#python-api) · [How it works](#how-it-works-short-version) · [Exit codes](#exit-codes)
 
 ## Install
@@ -84,9 +85,11 @@ Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to s
 
 - **Jobs table (top).** A tree: projects, then scopes, then jobs, newest first. Flows contain their
   tasks, and a job that waits on another sits under it. Each row has its state (`queued` when it is
-  ready but waiting for a slot), priority, runtime, live CPU%, memory and CPU time. Projects, scopes
+  ready but waiting for a slot), priority, a progress bar with its ETA (for jobs that
+  [report progress](#progress-and-milestones), and for every flow), runtime, live CPU%, memory and
+  CPU time. Projects, scopes
   and flows show totals and state counts; the header shows slot usage.
-- **Details (bottom left).** Command, working directory, PID, attempt and tier, git commit, tags,
+- **Details (bottom left).** Progress with one bar per milestone (a flow: one per task), command, working directory, PID, attempt and tier, git commit, tags,
   live CPU and memory, why a job is queued, and its condition with each part marked as met or not.
 - **Right-hand tabs.** `l` the live log with line numbers (`f` pauses following), `p` the process
   tree with per-process CPU and memory (for a flow: all its running tasks), `g` the dependency graph.
@@ -289,6 +292,47 @@ zcu104                  1       0       1  closed; opens 14:00             windo
 - Resources are per store, so per user. Sharing a physical board between several users needs a
   shared calendar; that comes later.
 
+## Progress and milestones
+
+A job reports its own progress by appending lines to the file in `$NODUS_PROGRESS`, which every
+attempt gets. nodus only reads it; nothing is sent anywhere, and outside nodus the helpers do
+nothing, so the same script runs either way.
+
+```bash
+nodus progress 0.42                         # a fraction
+nodus progress 3/10                         # counts
+nodus progress --steps prep train eval      # declare milestones up front (optional)
+nodus progress 5/20 --step train -m "epoch 5"
+echo 'train 6/20' >> "$NODUS_PROGRESS"      # the same, without nodus installed in the job
+```
+
+```python
+import nodus
+
+nodus.steps("load", "train", "evaluate")             # or with weights: nodus.steps(load=1, train=5)
+nodus.progress(1.0, step="load")
+for batch in nodus.track(loader, step="train"):      # like tqdm: reports i/total every 0.5 s
+    ...
+nodus.progress(2, 3, step="evaluate", message="val set")
+```
+
+- **One model, with or without milestones.** A job that never names a milestone has a single,
+  unnamed one; naming them just adds more. A line without a step updates the current milestone.
+- **Moving on** to another milestone closes the current one. It then counts as complete; if it
+  stopped short of its total, its bar keeps what it reported and says "moved on".
+- **Overall progress** is the weighted mean of the milestones (weights default to 1; declared
+  milestones not started yet count as 0). The ETA is linear in overall progress since the job
+  started.
+- **Flows** need nothing: their bar counts their tasks (finished ones as complete, running ones by
+  their own progress, skipped ones not at all), and the details show one bar per task.
+- **Where it shows:** the panel (a bar per row, and one bar per milestone in the details),
+  `nodus ls` (a `PROGRESS` column when any job reports) and `nodus show`. From outside a job,
+  `nodus progress 0.5 --job JOB` reports for that job.
+- **The file format:** one JSON object per line (`{"step": "train", "done": 3, "total": 10,
+  "message": "...", "weight": 2}`, `{"progress": 0.42}`, `{"steps": [...]}`), or the text forms
+  `0.42`, `42%`, `3/10`, `train 3/10`. Lines nodus can't read are skipped. Each job also gets
+  `$NODUS_JOB` and `$NODUS_ATTEMPT`.
+
 ## How it works (short version)
 
 **There is no daemon.** Every job gets its own small supervisor process, the *shim*:
@@ -371,6 +415,8 @@ with JobManager():                                   # the store (default ~/.loc
 - **Slots and priorities:** `nodus.set_slots(14)`, `nodus.set_slots(4, project="vision")`,
   `nodus.slots()`; `submit(..., priority=5, slots=2)` (also as context defaults);
   `job.set_priority(9)` and `job.queue` (why it is waiting).
+- **Progress (inside a job):** `nodus.progress(0.4)`, `nodus.progress(3, 10, step="train")`,
+  `nodus.steps("prep", "train")`, `for x in nodus.track(items, step="train")`.
 - **Looking jobs up:** `nodus.job("prep")` (or `"@vision/sweep/prep"`; `job.ref` gives a job's path) returns one job and `nodus.jobs(state="failed")`
   returns a list.
 
@@ -383,13 +429,14 @@ lazily loaded.
    - supervisor, ledger, evidence-based states, conditions, flows, names and scopes;
    - slot pools and priorities;
    - named resources (GPUs, licences, boards) with device allocation and time windows;
+   - progress and milestones reported by jobs, with bars and ETAs;
    - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `archive`,
-     `slots`, `priority`, `resource`, `resolve`, `stats`, `doctor`;
+     `slots`, `priority`, `resource`, `progress`, `resolve`, `stats`, `doctor`;
    - the live monitor panel (`nodus watch`).
 2. **Next:**
    - shared resources across users (a cooperative calendar and lease files);
-   - budgets;
-   - a progress protocol and campaign ETA.
+   - adopting processes started outside nodus;
+   - budgets.
 3. **Then:**
    - Slurm and SSH backends.
 

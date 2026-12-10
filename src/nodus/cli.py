@@ -188,16 +188,25 @@ def cmd_ls(args) -> int:
         print("no jobs" + (" (use --all to include flow tasks)" if not args.all else ""), file=sys.stderr)
         return 0
     show_pri = any(r["priority"] for r in rows)
+    from . import milestones as MS
+
+    prog = {r["id"]: MS.summary(store, r["id"], r["state"]) for r in rows}
+    show_prog = any(prog.values())
     head = ("ID", "STATE", "PROJECT", "NAME", "SUBMITTED", "ELAPSED", "CPU", "COMMAND")
+    if show_prog:
+        head = head[:6] + ("PROGRESS",) + head[6:]
     table = []
     for r in rows:
         state = _shown_state(r)
         name = "/".join(x for x in (r["scope"], r["name"]) if x) or "-"
         if show_pri and r["priority"]:
             name += f" (p{r['priority']})"
-        table.append((str(r["id"]), state, r["project"], name,
-                      fmt_time(r["created"])[5:16], fmt_duration(_elapsed(r)),
-                      fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-", _one_line(r["cmd"])))
+        row = [str(r["id"]), state, r["project"], name, fmt_time(r["created"])[5:16], fmt_duration(_elapsed(r)),
+               fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-", _one_line(r["cmd"])]
+        if show_prog:
+            pg = prog[r["id"]]
+            row.insert(6, _progress_cell(pg, r["state"]) if pg else "")
+        table.append(tuple(row))
     widths = [max(len(head[i]), *(len(t[i]) for t in table)) for i in range(len(head) - 1)]
     cols = os.get_terminal_size().columns if sys.stdout.isatty() else 10_000
     print("  ".join(h.ljust(w) for h, w in zip(head, widths)) + "  " + head[-1])
@@ -206,11 +215,57 @@ def cmd_ls(args) -> int:
         line = line[:cols]
         if _use_color():
             line = line.replace(t[1], paint(r["state"], t[1]), 1)
+            if show_prog and t[6]:
+                pg = prog[r["id"]]
+                line = line.replace(t[6][:_BAR_W], MS.ansi_bar(pg["fraction"], _BAR_W, r["state"]), 1)
         print(line)
     return 0
 
 
+_BAR_W = 12
+
+
+def _progress_cell(pg: dict, state: str) -> str:
+    """Plain text: a bar of _BAR_W cells (coloured later when the terminal allows), the percentage,
+    and the current milestone with its count."""
+    from . import milestones as MS
+
+    f = pg["fraction"]
+    bar = "".join(t for t, _ in MS.bar_segments(f, _BAR_W, state))
+    pct = f"{f * 100:3.0f}%" if f is not None else "   …"
+    cur = next((m for m in pg["milestones"] if m["current"]), None)
+    extra = ""
+    if cur and (cur["name"] or cur["count"]) and state not in S.TERMINAL:
+        extra = " " + " ".join(x for x in (cur["name"], cur["count"]) if x)
+    return f"{bar} {pct}{extra}"
+
+
 # --------------------------------------------------------------------------- show
+
+
+def _show_progress(store, jid: int, st: dict, p) -> None:
+    from . import milestones as MS
+
+    pg = MS.summary(store, jid, st["state"])
+    if not pg:
+        return
+    color = _use_color()
+    f = pg["fraction"]
+    left = MS.eta(None, f, st.get("started"), time.time()) if st["state"] in S.LAUNCHED else None
+    bar = MS.ansi_bar(f, 24, st["state"]) if color else "".join(t for t, _ in MS.bar_segments(f, 24, st["state"]))
+    p(f"  progress   {bar} " + (f"{f * 100:.0f}%" if f is not None else "…")
+      + (f"   eta {fmt_duration(left)}" if left else "") + (f"   {pg['message']}" if pg.get("message") else ""))
+    ms = pg["milestones"]
+    if len(ms) > 1 or (ms and ms[0]["name"]):
+        w = min(24, max(len(m["name"]) for m in ms))
+        for m in ms:
+            mf = m["fraction"]
+            ms_state = m["state"] if not m["closed"] else ("cancelled" if m["short"] else "succeeded")
+            b = MS.ansi_bar(mf, 16, ms_state) if color else "".join(t for t, _ in MS.bar_segments(mf, 16, ms_state))
+            mark = "▸" if m["current"] else (" " if not m["closed"] else "✓")
+            note = "  moved on" if m["short"] else ""
+            p(f"     {mark} {m['name'][:w] or '-':<{w}} {b} " + (f"{mf * 100:3.0f}%" if mf is not None else "   ·")
+              + (f"  {m['count']}" if m["count"] else "") + note)
 
 
 def _lookup_fn(store):
@@ -281,6 +336,7 @@ def cmd_show(args) -> int:
         p(f"  cpu        {st['cpu_s']:.2f} s ({st.get('cpu_source')}){mem}")
     for e in st.get("evidence", []):
         p(f"  evidence   {e}")
+    _show_progress(store, jid, st, p)
     if kind == "flow":
         p(f"  tasks      {st.get('tasks')}" + (f"   max_parallel {spec['max_parallel']}" if spec.get("max_parallel") else ""))
         p(f"  (see `nodus tree {jid}`)")
@@ -593,6 +649,38 @@ def cmd_resource(args) -> int:
     return 0
 
 
+def cmd_progress(args) -> int:
+    """Report progress: from inside a job ($NODUS_PROGRESS), or for a job given with --job."""
+    from . import milestones as MS
+
+    path = None
+    if args.job:
+        store = _store(args)
+        try:
+            jid = _one(store, args.job)
+        except Exception as e:  # noqa: BLE001
+            return die(str(e))
+        atts = store.attempts(jid)
+        if not atts:
+            return die(f"job {jid} has not started")
+        path = os.path.join(store.attempt_dir(jid, atts[-1]), MS.FILE)
+    elif not os.environ.get(MS.ENV):
+        return die("not inside a nodus job ($NODUS_PROGRESS is not set); use --job JOB to report for one")
+    if args.steps:
+        MS.write(path, {"steps": args.steps})
+    if args.value is not None:
+        ev = MS.parse_line(args.value)
+        if ev is None or "step" in ev:
+            return die(f"bad progress {args.value!r}: use 0.42, 42% or 3/10 (and --step NAME for a milestone)")
+        ev.update({"step": args.step, "message": args.message})
+        MS.write(path, ev)
+    elif args.step or args.message:
+        MS.write(path, {"step": args.step, "message": args.message})
+    elif not args.steps:
+        return die("give a value (0.42, 42%, 3/10), --step, --message or --steps")
+    return 0
+
+
 def cmd_priority(args) -> int:
     from .api import set_priority
 
@@ -863,6 +951,18 @@ def build_parser() -> argparse.ArgumentParser:
     rp = rsub.add_parser("rm", help="remove a resource definition")
     rp.add_argument("name")
     rp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("progress", help="report progress from inside a job (milestones optional)",
+                        description="Examples, from a job's script:  nodus progress 0.42  |  nodus progress 3/10  "
+                                    "|  nodus progress --steps prep train eval  |  nodus progress 5/20 --step train "
+                                    "-m 'epoch 5'.  Same as appending to $NODUS_PROGRESS, e.g. "
+                                    "echo 'train 5/20' >> \"$NODUS_PROGRESS\".")
+    sp.add_argument("value", nargs="?", help="a fraction (0.42), a percentage (42%%) or counts (3/10)")
+    sp.add_argument("-s", "--step", help="the milestone this is about; moving to another closes the current one")
+    sp.add_argument("-m", "--message", help="a short note shown with the progress")
+    sp.add_argument("--steps", nargs="+", metavar="NAME", help="declare the milestones up front, in order")
+    sp.add_argument("--job", metavar="JOB", help="report for this job instead of the one we are running in")
+    sp.set_defaults(func=cmd_progress)
 
     sp = sub.add_parser("priority", help="change the priority of waiting jobs (higher starts first)")
     sp.add_argument("priority", type=int, metavar="N")

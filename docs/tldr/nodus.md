@@ -36,6 +36,10 @@
 
 `nodus cancel {{name}}`
 
+- Report progress from inside a job (optionally per milestone):
+
+`nodus progress {{3/10}} --step {{train}}`
+
 - Open the live monitor panel:
 
 `nodus`

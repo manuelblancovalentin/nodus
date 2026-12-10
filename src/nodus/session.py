@@ -618,3 +618,51 @@ def resources() -> list[dict]:
     from . import registry as R
 
     return R.summary(current().store, _time.time())
+
+
+# --------------------------------------------------------------------------- progress (inside a job)
+
+
+def progress(value: float | None = None, total: float | None = None, *, step: str | None = None,
+             message: str | None = None, weight: float | None = None) -> bool:
+    """Report progress from inside a job. ``progress(0.42)`` is a fraction; ``progress(3, 10)``
+    counts; ``step="train"`` names the milestone (moving to another one closes the current).
+    Outside nodus it does nothing and returns False, so scripts run the same without it."""
+    from . import milestones as MS
+
+    if total is not None:
+        return MS.write(None, {"step": step, "done": value, "total": total, "message": message, "weight": weight})
+    return MS.write(None, {"step": step, "progress": value, "message": message, "weight": weight})
+
+
+def steps(*names, **weights) -> bool:
+    """Declare the milestones up front, so the ones not started yet show too:
+    ``nodus.steps("prep", "train", "eval")``, or with weights ``nodus.steps(prep=1, train=5)``."""
+    from . import milestones as MS
+
+    items = [n for n in names] + [{"name": k, "weight": v} for k, v in weights.items()]
+    return MS.write(None, {"steps": items})
+
+
+def track(iterable, total: int | None = None, *, step: str | None = None, every: float = 0.5):
+    """Wrap a loop, like tqdm: reports i/total at most every *every* seconds, and at the end."""
+    from . import milestones as MS
+
+    if total is None:
+        try:
+            total = len(iterable)
+        except TypeError:
+            total = None
+    if not os.environ.get(MS.ENV):
+        yield from iterable
+        return
+    last = 0.0
+    i = 0
+    MS.write(None, {"step": step, "done": 0, "total": total})
+    for i, x in enumerate(iterable, 1):
+        yield x
+        now = time.monotonic()
+        if now - last >= every:
+            MS.write(None, {"step": step, "done": i, "total": total})
+            last = now
+    MS.write(None, {"step": step, "done": i, "total": total or i})

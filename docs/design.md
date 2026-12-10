@@ -34,6 +34,7 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 | `store.py` | The directory layout, id and attempt allocation (claimed by `mkdir`), the event log, the SQLite index, job and flow status, and `reindex`. |
 | `conditions.py` | The condition language: parser, three-valued evaluation and explanations. |
 | `pools.py` | Slot pools: limits in `limits.json`, usage per pool, the `nodus slots` summary. |
+| `milestones.py` | Progress: file format, incremental reader, folding into milestones, bars. |
 | `registry.py` | Named resources: `resources.json`, validation of `needs`, usage, device allocation. |
 | `windows.py` | Time windows: parsing, open/closed state and next change, in local time. Pure. |
 | `scheduler.py` | The tick: launches waiting jobs whose condition is true, rules out those whose condition is false, and repeats to a fixed point. Also schedules one-shot ticks for time conditions. |
@@ -176,6 +177,26 @@ latter as `cancelled` with termination `stopped_by_policy` (exit code 122).
 `schedule_tick` records pending instants in `<store>/timers.json` (with the boot id), so repeated
 admission passes don't create a timer or sleeper per pass. A scheduled tick for a store that no
 longer exists does nothing.
+
+## Progress and milestones
+
+Each attempt's environment gets `NODUS_PROGRESS` (`attempts/N/progress.jsonl`), `NODUS_JOB` and
+`NODUS_ATTEMPT`, set by the launcher after everything else so a job that submits another never
+passes its own file on. Jobs append one line per update (JSON or the short text forms); helpers
+write a whole line in one `write` with `O_APPEND`, so concurrent writers don't interleave. nodus
+only reads the file.
+
+`milestones.py` folds lines into a state: an ordered list of milestones, the current one, and per
+milestone `done`/`total`/`fraction`/`weight`/`closed`/`message`. A line without a step updates the
+current milestone; with none named, that is a single implicit one (named `""`), which is dropped
+when named milestones appear without it having reported anything. Moving to another milestone
+closes the current one, which then counts as complete. Overall = weighted mean (closed = 1).
+
+`Reader` keeps the folded state and file offset per path (and restarts on a new inode or a
+shorter file), so following a growing file reads only new bytes; the panel caches finished jobs
+for good. Flows aggregate their tasks: succeeded = 1, others by their own overall progress (0 if
+none), skipped tasks excluded. ETA = elapsed × (1 − f) / f. Nothing is indexed: the files are the
+truth and are read on demand.
 
 ## Admission (ticks)
 

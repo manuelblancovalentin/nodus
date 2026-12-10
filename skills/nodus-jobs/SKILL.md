@@ -86,6 +86,15 @@ waits), `--time-limit 2h`, `--grace SEC`, `--cwd DIR`, `-t TAG` (repeatable), `-
 the project), `--wait`, and dependencies: `--after JOB`, `--after-any JOB`, `--after-fail JOB` or
 `--when 'COND'`. For conditions and whole graphs, see the `nodus-flows` skill.
 
+## Progress
+
+Inside a job, report progress so the user sees bars and an ETA: `nodus progress 3/10`,
+`nodus progress 0.4 --step train -m "epoch 4"`, `nodus progress --steps prep train eval` (declare
+milestones first), or append the same text to `$NODUS_PROGRESS` (`echo 'train 3/10' >>
+"$NODUS_PROGRESS"`). Python: `nodus.progress(3, 10, step="train")`, `nodus.track(iterable)`. These
+do nothing outside nodus, so adding them to scripts you write is safe. `nodus show JOB` prints a
+job's milestones.
+
 ## Don'ts
 
 - Don't wrap the command in `nohup`, `setsid` or `&`; nodus already detaches it.

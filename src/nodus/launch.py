@@ -107,6 +107,9 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
         env.update(alloc[1])
     tier = choose_tier(spec.get("tier"))
     n, adir = store.new_attempt(job_id)
+    # always this attempt's own, never inherited from a job that submitted this one
+    env = {**env, "NODUS_JOB": str(job_id), "NODUS_ATTEMPT": str(n),
+           "NODUS_PROGRESS": os.path.join(adir, "progress.jsonl")}
     unit = store.unit_name(job_id, n) if tier == TIER_SYSTEMD else None
     grace = float(spec.get("grace", 30))
 

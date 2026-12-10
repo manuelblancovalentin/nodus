@@ -54,6 +54,15 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
 | `j.logs()`, `j.log_path` | output of the latest attempt |
 | `j.name`, `j.spec`, `j.children()` | metadata; flow tasks |
 
+## Progress (code running as a nodus job)
+
+- `nodus.progress(0.4)`, `nodus.progress(3, 10, step="train", message="epoch 3")`: report; moving
+  to another `step` closes the current milestone.
+- `nodus.steps("prep", "train", "eval")` (or with weights, `nodus.steps(prep=1, train=5)`):
+  declare milestones up front so the panel shows them all.
+- `for x in nodus.track(items, step="train"):` reports `i/total` every 0.5 s, like tqdm.
+- All of them return False and do nothing when not running under nodus.
+
 ## Other functions
 
 - `nodus.flow(dict_or_toml_text, name=..., scope=...)`: submit a whole graph (same schema as flow

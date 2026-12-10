@@ -1,0 +1,345 @@
+"""Progress and milestones, reported by the job itself.
+
+Every attempt gets ``$NODUS_PROGRESS``: a file (``attempts/N/progress.jsonl``) the job appends lines
+to. nodus only reads it. One line per update, JSON or a short text form::
+
+    {"progress": 0.42}                       a fraction (0..1)
+    {"done": 3, "total": 10}                 counts (total can be sent once and kept)
+    {"step": "train", "done": 3, "total": 10, "message": "epoch 3"}
+    {"steps": ["prep", "train", "eval"]}     declare the milestones up front (optional)
+    {"steps": [{"name": "train", "weight": 5}, "eval"]}
+
+    0.42        42%        3/10        train 3/10        train 42%        (text forms)
+
+A line without ``step`` updates the current milestone. A job that never names one has a single,
+unnamed milestone: the same model, one level. Moving to another milestone closes the current one
+(it then counts as complete, and shows what it last reported if that was short of its total).
+Overall progress is the weighted mean of the milestones (declared ones that never started count
+as 0; weights default to 1).
+
+Times are optional (``"t"``, epoch seconds); the helpers add them. Unreadable lines are skipped.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+
+FILE = "progress.jsonl"
+ENV = "NODUS_PROGRESS"
+
+
+# --------------------------------------------------------------------------- reading
+
+
+def new_state() -> dict:
+    return {"milestones": [], "current": None, "updated": None, "lines": 0}
+
+
+def _milestone(st: dict, name: str, declared: bool = False) -> dict:
+    for m in st["milestones"]:
+        if m["name"] == name:
+            return m
+    if not declared:  # the implicit milestone gives way to named ones once they appear
+        st["milestones"] = [m for m in st["milestones"] if m["name"] or _has_data(m)]
+    m = {"name": name, "done": None, "total": None, "fraction": None, "weight": 1.0, "closed": False,
+         "started": None, "updated": None, "message": None}
+    st["milestones"].append(m)
+    return m
+
+
+def _has_data(m: dict) -> bool:
+    return m["done"] is not None or m["fraction"] is not None or m["total"] is not None
+
+
+def parse_line(line: str) -> dict | None:
+    line = line.strip()
+    if not line:
+        return None
+    if line.startswith("{"):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            return None
+        return ev if isinstance(ev, dict) else None
+    step, _, value = line.rpartition(" ")
+    ev: dict = {"step": step.strip()} if step.strip() else {}
+    try:
+        if value.endswith("%"):
+            ev["progress"] = float(value[:-1]) / 100
+        elif "/" in value:
+            d, t = value.split("/", 1)
+            ev["done"], ev["total"] = float(d), float(t)
+        else:
+            ev["progress"] = float(value)
+    except ValueError:
+        return None
+    return ev
+
+
+def apply(st: dict, ev: dict) -> None:
+    """Fold one event into the state."""
+    t = ev.get("t") if isinstance(ev.get("t"), (int, float)) else None
+    st["lines"] += 1
+    if isinstance(ev.get("steps"), list):
+        for s in ev["steps"]:
+            name, weight = (s.get("name"), s.get("weight")) if isinstance(s, dict) else (s, None)
+            if not isinstance(name, str) or not name:
+                continue
+            m = _milestone(st, name, declared=True)
+            if isinstance(weight, (int, float)) and weight > 0:
+                m["weight"] = float(weight)
+            if isinstance(s, dict) and isinstance(s.get("total"), (int, float)):
+                m["total"] = float(s["total"])
+        st["milestones"] = [m for m in st["milestones"] if m["name"] or _has_data(m)]
+    keys = ("progress", "done", "total", "message")
+    if "step" not in ev and not any(k in ev for k in keys):
+        return
+    name = ev.get("step")
+    name = name if isinstance(name, str) else None
+    cur = st["current"]
+    if name is None:
+        m = next((x for x in st["milestones"] if x["name"] == cur), None) if cur is not None else None
+        if m is None:  # nothing named yet: the implicit milestone (or the first declared one)
+            m = st["milestones"][0] if st["milestones"] else _milestone(st, "")
+    else:
+        m = _milestone(st, name)
+    if m["name"] != cur:
+        for x in st["milestones"]:
+            if x["name"] == cur:
+                x["closed"] = True
+        st["current"] = m["name"]
+        m["closed"] = False
+        m["started"] = m["started"] or t
+    for k in ("done", "total"):
+        if isinstance(ev.get(k), (int, float)) and not isinstance(ev.get(k), bool):
+            m[k] = float(ev[k])
+            if k == "done":
+                m["fraction"] = None  # counts win over an older fraction
+    if isinstance(ev.get("progress"), (int, float)) and not isinstance(ev.get("progress"), bool):
+        m["fraction"] = min(1.0, max(0.0, float(ev["progress"])))
+    if isinstance(ev.get("message"), str):
+        m["message"] = ev["message"][:200]
+    if isinstance(ev.get("weight"), (int, float)) and ev["weight"] > 0:
+        m["weight"] = float(ev["weight"])
+    m["updated"] = t or m["updated"]
+    st["updated"] = t or st["updated"]
+
+
+def fraction(m: dict) -> float | None:
+    """A milestone's own fraction (what it reported), or None when it gave no measure."""
+    if m["fraction"] is not None:
+        return m["fraction"]
+    if m["done"] is not None and m["total"]:
+        return min(1.0, max(0.0, m["done"] / m["total"]))
+    return None
+
+
+def overall(st: dict) -> float | None:
+    """Weighted mean over milestones; closed ones count as complete. None if nothing measurable."""
+    ms = st["milestones"]
+    if not ms:
+        return None
+    if len(ms) == 1 and fraction(ms[0]) is None:
+        return None
+    tot = sum(m["weight"] for m in ms)
+    got = sum(m["weight"] * (1.0 if m["closed"] else (fraction(m) or 0.0)) for m in ms)
+    return got / tot if tot else None
+
+
+class Reader:
+    """Incremental reader: keeps the folded state and the offset per file, so following a growing
+    file costs only its new bytes."""
+
+    def __init__(self):
+        self._cache: dict[str, tuple[int, int, bytes, dict]] = {}
+
+    def read(self, path: str) -> dict | None:
+        try:
+            stt = os.stat(path)
+        except OSError:
+            self._cache.pop(path, None)
+            return None
+        ino, size = stt.st_ino, stt.st_size
+        off, cino, partial, st = self._cache.get(path, (0, ino, b"", None))
+        if st is None or cino != ino or size < off:
+            off, partial, st = 0, b"", new_state()
+        if size > off:
+            try:
+                with open(path, "rb") as f:
+                    f.seek(off)
+                    data = f.read(size - off)
+            except OSError:
+                return st if st["lines"] else None
+            off += len(data)
+            lines = (partial + data).split(b"\n")
+            partial = lines.pop()
+            for raw in lines:
+                ev = parse_line(raw.decode(errors="replace"))
+                if ev is not None:
+                    apply(st, ev)
+            if not st["updated"]:
+                st["updated"] = stt.st_mtime
+        self._cache[path] = (off, ino, partial, st)
+        return st if st["milestones"] else None
+
+    def forget_except(self, paths) -> None:
+        keep = set(paths)
+        for p in [p for p in self._cache if p not in keep]:
+            del self._cache[p]
+
+
+_reader = Reader()
+
+
+def for_job(store, job_id: int, reader: Reader | None = None) -> dict | None:
+    """Progress of a job's latest attempt (tasks), or None if it reported none."""
+    atts = store.attempts(job_id)
+    if not atts:
+        return None
+    return (reader or _reader).read(os.path.join(store.attempt_dir(job_id, atts[-1]), FILE))
+
+
+def eta(st: dict | None, frac: float | None, started: float | None, now: float) -> float | None:
+    """Seconds left, linear in overall progress since the job started."""
+    if frac is None or not started or frac <= 0.0 or frac >= 1.0:
+        return None
+    elapsed = now - started
+    if elapsed < 2:
+        return None
+    return elapsed * (1 - frac) / frac
+
+
+# --------------------------------------------------------------------------- writing
+
+
+def write(path: str | None, ev: dict) -> bool:
+    """Append one event (adds "t"). No path (not running under nodus): does nothing."""
+    path = path or os.environ.get(ENV)
+    if not path:
+        return False
+    ev = {k: v for k, v in ev.items() if v is not None}
+    ev.setdefault("t", round(time.time(), 3))
+    line = (json.dumps(ev, separators=(",", ":")) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, line)  # one write: concurrent writers don't interleave within a line
+    finally:
+        os.close(fd)
+    return True
+
+
+# --------------------------------------------------------------------------- display
+
+BAR_FULL, BAR_HALF_R, BAR_HALF_L = "━", "╸", "╺"
+STYLE = {"running": "#3b8eea", "starting": "#3b8eea", "stopping": "yellow", "running_unsupervised": "#3b8eea",
+         "succeeded": "#22c55e", "failed": "#ef4444", "timed_out": "#ef4444", "lost": "#ef4444",
+         "failed_to_start": "#ef4444", "cancelled": "#eab308", "unknown": "magenta"}
+TRACK = "grey27"
+
+
+def bar_segments(frac: float | None, width: int, state: str = "running", now: float | None = None
+                 ) -> list[tuple[str, str]]:
+    """A progress bar as (text, style) segments, rich-style: a filled run with a half-cell end,
+    on a dim track. frac None while running: a pulse moving along the track."""
+    width = max(4, width)
+    color = STYLE.get(state, "grey50")
+    if frac is None:
+        if state not in ("running", "starting", "running_unsupervised"):
+            return [(BAR_FULL * width, TRACK)]
+        span = max(3, width // 5)
+        pos = int(((now or time.time()) * 3) % (width + span)) - span
+        out = []
+        for i in range(width):
+            out.append((BAR_FULL, color if pos <= i < pos + span else TRACK))
+        return _merge(out)
+    halves = round(max(0.0, min(1.0, frac)) * width * 2)
+    full, half = divmod(halves, 2)
+    segs = [(BAR_FULL * full, color)]
+    if half:
+        segs.append((BAR_HALF_R, color))
+    rest = width - full - half
+    if rest > 0:
+        segs.append(((BAR_HALF_L if not half and full else BAR_FULL) + BAR_FULL * (rest - 1), TRACK))
+    return [s for s in segs if s[0]]
+
+
+def _merge(segs):
+    out: list[tuple[str, str]] = []
+    for t, s in segs:
+        if out and out[-1][1] == s:
+            out[-1] = (out[-1][0] + t, s)
+        else:
+            out.append((t, s))
+    return out
+
+
+def ansi_bar(frac, width, state="running") -> str:
+    """The same bar for a terminal (24-bit colour escapes)."""
+    def esc(style):
+        if style.startswith("#"):
+            r, g, b = (int(style[i:i + 2], 16) for i in (1, 3, 5))
+            return f"\033[38;2;{r};{g};{b}m"
+        return {"grey27": "\033[38;5;238m", "yellow": "\033[33m", "magenta": "\033[35m"}.get(style, "\033[90m")
+    return "".join(esc(s) + t for t, s in bar_segments(frac, width, state)) + "\033[0m"
+
+
+def count_text(m: dict) -> str:
+    if m["done"] is not None and m["total"]:
+        return f"{_num(m['done'])}/{_num(m['total'])}"
+    if m["done"] is not None:
+        return _num(m["done"])
+    return ""
+
+
+def _num(x: float) -> str:
+    return str(int(x)) if float(x).is_integer() else f"{x:g}"
+
+
+# --------------------------------------------------------------------------- per job, for display
+
+_EXCLUDED = ("skipped",)
+
+
+def summary(store, job_id: int, state: str | None = None, reader: Reader | None = None) -> dict | None:
+    """What to draw for a job: {"fraction", "milestones": [{name, fraction, count, current, closed,
+    short, state}], "message"}. A task: its own milestones (None if it reported nothing). A flow:
+    one milestone per task (finished tasks count as complete, skipped ones not at all)."""
+    row = store.db.execute("SELECT kind, state FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None:
+        return None
+    state = state or row["state"]
+    if row["kind"] == "flow":
+        ms = []
+        for r in store.db.execute("SELECT id, key, state FROM jobs WHERE parent=? ORDER BY id", (job_id,)):
+            if r["state"] in _EXCLUDED:
+                continue
+            sub = for_job(store, r["id"], reader)
+            own = overall(sub) if sub else None
+            f = 1.0 if r["state"] == "succeeded" else (own or 0.0)
+            cur = next((m for m in sub["milestones"] if m["name"] == sub["current"]), None) if sub else None
+            ms.append({"name": r["key"] or str(r["id"]), "fraction": f, "count": count_text(cur) if cur else "",
+                       "current": r["state"] in ("running", "starting", "stopping"), "closed": False,
+                       "short": False, "state": r["state"], "message": cur["message"] if cur else None})
+        if not ms:
+            return None
+        return {"fraction": sum(m["fraction"] for m in ms) / len(ms), "milestones": ms, "message": None,
+                "flow": True}
+    st = for_job(store, job_id, reader)
+    if st is None:
+        return None
+    ms = []
+    for m in st["milestones"]:
+        f = fraction(m)
+        ms.append({"name": m["name"], "fraction": 1.0 if m["closed"] and f is None else f,
+                   "count": count_text(m), "current": m["name"] == st["current"] and not m["closed"],
+                   "closed": m["closed"], "short": m["closed"] and f is not None and f < 1.0,
+                   "state": state if m["name"] == st["current"] else ("succeeded" if m["closed"] else "waiting"),
+                   "message": m["message"]})
+    cur = next((m for m in st["milestones"] if m["name"] == st["current"]), None)
+    frac = overall(st)
+    if state == "succeeded":
+        frac = 1.0
+    return {"fraction": frac, "milestones": ms, "message": cur["message"] if cur else None, "flow": False,
+            "updated": st["updated"]}

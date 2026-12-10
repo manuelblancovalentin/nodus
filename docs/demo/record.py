@@ -185,7 +185,7 @@ class Recorder:
         box = BOX.get(ch)
         if box:
             cx, cy = px + f.w // 2, py + f.h // 2
-            w = 2 if ch in HEAVY else 1
+            w = max(3, f.h // 6) if ch in HEAVY else 1  # heavy lines: progress bars
             if "l" in box:
                 d.line((px, cy, cx, cy), fill=fg, width=w)
             if "r" in box:
@@ -233,9 +233,10 @@ class Recorder:
 BOX = {"─": "lr", "━": "lr", "│": "ud", "┃": "ud", "┌": "rd", "┐": "ld", "└": "ru", "┘": "lu",
        "├": "udr", "┤": "udl", "┬": "lrd", "┴": "lru", "┼": "lrud", "╭": "rd", "╮": "ld", "╰": "ru",
        "╯": "lu", "┏": "rd", "┓": "ld", "┗": "ru", "┛": "lu", "╴": "l", "╶": "r", "╵": "u", "╷": "d",
+       "╸": "l", "╺": "r",
        "▔": "", "▁": ""}
 BOX = {k: v for k, v in BOX.items() if v}
-HEAVY = set("━┃┏┓┗┛")
+HEAVY = set("━┃┏┓┗┛╸╺")
 
 
 # --------------------------------------------------------------------------- scenes

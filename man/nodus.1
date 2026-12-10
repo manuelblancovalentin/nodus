@@ -294,6 +294,33 @@ stops jobs still running when a window closes (exit code 122).
 replaces the windows;
 .B "resource rm NAME"
 removes a definition.
+.SS "progress [VALUE] [\-s STEP] [\-m MESSAGE] [\-\-steps NAME...] [\-\-job JOB]"
+Report progress from inside a job: a fraction
+.RB ( 0.42 ),
+a percentage
+.RB ( 42% )
+or counts
+.RB ( 3/10 ),
+optionally for a milestone
+.RB ( \-\-step ).
+Moving to another milestone closes the current one; a job that names none has a single, implicit
+milestone.
+.B \-\-steps
+declares the milestones up front.
+.B \-\-job
+reports for another job.
+This only appends to
+.BR $NODUS_PROGRESS ,
+which a job can also write itself, one line per update: the same text forms
+.RB ( "train 3/10" )
+or JSON
+.RB ( {"step":"train","done":3,"total":10} ,
+.BR {"steps":["prep","train"]} ).
+The panel,
+.B ls
+and
+.B show
+display bars and an ETA; a flow's progress counts its tasks.
 .SS "priority N JOB..."
 Change the priority of waiting jobs (for a flow: its waiting tasks).
 .SS "archive [\-\-undo] JOB..."
@@ -426,6 +453,14 @@ default project.
 .TP
 .B NODUS_TIER
 default isolation tier.
+.TP
+.B NODUS_PROGRESS
+set for every attempt: the file it appends progress lines to (see
+.BR progress ).
+.B NODUS_JOB
+and
+.B NODUS_ATTEMPT
+are set too.
 .TP
 .B NODUS_INDEX_DIR
 where to keep the SQLite index (by default next to the store, or under

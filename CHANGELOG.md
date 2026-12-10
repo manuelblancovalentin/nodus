@@ -10,6 +10,13 @@
   - Names are bound at submit time, with hints on typos.
   - Flow tasks can depend on jobs outside their flow.
 - **Scopes** (`--scope`, `Scope(...)`): nested namespaces inside a project.
+- **Progress and milestones.** Every attempt gets `$NODUS_PROGRESS`; jobs append `0.42`, `3/10`,
+  `train 3/10` or JSON lines (`step`, `done`, `total`, `progress`, `message`, `weight`, `steps`).
+  A job without named milestones has one implicit milestone; moving to the next closes the
+  current; overall progress is the weighted mean. Helpers: `nodus progress` (also `--job JOB`),
+  `nodus.progress()`, `nodus.steps()`, `nodus.track()`. Flows aggregate their tasks. The panel
+  shows a coloured bar and ETA per row and a bar per milestone in the details; `ls` gains a
+  `PROGRESS` column and `show` the milestones. Jobs also get `$NODUS_JOB` and `$NODUS_ATTEMPT`.
 - **References are paths.** `sweep/prep` (relative: from the current scope outwards),
   `@vision/sweep/prep` (absolute), `flow/task`, and `flow/task:0` or `flow/task:lr=0.1` for one run
   of a matrix task, on the command line, in conditions, in flows and in Python. Scopes are
