@@ -25,7 +25,12 @@ COLOR = {
 }
 
 
+FORCE_COLOR: bool | None = None  # the TUI forces ANSI colours to render CLI views
+
+
 def _use_color(stream=sys.stdout) -> bool:
+    if FORCE_COLOR is not None:
+        return FORCE_COLOR
     return stream.isatty() and os.environ.get("NO_COLOR") is None and os.environ.get("TERM") != "dumb"
 
 
@@ -133,6 +138,8 @@ def cmd_submit(args) -> int:
 
 def _rows(store, args):
     q, params = "SELECT * FROM jobs WHERE 1=1", []
+    if not args.archived:
+        q += " AND archived=0"
     if not args.all:
         q += " AND parent IS NULL"
     if args.project:
@@ -460,6 +467,19 @@ def cmd_cancel(args) -> int:
     return 0
 
 
+def cmd_archive(args) -> int:
+    from .api import archive
+
+    store = _store(args)
+    try:
+        ids = _resolve(store, args.ids)
+    except Exception as e:  # noqa: BLE001
+        return die(str(e))
+    for jid, msg in archive(ids, store, undo=args.undo):
+        print(f"job {store.label(jid)}: {msg}")
+    return 0
+
+
 def cmd_rerun(args) -> int:
     from .api import exit_code_for, rerun, wait
 
@@ -546,6 +566,14 @@ def cmd_doctor(args) -> int:
     return status
 
 
+def cmd_watch(args) -> int:
+    try:
+        from . import tui
+    except ImportError:
+        return die("the monitor panel needs Textual: pip install 'nodus[tui]'", 1)
+    return tui.run(_store(args), project=args.project, interval=args.interval, active_only=args.active)
+
+
 def cmd_tick(args) -> int:
     from .scheduler import tick
 
@@ -612,6 +640,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-t", "--tag")
     sp.add_argument("--scope", help="only this scope and the scopes inside it")
     sp.add_argument("-a", "--all", action="store_true", help="include tasks of flows")
+    sp.add_argument("--archived", action="store_true", help="include archived jobs")
     sp.add_argument("-n", "--limit", type=int, default=50)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_ls)
@@ -644,6 +673,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("ids", nargs="+", metavar="JOB")
     sp.set_defaults(func=cmd_cancel)
 
+    sp = sub.add_parser("archive", help="hide finished jobs from ls and watch (records are kept)")
+    sp.add_argument("ids", nargs="+", metavar="JOB")
+    sp.add_argument("--undo", action="store_true", help="unarchive")
+    sp.set_defaults(func=cmd_archive)
+
     sp = sub.add_parser("rerun", help="start a new attempt of a finished job")
     sp.add_argument("id", metavar="JOB", help="id, name, project::name, flow/task")
     sp.add_argument("--wait", action="store_true")
@@ -666,6 +700,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_doctor)
 
+    sp = sub.add_parser("watch", help="live monitor panel (also: plain `nodus` in a terminal)")
+    sp.add_argument("-p", "--project", help="only this project")
+    sp.add_argument("-n", "--interval", type=float, default=1.0, metavar="SEC", help="refresh period (default 1)")
+    sp.add_argument("-a", "--active", action="store_true", help="start showing active jobs only")
+    sp.set_defaults(func=cmd_watch)
+
     sp = sub.add_parser("tick", help="run one admission pass (normally automatic)")
     sp.add_argument("-q", "--quiet", action="store_true")
     sp.set_defaults(func=cmd_tick)
@@ -679,6 +719,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
+        if sys.stdin.isatty() and sys.stdout.isatty():  # bare `nodus` in a terminal opens the panel
+            import importlib.util
+
+            if importlib.util.find_spec("textual") is not None:
+                args.project, args.interval, args.active = None, 1.0, False
+                return cmd_watch(args)
+            parser.print_help()
+            print("\n(install the monitor panel with: pip install 'nodus[tui]', then run `nodus`)")
+            return 0
         parser.print_help()
         return 2
     try:

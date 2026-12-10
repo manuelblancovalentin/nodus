@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   cmd TEXT,
   state TEXT NOT NULL,
   resolved INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,  -- hidden from ls/watch (nodus archive); files are kept
   attempts INTEGER NOT NULL DEFAULT 0,
   created REAL NOT NULL,
   started REAL,
@@ -150,8 +151,9 @@ class Store:
             db.execute("PRAGMA synchronous=NORMAL")
             db.executescript(_INDEX_SQL)
             cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
-            if "scope" not in cols:  # index created by 0.2.0a0
-                db.execute("ALTER TABLE jobs ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
+            for col, decl in (("scope", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0")):
+                if col not in cols:  # index created by an older version
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_name ON jobs(project, scope, name)")
             self._db = db
         return self._db
@@ -409,10 +411,12 @@ class Store:
 
     def refresh(self, job_id: int, spec: dict | None = None) -> dict:
         st = self.status(job_id, spec)
+        marks = [e["type"] for e in self.events(job_id) if e["type"] in ("archived", "unarchived")]
+        st["archived"] = bool(marks) and marks[-1] == "archived"
         self.db.execute(
-            "UPDATE jobs SET state=?, resolved=?, attempts=?, started=?, ended=?, exit_code=?, signal=?,"
+            "UPDATE jobs SET state=?, resolved=?, archived=?, attempts=?, started=?, ended=?, exit_code=?, signal=?,"
             " termination=?, cpu_s=?, wall_s=?, maxrss_kb=?, evidence=? WHERE id=?",
-            (st["state"], int(st.get("resolved", False)), st.get("attempt") or 0, st.get("started"),
+            (st["state"], int(st.get("resolved", False)), int(st["archived"]), st.get("attempt") or 0, st.get("started"),
              st.get("ended"), st.get("exit_code"), st.get("signal"), st.get("termination"),
              st.get("cpu_s"), st.get("wall_s"), st.get("maxrss_kb"), json.dumps(st.get("evidence", [])),
              job_id),

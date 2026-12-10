@@ -223,3 +223,18 @@ def resolve(job_id: int, as_state: str, note: str = "", store=None) -> dict:
         raise ValueError(f"--as must be one of {', '.join(sorted(S.RESOLVE_TARGETS))}")
     st.add_event(job_id, "resolved", attempt=cur["attempt"], **{"as": as_state}, note=note)
     return st.refresh(job_id)
+
+
+def archive(job_ids, store=None, undo: bool = False) -> list[tuple[int, str]]:
+    """Hide finished jobs (and flows with all their tasks) from ls/watch. Files are kept."""
+    st = _store(store)
+    out = []
+    for jid in job_ids:
+        cur = st.refresh(jid)
+        if not undo and cur["state"] not in S.TERMINAL:
+            out.append((jid, f"not archived: still {cur['state']}"))
+            continue
+        st.add_event(jid, "unarchived" if undo else "archived")
+        st.refresh(jid)
+        out.append((jid, "unarchived" if undo else "archived"))
+    return out
