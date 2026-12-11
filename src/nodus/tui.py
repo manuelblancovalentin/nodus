@@ -31,6 +31,7 @@ from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Ric
 from . import api, cli
 from . import conditions as C
 from . import monitor as M
+from . import policy
 from . import pools as SL
 from . import milestones as MS
 from . import registry as R
@@ -488,7 +489,7 @@ class NodusApp(App):
                 Text(fmt_duration(lv.get("cpu_s") if lv.get("cpu_s") is not None else r["cpu_s"])
                      if (lv.get("cpu_s") is not None or r["cpu_s"] is not None) else ""),
                 Text(fmt_time(r["started"])[5:16] if r["started"] else ""),
-                Text(cli._one_line(r["cmd"])[:200], style="dim"))
+                Text(policy.HIDDEN if policy.progress_only() else cli._one_line(r["cmd"])[:200], style="dim"))
 
     def _progress(self, r: dict) -> dict | None:
         """Progress to draw for a row; finished jobs are read once."""
@@ -635,8 +636,8 @@ class NodusApp(App):
                 devs = (alloc.get(name) or {}).get("devices")
                 parts.append(f"{name}={k}" + (f" → {','.join(devs)}" if devs else ""))
             line("Needs", ", ".join(parts) + ("  (within window)" if spec.get("within_window") else ""))
-        for ev in st.get("evidence", [])[:4]:
-            line("", Text(ev, style="dim"))
+        for ev in st.get("evidence", [])[:1 if policy.progress_only() else 4]:
+            line("", Text(policy.HIDDEN if policy.progress_only() else ev, style="dim"))
         if spec.get("kind") == "flow":
             line("Tasks", st.get("tasks"))
             for s_, c in sorted((st.get("counts") or {}).items()):
@@ -644,8 +645,8 @@ class NodusApp(App):
             if spec.get("max_parallel"):
                 line("Parallel", f"at most {spec['max_parallel']}")
         else:
-            line("Command", spec.get("display") or "")
-            line("Cwd", tilde(spec.get("cwd")))
+            line("Command", policy.HIDDEN if policy.progress_only() else spec.get("display") or "")
+            line("Cwd", policy.HIDDEN if policy.progress_only() else tilde(spec.get("cwd")))
             if spec.get("when"):
                 lookup = cli._lookup_fn(self.store)
                 line("Condition", Text.from_ansi(C.explain(C.parse(spec["when"]), lookup, label=self.store.label)))
@@ -674,7 +675,7 @@ class NodusApp(App):
             line("Mem peak", M.fmt_bytes(st["memory_peak_bytes"]))
         if st.get("exit_code") is not None or st.get("signal"):
             line("Exit", st.get("signal") or st.get("exit_code"))
-        g = (spec.get("provenance") or {}).get("git")
+        g = None if policy.progress_only() else (spec.get("provenance") or {}).get("git")
         if g:
             line("Git", f"{(g.get('commit') or '')[:10]} {g.get('branch') or ''}{' (dirty)' if g.get('dirty') else ''}")
         if spec.get("tags"):
@@ -749,6 +750,7 @@ class NodusApp(App):
                          Text(role, style=role_style), Text(f"{pct:.0f}" if pct is not None else "-"),
                          Text(M.fmt_bytes(p["rss_bytes"])), Text(p["state"]),
                          Text("  " * p["depth"] + ("nodus supervisor" if p["role"] == "supervisor"
+                                                   else policy.HIDDEN if policy.progress_only()
                                                    else p["cmd"].replace("\n", " ")[:300])))))
         pt.clear()
         for k, cells in rows:

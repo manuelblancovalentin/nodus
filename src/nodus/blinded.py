@@ -17,7 +17,8 @@ It is built to be safe to run during a blinded experiment:
   - ``jobs/<id>/public.json`` (opaque id, project, kind);
   - the attempt directory names;
   - ``attempts/<n>/shim.json`` (the process identity);
-  - ``attempts/<n>/usage.json`` (observed jobs);
+  - ``attempts/<n>/usage.json`` (numbers only: an observed job's samples, or a managed job's
+    final accounting, written apart from the exit record from 0.2.0a4 on);
   - ``attempts/<n>/progress.jsonl``, keeping only numbers.
 
   Plus ``/proc`` for liveness and live usage. It never opens job output, environments, specs,
@@ -119,8 +120,11 @@ def view(home: str, project: str | None = None) -> list[dict]:
             elif alive:
                 row["cpu_s"], row["rss_bytes"] = _live_usage(j["pid"], j.get("starttime"))
                 row["accounting"] = "partial"
-            else:
-                row["accounting"] = "unavailable"
+            else:  # ended: the supervisor's numbers-only final record (absent before 0.2.0a4)
+                us = _json(os.path.join(adir, "usage.json")) or {}
+                row["cpu_s"] = us.get("cpu_s")
+                row["accounting"] = us.get("accounting") or ("unavailable" if not sh else
+                                                             "unavailable (ended before nodus recorded usage apart)")
             frac, done, total, last = _progress(os.path.join(adir, "progress.jsonl"))
             row.update(progress=None if frac is None else round(frac, 4), done=done, total=total,
                        last_progress_at=last)

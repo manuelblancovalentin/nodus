@@ -69,9 +69,10 @@ tick, and slot or resource changes are refused (exit status 2); the panel's acti
 Never open a job's output, in any command or in the panel (for blinded experiments).
 .TP
 .B \-\-progress\-only
-Both of the above, and progress messages are hidden (bars, counts and milestone names remain).
-Still shown: commands and arguments, job, step and milestone names, tags, directories, states,
-exit codes, evidence (which can quote a success check's output), timings and usage.
+Both of the above, and every view (text, JSON, the panel) hides the fields that can carry a
+result: progress messages, commands and arguments, directories, git details, environments,
+evidence and log or completion paths. Still shown: names, tags, states, exit codes, timings,
+progress numbers and usage. The store still holds everything (see adopt \-\-blind).
 Both read-only modes refuse writing progress records.
 .SH ISOLATION TIERS
 .TP
@@ -399,6 +400,15 @@ reads a JSON snapshot or JSONL events
 with
 .BI \-\-progress\-map " FIELD=PATH,..."
 mapping its fields (dotted paths) to progress, percent, done, total, step, message, steps.
+.IP
+.B \-\-no\-log
+never looks for, links or reads the process's output or stores its path (refuses log-reading
+progress);
+.B \-\-blind
+(needs
+.BR \-p )
+also records no command line, directory or git details, and only numbers from progress.
+Both apply to later attempts. Neither hides anything from the account that runs the process.
 .IP
 .BI \-\-job " JOB"
 adds the PID as the next attempt of an observed job (a run resumed under a new PID, or the same

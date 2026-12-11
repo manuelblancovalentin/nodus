@@ -40,6 +40,11 @@ nodus unobserve @vision/train                       # stop watching; the process
   (`.jsonl`: events) with `--progress-map done=epoch,total=epochs`.
 - **A resumed run under a new PID** is the next attempt: `nodus adopt NEW_PID --job JOB`, or the
   project's stable `--external-id` (with `--external-attempt` for its own attempt id).
+- **Blinded or confidential work:** `--no-log` never finds, links or reads its output (use
+  `--progress-file`, not tqdm/regex); `--blind -p PROJECT` also records no command line,
+  directory or git details, and only progress numbers. An empty `--log` file does *not* suppress
+  logs. To look without seeing results, `nodus --progress-only ...` or `nodus blinded`. None of
+  this hides anything from the account that runs the work (docs/confidentiality.md).
 - **Recording an outcome** the user established: `nodus resolve JOB --as succeeded|failed --note
   '...'`. It adds an auditable event; the recorded evidence is kept.
 

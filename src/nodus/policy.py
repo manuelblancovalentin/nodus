@@ -9,11 +9,14 @@ API) honours them, including commands it runs itself:
   (read-only too); the SQLite index, a rebuildable cache, is still kept up to date.
 * ``--no-logs`` / ``NODUS_NO_LOGS=1``: no job's output (``output.log``) is ever opened, by any
   command or by the panel's refreshes. For blinded experiments.
-* ``--progress-only`` / ``NODUS_PROGRESS_ONLY=1``: both of the above, and progress *messages*
-  (free text, which can carry results) are hidden; bars, counts and milestone names remain.
-  Not hidden: commands and their arguments, job, flow, milestone and step names, tags, working
-  directories, states, exit codes and evidence lines (which can quote a success check's output),
-  timings and resource usage. Anything outcome-bearing must stay out of those.
+* ``--progress-only`` / ``NODUS_PROGRESS_ONLY=1``: both of the above, and the fields that can
+  carry results are hidden in every view (CLI text and JSON, the panel): progress *messages*,
+  commands and their arguments, working directories, git details, environments, evidence lines,
+  completion-record, log and output paths, and the live command lines of a job's processes
+  (``redact``). Still shown: job, flow, milestone and step names, tags, states, exit codes,
+  timings, progress numbers and resource usage. This hides known fields from a display; it is
+  not an allowlist. For one, use ``nodus blinded``; to keep the data out of the store, adopt
+  with ``--blind`` (docs/confidentiality.md).
 
 Read-only (and so progress-only) also refuses writing progress records, from the CLI or Python.
 """
@@ -47,6 +50,30 @@ def read_only() -> bool:
 
 def no_logs() -> bool:
     return _on(NO_LOGS) or progress_only()
+
+
+HIDDEN = "(hidden: progress-only)"
+# fields that can carry a result or name one: hidden by progress-only in every view
+REDACTED_KEYS = frozenset({"argv", "display", "cmd", "cwd", "git", "env", "env_names", "env_changed", "executable",
+                           "evidence", "completion", "error", "log", "logs", "output", "stdout", "stderr", "path",
+                           "message", "requested_by", "root", "dir"})
+
+
+def redact(obj):
+    """*obj* with every REDACTED_KEYS value replaced by HIDDEN (recursively), in progress-only
+    mode; *obj* itself otherwise."""
+    if not progress_only():
+        return obj
+    return _redact(obj)
+
+
+def _redact(obj):
+    if isinstance(obj, dict):
+        return {k: (HIDDEN if k in REDACTED_KEYS and v not in (None, [], {}, "") else _redact(v))
+                for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_redact(v) for v in obj]
+    return obj
 
 
 def guard(action: str) -> None:

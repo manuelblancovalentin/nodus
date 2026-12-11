@@ -46,6 +46,7 @@ PAGES = [
     ("accounting", "Reruns and accounting", ["README.md#Reruns and accounting"]),
     ("observation", "Observing processes nodus did not start", ["docs/observation.md"]),
     ("notifications", "Local notifications", ["docs/notifications.md"]),
+    ("confidentiality", "Confidentiality: what each mode hides, from whom", ["docs/confidentiality.md"]),
     ("monitoring", "Read-only and blinded monitoring", ["README.md#Read-only and blinded monitoring"]),
     ("how-it-works", "How it works", ["README.md#How it works (short version)"]),
     ("python", "Python API guide", ["README.md#Python API"]),

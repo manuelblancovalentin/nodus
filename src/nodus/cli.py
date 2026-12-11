@@ -11,6 +11,7 @@ import time
 
 from . import __version__
 from . import conditions as C
+from . import policy
 from . import states as S
 from .util import fmt_duration, fmt_time, read_json
 
@@ -128,10 +129,10 @@ def cmd_submit(args) -> int:
         return 0
     res = wait([jid], store, on_change=None)[jid]
     if args.json:
-        print(json.dumps(res, default=str))
+        print(json.dumps(policy.redact(res), default=str))
     elif not args.quiet:
-        print(f"job {jid} {paint(res['state'])}" + (f": {'; '.join(res['evidence'])}" if res["evidence"] else ""),
-              file=sys.stderr)
+        ev = "" if not res["evidence"] else policy.HIDDEN if policy.progress_only() else "; ".join(res["evidence"])
+        print(f"job {jid} {paint(res['state'])}" + (f": {ev}" if ev else ""), file=sys.stderr)
     return exit_code_for(res)
 
 
@@ -187,8 +188,9 @@ def cmd_ls(args) -> int:
     refresh_or_tick(store)
     rows = _rows(store, args)
     if args.json:
-        print(json.dumps([dict(r) | {"tags": json.loads(r["tags"]), "evidence": json.loads(r["evidence"] or "[]")}
-                          for r in rows], default=str))
+        print(json.dumps(policy.redact([dict(r) | {"tags": json.loads(r["tags"]),
+                                                   "evidence": json.loads(r["evidence"] or "[]")} for r in rows]),
+                         default=str))
         return 0
     if not rows:
         print("no jobs" + (" (use --all to include flow tasks)" if not args.all else ""), file=sys.stderr)
@@ -208,7 +210,8 @@ def cmd_ls(args) -> int:
         if show_pri and r["priority"]:
             name += f" (p{r['priority']})"
         row = [str(r["id"]), state, r["project"], name, fmt_time(r["created"])[5:16], fmt_duration(_elapsed(r)),
-               fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-", _one_line(r["cmd"])]
+               fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-",
+               policy.HIDDEN if policy.progress_only() else _one_line(r["cmd"])]
         if show_prog:
             pg = prog[r["id"]]
             row.insert(6, _progress_cell(pg, r["state"]) if pg else "")
@@ -298,8 +301,8 @@ def cmd_show(args) -> int:
         atts.append({"attempt": n, "dir": ad, "intent": read_json(os.path.join(ad, "intent.json")),
                      "shim": read_json(os.path.join(ad, "shim.json")), "exit": read_json(os.path.join(ad, "exit.json"))})
     if args.json:
-        print(json.dumps({"spec": {k: v for k, v in spec.items() if k != "source"}, "status": st,
-                          "attempts": atts, "events": store.events(jid)}, default=str, indent=1))
+        print(json.dumps(policy.redact({"spec": {k: v for k, v in spec.items() if k != "source"}, "status": st,
+                                        "attempts": atts, "events": store.events(jid)}), default=str, indent=1))
         return 0
     p = print
     kind = "flow" if spec.get("kind") == "flow" else "job"
@@ -310,9 +313,10 @@ def cmd_show(args) -> int:
         p(f"  ref        {store.ref_of(jid)}")
     if spec.get("parent"):
         p(f"  flow       {spec['parent']}")
-    p(f"  command    {spec.get('display')}")
+    hide = policy.progress_only()  # commands, directories, git, evidence, paths: hidden (policy.redact)
+    p(f"  command    {policy.HIDDEN if hide else spec.get('display')}")
     if spec.get("cwd"):
-        p(f"  cwd        {spec['cwd']}")
+        p(f"  cwd        {policy.HIDDEN if hide else spec['cwd']}")
     if spec.get("when"):
         p(f"  condition  {C.explain(C.parse(spec['when']), _lookup_fn(store), label=store.label)}")
     if kind == "job" and (st.get("priority") or spec.get("slots", 1) != 1):
@@ -371,15 +375,15 @@ def cmd_show(args) -> int:
     if (st.get("attempts") or 0) > 1 or (kind == "flow" and st.get("cpu_s_total") is not None):
         p(f"  usage      all attempts ({st.get('attempts')}): cpu {_hours(st.get('cpu_s_total'))}, "
           f"wall {_hours(st.get('wall_s_total'))}")
-    for e in st.get("evidence", []):
-        p(f"  evidence   {e}")
+    for e in st.get("evidence", [])[:1] if hide else st.get("evidence", []):
+        p(f"  evidence   {policy.HIDDEN if hide else e}")
     _show_progress(store, jid, st, p)
     if kind == "flow":
         p(f"  tasks      {st.get('tasks')}" + (f"   max_parallel {spec['max_parallel']}" if spec.get("max_parallel") else ""))
         p(f"  (see `nodus tree {jid}`)")
         return 0
     pv = spec.get("provenance") or {}
-    g = pv.get("git")
+    g = None if hide else pv.get("git")
     if g:
         p(f"  git        {g.get('commit', '')[:12]} on {g.get('branch')}{' (dirty ' + g.get('diff_sha256', '') + ')' if g.get('dirty') else ''}  {g.get('root')}")
     p(f"  host       {pv.get('host')} as {pv.get('user')}")
@@ -399,7 +403,7 @@ def cmd_show(args) -> int:
     for e in store.events(jid):
         if e["type"] == "rerun_requested":
             by = e.get("requested_by") or {}
-            diff = ", ".join(f"{k}: {v[0]!r} -> {v[1]!r}" for k, v in (e.get("env_changed") or {}).items())
+            diff = "" if hide else ", ".join(f"{k}: {v[0]!r} -> {v[1]!r}" for k, v in (e.get("env_changed") or {}).items())
             p(f"  rerun      requested {fmt_time(e['t'])} by {by.get('user')}@{by.get('host')}"
               + (" (condition ignored)" if e.get("ignore_condition") else "")
               + "; runs with the requester's environment" + (f", differing from the submission in {diff}" if diff else
@@ -408,8 +412,11 @@ def cmd_show(args) -> int:
               + (f"; removed: {', '.join(e['env_names_removed'][:8])}" if e.get("env_names_removed") else ""))
         elif e["type"] in ("rerun_withdrawn", "resolved"):
             p(f"  {e['type'].replace('_', ' '):<10} {fmt_time(e['t'])}  {e.get('reason') or e.get('note') or e.get('as') or ''}")
-    if atts:
-        p(f"  log        {os.path.join(atts[-1]['dir'], 'output.log')}" + ("  (not shown: no-logs mode)" if _no_logs() else ""))
+    if atts and (spec.get("observe") or {}).get("no_log"):
+        p("  log        not recorded (adopted with --no-log)")
+    elif atts:
+        p(f"  log        {policy.HIDDEN if hide else os.path.join(atts[-1]['dir'], 'output.log')}"
+          + ("  (not shown: no-logs mode)" if _no_logs() and not hide else ""))
     return 0
 
 
@@ -523,7 +530,8 @@ def cmd_tree(args) -> int:
     if spec.get("kind") == "flow":
         st = store.refresh(jid, spec)
         ids = set(store.children(jid))
-        print(f"flow {jid} {spec.get('name') or ''}  {paint(st['state'])}  ({'; '.join(st['evidence'])})")
+        print(f"flow {jid} {spec.get('name') or ''}  {paint(st['state'])}  "
+              f"({policy.HIDDEN if policy.progress_only() else '; '.join(st['evidence'])})")
     else:
         ids = _component(store, jid)
     width = os.get_terminal_size().columns if sys.stdout.isatty() else None
@@ -615,7 +623,7 @@ def cmd_wait(args) -> int:
     except KeyboardInterrupt:
         return 130
     if args.json:
-        print(json.dumps(res, default=str))
+        print(json.dumps(policy.redact(res), default=str))
     codes = [exit_code_for(res[j]) for j in ids]
     return next((c for c in codes if c != 0), 0)
 
@@ -761,8 +769,9 @@ def cmd_adopt(args) -> int:
         except re.error as e:
             return die(f"--scan: bad pattern: {e}")
         if args.json:
-            keys = ("pid", "ppid", "depth", "started_at", "cpu_s", "cwd", "argv", "stdout", "stderr", "waiting")
-            print(json.dumps([{k: p.get(k) for k in keys} for p in procs], indent=1))
+            keys = ("pid", "ppid", "depth", "started_at", "cpu_s", "cwd", "argv", "waiting") + \
+                (() if args.no_log else ("stdout", "stderr"))
+            print(json.dumps(policy.redact([{k: p.get(k) for k in keys} for p in procs]), indent=1))
             return 0
         if not procs:
             print("nothing to adopt: no unmanaged background processes" + ("" if args.all else " (--all shows every process)"))
@@ -771,17 +780,17 @@ def cmd_adopt(args) -> int:
         print(f"{'PID':<12} {'AGE':>7} {'CPU':>7}  COMMAND")
         for p in procs:
             pid = "  " * p["depth"] + str(p["pid"])
-            cmd = " ".join(p["argv"])
+            cmd = policy.HIDDEN if policy.progress_only() else " ".join(p["argv"])
             note = "  [waiting: a script that only waits]" if p["waiting"] else ""
             print(f"{pid:<12} {fmt_duration(now - p['started_at']):>7} {fmt_duration(p['cpu_s']):>7}  "
                   f"{cmd[:110]}{' …' if len(cmd) > 110 else ''}{note}")
-            if p["depth"] == 0 or p["cwd"] != procs[0]["cwd"]:
+            if not policy.progress_only() and (p["depth"] == 0 or p["cwd"] != procs[0]["cwd"]):
                 extra = f"in {_short_path(p['cwd'])}"
-                logs = A.logs_of(p)
+                logs = [] if args.no_log else A.logs_of(p)
                 if logs:
                     extra += " · log " + _short_path(logs[0])
                 print(f"{'':<12} {'':>7} {'':>7}  \033[2m{extra}\033[0m" if _use_color() else f"{'':<29}{extra}")
-        print("\nadopt with: nodus adopt PID -n NAME [--completion-file FILE] [--progress-from tqdm]")
+        print("\nadopt with: nodus adopt PID -n NAME [--completion-file FILE] [--progress-from tqdm] [--no-log]")
         return 0
     if args.pid is None:
         return die("give the PID of a running process to observe (nodus adopt --scan lists candidates)")
@@ -792,7 +801,8 @@ def cmd_adopt(args) -> int:
         completion = A.check_completion(args.completion_file, args.completion_map)
         res = A.adopt(store, args.pid, job=job, external_id=args.external_id, external_attempt=args.external_attempt,
                       project=args.project, scope=args.scope, name=args.name, tags=args.tag, completion=completion,
-                      log=args.log, progress=progress, tier=args.tier, dry_run=args.dry_run)
+                      log=args.log, progress=progress, tier=args.tier, dry_run=args.dry_run, no_log=args.no_log,
+                      blind=args.blind)
     except (A.AdoptError, SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     if args.dry_run:
@@ -803,12 +813,14 @@ def cmd_adopt(args) -> int:
         where = (f"as {store.path(sp['project'], sp['scope'], sp['name'] or str(a['pid']))}" if res["new_job"]
                  else f"as the next attempt of {store.ref_of(sp['id'])}")
         print(f"would observe {a['pid']} {where}\n"
-              f"  command: {' '.join(a['argv'])}\n  in: {a['cwd']}\n"
-              f"  identity: host {a['hostname']}, boot {a['boot_id'][:8]}, pid {a['pid']}, start {a['starttime']}\n"
+              + ("  command, directory: not recorded (--blind)\n" if a.get("blind")
+                 else f"  command: {' '.join(a['argv'])}\n  in: {a['cwd']}\n")
+              + f"  identity: host {a['hostname']}, boot {a['boot_id'][:8]}, pid {a['pid']}, start {a['starttime']}\n"
               + (f"  external: id {sp.get('external_id')}, attempt {a['external_attempt']}\n"
                  if sp.get("external_id") or a["external_attempt"] else "")
-              + f"  log: {a['log'] or 'none found (stdout is ' + str(a['output']) + ')'}\n"
-              f"  outcome from: " + (f"completion record {a['completion']['path']}" if a.get("completion")
+              + ("  log: not recorded (--no-log): nodus does not look for, link or read its output\n" if a.get("no_log")
+                 else f"  log: {a['log'] or 'none found (stdout is ' + str(a['output']) + ')'}\n")
+              + "  outcome from: " + (f"completion record {a['completion']['path']}" if a.get("completion")
                                      else "nothing: when it ends, only the observation ends (unknown)") + "\n"
               f"  progress: {(a['progress'] or {}).get('kind') or 'none'}")
         return 0
@@ -832,7 +844,7 @@ def cmd_observations(args) -> int:
     store = _store(args)
     rows = A.observations(store, project=args.project, active=args.active)
     if args.json:
-        print(json.dumps(rows, indent=1, default=str))
+        print(json.dumps(policy.redact(rows), indent=1, default=str))
         return 0
     if not rows:
         print("no observed jobs" + (" being watched" if args.active else ""))
@@ -888,7 +900,7 @@ def cmd_notify(args) -> int:
         return 0
     rows = events.list_events(store.home, unacknowledged=not args.all)
     if args.json:
-        print(json.dumps(rows, indent=1))
+        print(json.dumps(policy.redact(rows), indent=1))
         return 0
     if not rows:
         print("no unacknowledged notifications" if not args.all else "no notifications")
@@ -1317,6 +1329,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="where exit_code, status and attempt_id are in that record, e.g. status=result.state,"
                          "attempt_id=run.attempt (with attempt_id, a record for another attempt is ignored)")
     sp.add_argument("--log", metavar="FILE", help="the file it writes its output to (default: its stdout, if a file)")
+    sp.add_argument("--blind", action="store_true",
+                    help="record as little as possible: no command, directory, git details or log, and only numbers "
+                         "from a progress source (implies --no-log; needs -p). Not protection from your own account: "
+                         "see docs/confidentiality.md")
+    sp.add_argument("--no-log", action="store_true",
+                    help="never look for, record, link or read its output (stdout/stderr); also for its later "
+                         "attempts. Command, directory, progress and usage are still recorded")
     sp.add_argument("--progress-from", choices=["tqdm"], help="read progress bars printed by tqdm in its log")
     sp.add_argument("--progress-regex", metavar="RE",
                     help="read progress from its log: groups (?P<done>)/(?P<total>), (?P<pct>) or (?P<frac>); "

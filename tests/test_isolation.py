@@ -120,3 +120,48 @@ def test_paths_lists_the_shared_files(tmp_path):
     assert all(os.path.isfile(os.path.join(p["skills"], s, "SKILL.md")) for s in p["skill_names"])
     assert run_cli("paths", "man", home=str(home)).stdout.strip() == p["man"]
     assert p["store"] == str(home) and not home.exists()  # it reports the store, never creates it
+
+
+# --------------------------------------------------------------------------- the progress fast path
+
+FAST_CASES = [["0.42"], ["42%"], ["3/10"], ["5/20", "--step", "train", "-m", "epoch 5"], ["7/9", "-s", "eval"],
+              ["1", "--message", "done"]]
+
+
+@needs_install
+@pytest.mark.parametrize("args", FAST_CASES)
+def test_progress_fast_path_writes_what_the_full_cli_writes(tmp_path, shadow, args):
+    fast, full = tmp_path / "fast.jsonl", tmp_path / "full.jsonl"
+    env = dict(os.environ, PYTHONPATH=shadow)  # the fast path imports nothing that could be replaced
+    assert launch("progress", *args, env=dict(env, NODUS_PROGRESS=str(fast))).returncode == 0
+    r = subprocess.run([sys.executable, "-m", "nodus.cli", "progress", *args], capture_output=True, text=True,
+                       env=dict(os.environ, NODUS_PROGRESS=str(full), PYTHONPATH=SRC))
+    assert r.returncode == 0, r.stderr
+    a, b = json.loads(fast.read_text()), json.loads(full.read_text())
+    assert abs(a.pop("t") - b.pop("t")) < 30 and a == b
+    assert list(a) == list(b)  # same key order: the same bytes apart from the time
+
+
+@needs_install
+@pytest.mark.parametrize("args,env_extra,expect", [
+    (["--steps", "prep", "train"], {}, 0),        # not the simple form: the full CLI does it
+    (["train 3/10"], {}, 2),                      # the full CLI's message (steps go in --step)
+    (["bogus"], {}, 2),                           # the full CLI's message for a bad value
+    (["3/10"], {"NODUS_READ_ONLY": "1"}, 2),      # read-only refuses, as before
+    (["3/10"], {"NODUS_PROGRESS_ONLY": "yes"}, 2),
+    (["3/10", "-s", "a", "-s", "b"], {}, 0),      # repeated option: argparse's rule (the last wins)
+])
+def test_progress_fast_path_hands_everything_else_to_the_cli(tmp_path, args, env_extra, expect):
+    p = tmp_path / "p.jsonl"
+    r = launch("progress", *args, env=dict(os.environ, NODUS_PROGRESS=str(p), **env_extra))
+    assert r.returncode == expect, (r.stdout, r.stderr)
+    if expect:
+        assert not p.exists() or not p.read_text()
+        assert r.stderr  # the CLI explained why
+
+
+@needs_install
+def test_progress_outside_a_job_still_explains(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "NODUS_PROGRESS"}
+    r = launch("progress", "3/10", env=env)
+    assert r.returncode != 0 and "not inside a nodus job" in r.stderr

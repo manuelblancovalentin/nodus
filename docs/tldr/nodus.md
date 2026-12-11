@@ -52,6 +52,10 @@
 
 `nodus adopt {{pid}} -n {{name}} --completion-file {{done.json}} --progress-from tqdm`
 
+- Observe a blinded experiment without recording its command, directory or output:
+
+`nodus adopt {{pid}} --blind -p {{project}} -n {{name}} --progress-file {{state.json}}`
+
 - Show where this installation keeps its man page, tldr page and agent skills:
 
 `nodus paths`

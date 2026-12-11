@@ -83,7 +83,10 @@ how it differs. `unknown` jobs cannot be rerun: resolve them first. Reruns of `d
 or `skipped` jobs are refused while their condition is still false (rerun the dependency first).
 
 To look without affecting anything (no admission, no actions): `nodus --read-only ...`. For
-blinded experiments, `--no-logs` (never opens job output) or `--progress-only`.
+blinded experiments, `--no-logs` (never opens job output) or `--progress-only` (also hides
+commands, directories, evidence and messages). Report progress at most about once a second:
+`nodus.progress()` or a line appended to `$NODUS_PROGRESS` costs microseconds, `nodus progress`
+a few milliseconds.
 
 ## Work started outside nodus
 

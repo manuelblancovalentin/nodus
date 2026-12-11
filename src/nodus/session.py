@@ -514,10 +514,12 @@ def adopt(pid: int, *, job=None, external_id=None, external_attempt=None, name: 
           project: str | None = None, scope: str | None = None, completion_file: str | None = None,
           completion_map: str | None = None, log: str | None = None, progress_from: str | None = None,
           progress_regex: str | None = None, progress_file: str | None = None, progress_format: str | None = None,
-          progress_map: str | None = None, tags=()) -> Job:
+          progress_map: str | None = None, tags=(), no_log: bool = False, blind: bool = False) -> Job:
     """Register an observation of a running process nodus did not start (see ``nodus adopt --help``).
     nodus never signals, schedules or retries it, and registering starts nothing. *job* or
-    *external_id*: add it as the next attempt of that observed job."""
+    *external_id*: add it as the next attempt of that observed job. *no_log*: never look for,
+    record or read its output (``--no-log``). *blind*: also no command, directory or git details,
+    and only numbers from progress (``--blind``; see docs/confidentiality.md)."""
     from .adoption import adopt as _adopt
     from .adoption import check_completion, check_progress
 
@@ -527,7 +529,7 @@ def adopt(pid: int, *, job=None, external_id=None, external_attempt=None, name: 
                  scope=scope if scope is not None else ctx.scope, name=name, tags=tags,
                  completion=check_completion(completion_file, completion_map), log=log,
                  progress=check_progress(progress_from, progress_regex, progress_file, progress_format, progress_map),
-                 tier=ctx.defaults.get("tier"))
+                 tier=ctx.defaults.get("tier"), no_log=no_log, blind=blind)
     return Job(jid, ctx.store)
 
 

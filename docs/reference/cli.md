@@ -318,9 +318,10 @@ options:
 usage: nodus adopt [-h] [--scan [REGEX]] [--all] [--job JOB] [--external-id ID]
                    [--external-attempt ID] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG]
                    [--completion-file FILE] [--completion-map FIELD=PATH,...] [--log FILE]
-                   [--progress-from {tqdm}] [--progress-regex RE] [--progress-file FILE]
-                   [--progress-format {json,jsonl}] [--progress-map FIELD=PATH,...]
-                   [--tier {auto,systemd,detached}] [--dry-run] [--json]
+                   [--blind] [--no-log] [--progress-from {tqdm}] [--progress-regex RE]
+                   [--progress-file FILE] [--progress-format {json,jsonl}]
+                   [--progress-map FIELD=PATH,...] [--tier {auto,systemd,detached}] [--dry-run]
+                   [--json]
                    [pid]
 
 Observe a running process as a job: it shows in ls/show/the panel with its progress. Observation is kept apart from execution: nodus never signals, cancels, restarts, retries, schedules or changes it, it claims no slots or resources, other jobs cannot depend on it, and registering starts nothing (no admission). `unobserve` only stops watching. nodus cannot see the exit code of a process it did not start: a process that vanishes only ends the observation (unknown). Completion, failure, a checkpoint stop or a pending retry come from the owning system's completion record (--completion-file). A resumed run under a new PID is the next attempt of the same job: nodus adopt NEW_PID --job JOB, or the project's stable --external-id.
@@ -358,6 +359,12 @@ options:
                         status=result.state,attempt_id=run.attempt (with attempt_id, a record for
                         another attempt is ignored)
   --log FILE            the file it writes its output to (default: its stdout, if a file)
+  --blind               record as little as possible: no command, directory, git details or log,
+                        and only numbers from a progress source (implies --no-log; needs -p). Not
+                        protection from your own account: see docs/confidentiality.md
+  --no-log              never look for, record, link or read its output (stdout/stderr); also for
+                        its later attempts. Command, directory, progress and usage are still
+                        recorded
   --progress-from {tqdm}
                         read progress bars printed by tqdm in its log
   --progress-regex RE   read progress from its log: groups (?P<done>)/(?P<total>), (?P<pct>) or

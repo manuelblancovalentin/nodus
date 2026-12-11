@@ -20,6 +20,17 @@ descendants, and observing never starts other work:
   are excluded, so a parent and a child observed separately are not counted twice.
 * **Progress** comes from what the process already produces: its log (tqdm, a regex), a JSON
   snapshot file or a JSONL events file, with fields mapped to nodus' own.
+* **Logs:** by default its stdout/stderr file, if it writes to one, becomes the job's log. With
+  ``no_log`` (``adopt --no-log``) nodus never looks for, records, links or reads them: no path is
+  stored and ``nodus logs`` shows only a notice. It stays that way for the job's later attempts.
+  This suppresses logs only: the command line, working directory, names, tags, timings, usage,
+  progress and the completion record's outcome are still recorded and shown.
+* **Blind observation** (``blind``, ``adopt --blind``) also minimizes what is recorded about the
+  process: no command line, working directory or git provenance, and only numbers from a progress
+  source (no step names or messages). It implies ``no_log`` and needs an explicit project. What is
+  kept: the identity (PID, start time, host, boot), the parent PID, times, usage, the names and
+  tags given, the completion record's path and its outcome. It sticks to the job's later attempts.
+  See docs/confidentiality.md for what this does and does not protect against.
 """
 
 from __future__ import annotations
@@ -316,8 +327,13 @@ def find_external(store, project: str, external_id: str) -> int | None:
     return None
 
 
+LOG_READING_PROGRESS = ("tqdm", "regex")  # progress sources that read the process's log
+BLIND_DISPLAY = "(not recorded: adopted with --blind)"
+
+
 def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None, project=None, scope=None,
-          name=None, tags=(), completion=None, log=None, progress=None, tier=None, dry_run=False):
+          name=None, tags=(), completion=None, log=None, progress=None, tier=None, dry_run=False,
+          no_log=False, blind=False):
     """Register an observation of running process *pid*: a new observed job, or the next attempt of
     one (*job*, or the observed job of this project with *external_id*). Writes only to *store*,
     starts nothing but the watcher, and runs no admission. Returns the job id (with *dry_run*, what
@@ -327,6 +343,11 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
     from .jobspec import check_project, check_scope, default_project, task_spec
 
     policy.guard("registering an observation")
+    if blind and log is not None:
+        raise AdoptError("--blind never records a log; --log contradicts it")
+    no_log = no_log or blind
+    if no_log and log is not None:
+        raise AdoptError("--no-log and --log contradict each other")
     info = inspect(pid)
     if pid in _ancestors(os.getpid()):
         raise AdoptError(f"process {pid} is this command or one of its parents")
@@ -334,6 +355,8 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
         raise AdoptError(f"process {pid} has no command line (a kernel thread or a zombie)")
     cwd = info["cwd"] or "/"
     if job is None:
+        if blind and not project:
+            raise AdoptError("--blind needs an explicit project (-p): the default comes from the process's directory")
         project = check_project(project or default_project(cwd))
         if external_id is not None:
             job = find_external(store, project, str(external_id))
@@ -364,25 +387,47 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
             obs["completion"] = completion
         if progress is not None:
             obs["progress"] = progress
+        if blind and not obs.get("blind"):
+            raise AdoptError(f"job {job} was not adopted with --blind; its earlier attempts already recorded "
+                             "their commands (adopt into a new job instead)")
+        blind = bool(obs.get("blind"))
+        if blind:
+            no_log = True
+        if obs.get("no_log") and log is not None:
+            raise AdoptError(f"job {job} was adopted with --no-log: its attempts never record a log")
         if log is not None:
             obs["log"] = os.path.abspath(log)
+        if no_log:
+            obs.update(no_log=True, log=None)
         project = spec["project"]
     else:
-        obs = {"completion": completion, "progress": progress, "log": os.path.abspath(log) if log else None}
-    logs = [obs["log"]] if obs.get("log") else logs_of(info)
+        obs = {"completion": completion, "progress": progress, "log": os.path.abspath(log) if log else None,
+               **({"no_log": True} if no_log else {}), **({"blind": True} if blind else {})}
+    no_log = bool(obs.get("no_log"))
+    if no_log and (obs.get("progress") or {}).get("kind") in LOG_READING_PROGRESS:
+        raise AdoptError(f"--progress-{'from tqdm' if obs['progress']['kind'] == 'tqdm' else 'regex'} reads the "
+                         "process's log, which --no-log keeps nodus from opening; use --progress-file instead")
+    logs = [] if no_log else [obs["log"]] if obs.get("log") else logs_of(info)
     if obs.get("log") and not os.path.isfile(obs["log"]):
         raise AdoptError(f"--log: no such file {obs['log']}")
     record = {"pid": pid, "starttime": info["starttime"], "boot_id": info["boot_id"], "hostname": info["hostname"],
-              "started_at": info["started_at"], "ppid": info["ppid"], "argv": info["argv"], "cwd": cwd,
+              "started_at": info["started_at"], "ppid": info["ppid"],
+              "argv": [] if blind else info["argv"], "cwd": None if blind else cwd, "blind": blind,
               "completion": obs.get("completion"), "progress": obs.get("progress"),
-              "log": logs[0] if logs else None, "logs": logs, "output": info["stdout"],
+              "log": logs[0] if logs else None, "logs": logs, "output": None if no_log else info["stdout"],
+              "no_log": no_log,
               "external_attempt": str(external_attempt) if external_attempt is not None else None,
               "project": project, "observed_at": round(time.time(), 3)}
     if job is None:
         scope = check_scope(scope)
-        display = " ".join(_quote(a) for a in info["argv"])
-        spec = task_spec(argv=info["argv"], display=display, cwd=cwd, project=project, scope=scope, name=name,
-                         tags=tags, when=None, tier=tier, env={}, slots=0)
+        if blind:  # nothing of the command or its directory, not even through git provenance
+            spec = task_spec(argv=[], display=BLIND_DISPLAY, cwd=None, project=project, scope=scope, name=name,
+                             tags=tags, when=None, tier=tier, env={}, slots=0, git_cache={None: None})
+            spec["provenance"].update(executable=None, git=None)
+        else:
+            display = " ".join(_quote(a) for a in info["argv"])
+            spec = task_spec(argv=info["argv"], display=display, cwd=cwd, project=project, scope=scope, name=name,
+                             tags=tags, when=None, tier=tier, env={}, slots=0)
         spec.update(observed=True, observe=obs, external_id=str(external_id) if external_id is not None else None)
     if dry_run:
         return {"spec": spec, "attempt": record, "new_job": job is None}
@@ -442,6 +487,8 @@ def observation(store, job_id: int) -> dict:
             "state": st["state"], "evidence": st.get("evidence"), "attempts": attempts,
             "dependencies": "none: observed jobs are never dependencies of other jobs",
             "completion": (spec.get("observe") or {}).get("completion"),
+            "log": "not recorded (--no-log)" if (spec.get("observe") or {}).get("no_log") else "recorded if found",
+            "blind": bool((spec.get("observe") or {}).get("blind")),
             "progress_source": ((spec.get("observe") or {}).get("progress") or {}).get("kind")}
 
 

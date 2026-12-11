@@ -372,6 +372,10 @@ nodus.progress(2, 3, step="evaluate", message="val set")
   started.
 - **Flows** need nothing: their bar counts their tasks (finished ones as complete, running ones by
   their own progress, skipped ones not at all), and the details show one bar per task.
+- **How often:** report at most about once a second. `nodus progress` costs a few milliseconds of
+  CPU per call (a Python start); `nodus.progress()` inside a Python job and a line appended to
+  `$NODUS_PROGRESS` cost microseconds. One-shot views (`ls`, `show`) re-read the whole file, so a
+  job that appends many lines a second makes them slower; `nodus.track()` already throttles.
 - **Where it shows:** the panel (a bar per row, and one bar per milestone in the details),
   `nodus ls` (a `PROGRESS` column when any job reports) and `nodus show`. From outside a job,
   `nodus progress 0.5 --job JOB` reports for that job.
@@ -448,12 +452,21 @@ nodus --progress-only watch      # both, and progress messages hidden: bars, cou
 - **No logs** is for blinded experiments: `nodus logs` refuses, and the panel's log tab never
   opens the file, including on its automatic refreshes. States, exit codes and evidence are still
   shown.
-- **Progress only** also hides progress messages (free text, which can carry results). It does
-  **not** hide commands and their arguments, job, flow, step and milestone names, tags, working
-  directories, states, exit codes, evidence lines (which can quote the output of a success check),
-  timings or resource usage. Keep outcome-bearing information out of those for a blinded run.
+- **Progress only** also hides, in every view (text, JSON, the panel), the fields that can carry a
+  result: progress messages, commands and their arguments, working directories, git details,
+  environments, evidence lines and log or completion paths. It still shows names, tags, states,
+  exit codes, timings, progress numbers and resource usage, and the store still holds everything.
 - Both read-only modes also refuse writing progress (`nodus progress`, `nodus.progress()`,
   `steps()`, `track()`), so a monitor started with them cannot append records by mistake.
+
+### Keeping it out of the store
+
+The modes above change what is **shown**. For an observed process, two options change what is
+**recorded**: `nodus adopt PID --no-log` never finds, links or reads its output, and
+`nodus adopt PID --blind -p PROJECT` also records no command line, directory or git details, and
+only numbers from its progress. None of this hides anything from the account that runs the work:
+see [docs/confidentiality.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/confidentiality.md)
+for the threat model and exactly what each mode covers.
 
 ### The blinded view
 

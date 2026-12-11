@@ -47,7 +47,63 @@ def _user_site() -> str:
     return us if os.path.isdir(us) else ""
 
 
+def _fast_progress(args: list[str]) -> bool:
+    """``nodus progress VALUE [-s STEP] [-m MESSAGE]`` from inside a job, without starting nodus.
+
+    A job may report progress thousands of times, and starting nodus (two interpreters and the
+    CLI's imports) costs about 30 ms of CPU each time, against about 10 ms for this. It uses only
+    the standard library, so no ``PYTHONPATH`` can replace it, and writes exactly the line
+    ``nodus.milestones.write`` would. Anything else (``--job``, ``--steps``, ``--help``, a value
+    it does not recognise, read-only or progress-only mode, no ``$NODUS_PROGRESS``) returns False,
+    and the full CLI handles it, with its own messages."""
+    path = os.environ.get("NODUS_PROGRESS")
+    if not path or any(os.environ.get(k, "").strip().lower() not in ("", "0", "false", "no")
+                       for k in ("NODUS_READ_ONLY", "NODUS_PROGRESS_ONLY")):
+        return False
+    value, opts, rest = None, {}, list(args)
+    while rest:
+        a = rest.pop(0)
+        if a in ("-s", "--step", "-m", "--message") and rest:
+            key = "step" if a in ("-s", "--step") else "message"
+            if key in opts:
+                return False
+            opts[key] = rest.pop(0)
+        elif a.startswith("-") or value is not None:
+            return False
+        else:
+            value = a
+    if value is None or " " in value.strip() or not value.strip():
+        return False
+    v = value.strip()
+    try:
+        if v.endswith("%"):
+            ev = {"progress": float(v[:-1]) / 100}
+        elif "/" in v:
+            d, t = v.split("/", 1)
+            ev = {"done": float(d), "total": float(t)}
+        else:
+            ev = {"progress": float(v)}
+    except ValueError:
+        return False
+    import json
+    import time
+
+    ev.update({k: opts[k] for k in ("step", "message") if opts.get(k) is not None})
+    ev["t"] = round(time.time(), 3)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    except OSError:
+        return False
+    try:
+        os.write(fd, (json.dumps(ev, separators=(",", ":")) + "\n").encode())  # one write: no interleaving
+    finally:
+        os.close(fd)
+    return True
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["progress"] and _fast_progress(sys.argv[2:]):
+        return 0
     if not sys.flags.isolated and sys.executable:
         try:
             os.execv(sys.executable, [sys.executable, "-I", "-c", _RUN, _user_site(), *sys.argv[1:]])

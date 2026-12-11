@@ -72,6 +72,27 @@ A small watcher runs beside the process and reads only `/proc` and files.
 `--dry-run` shows what would be recorded. Registration and `unobserve` are refused in read-only
 and progress-only modes.
 
+## Recording less: `--no-log` and `--blind`
+
+- **`--no-log`**: nodus never looks for, links or reads the process's stdout and stderr, and does
+  not store their path. `--progress-from tqdm` and `--progress-regex` read the log, so they are
+  refused; `--progress-file` works. The command line and directory are still recorded. (An empty
+  file given with `--log` is *not* the same: the process's own stdout path is still recorded.)
+- **`--blind`** (needs `-p`): also no command line, working directory or git details, and only
+  numbers from the progress file (no step names or messages). Kept: the identity, times, usage,
+  the names and tags you give, the paths of the files you give, and the outcome.
+
+Both stick to the job's later attempts. Neither hides anything from your own account, which can
+read `/proc` and the process's files directly: see [confidentiality.md](confidentiality.md).
+
+## Cost
+
+One watcher per observation samples the process tree every 2 s. It reads only the tree's own
+`/proc` entries (through the kernel's `children` files) and rewrites a small `usage.json` without
+flushing it to disk, so its cost does not grow with the number of processes on the machine. See
+[confidentiality.md](confidentiality.md) for blinded work and `tools/bench_watchers.py` to measure
+it on your server.
+
 ## The blinded view
 
 For a blinded project, `progress-only` is not enough. `nodus blinded` (or `nodus.blinded_view()`)

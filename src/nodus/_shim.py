@@ -93,6 +93,29 @@ def descendants(root: int) -> list[tuple[int, int]]:
     return out
 
 
+def children(pid: int) -> list[int] | None:
+    """Direct children of *pid*, from each of its threads' ``/proc/PID/task/TID/children``: a cost
+    in the size of the tree, not of the machine. ``[]`` if it is gone; None if the kernel has no
+    such file (built without CONFIG_PROC_CHILDREN). A child exiting meanwhile can be missed, so
+    this serves read-only sampling, never signalling (``descendants`` scans all of /proc)."""
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return []
+    out: list[int] = []
+    for t in tids:
+        try:
+            with open(f"/proc/{pid}/task/{t}/children", "rb") as f:
+                out += [int(x) for x in f.read().split()]
+        except FileNotFoundError:
+            if not os.path.exists(f"/proc/{pid}/task/{t}"):
+                continue  # the thread ended
+            return None  # the file does not exist on this kernel
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 def signal_verified(pid: int, start: int | None, sig: int) -> bool:
     """Send *sig* to *pid* only if it still is the process that started at *start*.
 
@@ -163,15 +186,21 @@ def read_json(path: str):
         return None
 
 
-def write_json_atomic(path: str, obj: dict, mode: int = 0o644) -> None:
+def write_json_atomic(path: str, obj: dict, mode: int = 0o644, durable: bool = True) -> None:
+    """Write *obj* to *path* atomically (a reader sees the old file or the new one). *durable*:
+    also survive a crash (fsync of the file and its directory); a snapshot rewritten every few
+    seconds skips that."""
     tmp = f"{path}.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:
         os.write(fd, (json.dumps(obj, indent=1, sort_keys=True) + "\n").encode())
-        os.fsync(fd)
+        if durable:
+            os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(tmp, path)
+    if not durable:
+        return
     try:
         dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
         try:
@@ -377,6 +406,18 @@ class Shim:
             cg["shim_cpu_s"] = ru_s.ru_utime + ru_s.ru_stime
             if "usage_usec" in cg:
                 cg["job_cpu_s"] = max(0.0, cg["usage_usec"] / 1e6 - cg["shim_cpu_s"])
+        # Numbers only, apart from exit.json: what `nodus blinded` may show of an ended job without
+        # opening the exit record (exit code, signal and termination can carry an outcome).
+        exact = cg is not None and cg.get("job_cpu_s") is not None
+        try:
+            write_json_atomic(os.path.join(self.adir, "usage.json"), {
+                "cpu_s": round(cg["job_cpu_s"] if exact else ru_c.ru_utime + ru_c.ru_stime, 3),
+                "max_rss_kb": (cg.get("memory_peak_bytes") // 1024 if exact and cg.get("memory_peak_bytes")
+                               else ru_c.ru_maxrss),
+                "accounting": "exact (cgroup)" if exact else "rusage (the job's reaped processes)",
+                "final": True})
+        except OSError:
+            pass
         write_json_atomic(
             os.path.join(self.adir, "exit.json"),
             {
@@ -490,10 +531,14 @@ def map_record(rec, mapping: dict | None) -> dict | None:
 
 
 class _Emitter:
-    def __init__(self, out: str):
-        self.out, self.last = out, None
+    NUMBERS = ("progress", "done", "total", "percent", "weight")
+
+    def __init__(self, out: str, numbers_only: bool = False):
+        self.out, self.last, self.numbers_only = out, None, numbers_only
 
     def emit(self, ev: dict | None) -> None:
+        if ev and self.numbers_only:  # blind observation: no step names or messages, which can carry results
+            ev = {k: v for k, v in ev.items() if k in self.NUMBERS and isinstance(v, (int, float))}
         if not ev or ev == self.last:
             return
         self.last = ev
@@ -547,12 +592,12 @@ class ProgressSource:
     * ``jsonl``: an append-only file of events, every line mapped.
     """
 
-    def __init__(self, cfg: dict, logs: list[str], out: str):
+    def __init__(self, cfg: dict, logs: list[str], out: str, numbers_only: bool = False):
         import re
 
         self.kind = cfg.get("kind")
         self.mapping = cfg.get("map")
-        self.emitter = _Emitter(out)
+        self.emitter = _Emitter(out, numbers_only)
         self.partial = ""
         if self.kind in ("tqdm", "regex"):
             self.rx = re.compile(_TQDM if self.kind == "tqdm" else cfg["regex"])
@@ -733,6 +778,8 @@ class Watcher:
         self.seen_cpu: dict[str, float] = {}  # "pid:start" -> last own cpu seconds sampled
         self.rss, self.max_rss, self.last_sample, self.samples = 0, 0, 0.0, 0
         self.excluded: set[str] = set()
+        self._roots_key, self._roots = None, set()  # observed.json, re-read only when it changes
+        self._walk = children(self.me) is not None  # walk the tree, not all of /proc
         # adir = <home>/jobs/<id>/attempts/<n>
         self.home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(adir))))
         self.job_id = int(os.path.basename(os.path.dirname(os.path.dirname(adir))))
@@ -746,7 +793,16 @@ class Watcher:
 
     def _other_roots(self) -> set[tuple[int, int]]:
         """Processes other observations watch: their subtrees are theirs, not counted here."""
-        roots = read_json(os.path.join(self.home, "observed.json")) or {}
+        path = os.path.join(self.home, "observed.json")
+        try:
+            s = os.stat(path)
+            key = (s.st_ino, s.st_mtime_ns, s.st_size)
+        except OSError:
+            key = None
+        if key is not None and key == self._roots_key:
+            return self._roots
+        self._roots_key = key
+        roots = read_json(path) or {}
         mine = f"{self.pid}:{self.start}"
         out = set()
         for key in roots:
@@ -756,11 +812,17 @@ class Watcher:
                     out.add((int(p), int(st)))
                 except ValueError:
                     pass
+        self._roots = out
         return out
 
     def _tree(self) -> list[tuple[int, int]]:
         """The observed process and its live descendants, minus subtrees other observations own."""
         others = self._other_roots()
+        if self._walk:
+            out = self._walk_tree(others)
+            if out is not None:
+                return out
+            self._walk = False  # this kernel has no children files after all: scan /proc
         kids: dict[int, list[tuple[int, int]]] = {}
         for name in os.listdir("/proc"):
             if name.isdigit():
@@ -783,6 +845,33 @@ class Watcher:
                 stack.append(c)
         return out
 
+    def _walk_tree(self, others) -> list[tuple[int, int]] | None:
+        """``_tree`` by following children files from the observed process (None: unsupported)."""
+        out, stack = [], [(self.pid, self.start)]
+        while stack:
+            pid, st = stack.pop()
+            out.append((pid, st))
+            kids = children(pid)
+            if kids is None:
+                return None
+            for k in kids:
+                ks = proc_stat(k)
+                if ks is None or ks[4] in ("Z", "X") or ks[0] != pid:
+                    continue
+                c = (k, ks[3])
+                if c in others:  # another observation owns this subtree, its whole lifetime included
+                    self.excluded.add(f"{k}:{ks[3]}")
+                    sub = [k]
+                    while sub:
+                        x = sub.pop()
+                        xs = proc_stat(x)
+                        if xs is not None:
+                            self.seen_cpu.pop(f"{x}:{xs[3]}", None)
+                        sub.extend(children(x) or ())
+                    continue
+                stack.append(c)
+        return out
+
     def _sample(self, force: bool = False) -> None:
         now = time.monotonic()
         if not force and now - self.last_sample < self.SAMPLE_EVERY:
@@ -798,7 +887,7 @@ class Watcher:
                 rss += r[1]
         self.samples += 1
         self.rss, self.max_rss = rss, max(self.max_rss, rss)
-        self._write_usage(final=False)
+        self._write_usage(final=False)  # a snapshot for readers: atomic, but not flushed to disk
 
     def usage(self) -> dict:
         ok = bool(self.samples)
@@ -813,7 +902,7 @@ class Watcher:
     def _write_usage(self, final: bool) -> None:
         try:
             write_json_atomic(os.path.join(self.adir, "usage.json"),
-                              dict(self.usage(), sampled_at=round(time.time(), 3), final=final))
+                              dict(self.usage(), sampled_at=round(time.time(), 3), final=final), durable=final)
         except OSError:
             pass
 
@@ -824,7 +913,9 @@ class Watcher:
         started_at = a.get("started_at") or time.time()
         log = os.path.join(self.adir, self.launch.get("log", "output.log"))
         if not os.path.lexists(log):
-            if a.get("log"):
+            if a.get("no_log"):  # adopted with --no-log: no path, no link, nothing of its output
+                _append(log, "nodus: the output of this observed process is not recorded (adopted with --no-log)\n")
+            elif a.get("log"):
                 try:
                     os.symlink(a["log"], log)
                 except OSError:
@@ -843,9 +934,10 @@ class Watcher:
             "cgroup": None, "subreaper": False, "started_at": started_at,
         })
         source = None
-        if a.get("progress"):
+        if a.get("progress") and not (a.get("no_log") and a["progress"].get("kind") in ("tqdm", "regex")):
             try:
-                source = ProgressSource(a["progress"], a.get("logs") or [], os.path.join(self.adir, "progress.jsonl"))
+                source = ProgressSource(a["progress"], a.get("logs") or [], os.path.join(self.adir, "progress.jsonl"),
+                                        numbers_only=bool(a.get("blind")))
             except Exception:  # noqa: BLE001 - a bad source must not stop the watching
                 source = None
 
@@ -875,7 +967,9 @@ class Watcher:
             if source:
                 source.scan()
             if poller is not None:
-                if poller.poll(500):
+                # wake for the next sample, or twice a second to follow a progress source
+                wait = 0.5 if source else max(0.05, self.SAMPLE_EVERY - (time.monotonic() - self.last_sample))
+                if poller.poll(int(wait * 1000)):
                     break
             else:
                 time.sleep(0.5)
@@ -900,7 +994,8 @@ class Watcher:
                    dict(base, kind="observation.ended", pid=self.pid))
         if comp and comp.get("outcome"):
             emit_event(self.home, f"job:{self.job_id}:{self.attempt}:{comp['outcome']}",
-                       dict(base, kind=f"job.{comp['outcome']}", evidence=comp.get("path")))
+                       dict(base, kind=f"job.{comp['outcome']}",
+                            **({} if a.get("blind") else {"evidence": comp.get("path")})))
         return 0  # no admission tick: observation never starts other work
 
 

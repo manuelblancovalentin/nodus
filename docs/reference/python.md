@@ -322,11 +322,13 @@ Declare the milestones up front, so the ones not started yet show too:
 
 Wrap a loop, like tqdm: reports i/total at most every *every* seconds, and at the end.
 
-## `nodus.adopt(pid: 'int', *, job=None, external_id=None, external_attempt=None, name: 'str | None' = None, project: 'str | None' = None, scope: 'str | None' = None, completion_file: 'str | None' = None, completion_map: 'str | None' = None, log: 'str | None' = None, progress_from: 'str | None' = None, progress_regex: 'str | None' = None, progress_file: 'str | None' = None, progress_format: 'str | None' = None, progress_map: 'str | None' = None, tags=()) -> 'Job'`
+## `nodus.adopt(pid: 'int', *, job=None, external_id=None, external_attempt=None, name: 'str | None' = None, project: 'str | None' = None, scope: 'str | None' = None, completion_file: 'str | None' = None, completion_map: 'str | None' = None, log: 'str | None' = None, progress_from: 'str | None' = None, progress_regex: 'str | None' = None, progress_file: 'str | None' = None, progress_format: 'str | None' = None, progress_map: 'str | None' = None, tags=(), no_log: 'bool' = False, blind: 'bool' = False) -> 'Job'`
 
 Register an observation of a running process nodus did not start (see ``nodus adopt --help``).
 nodus never signals, schedules or retries it, and registering starts nothing. *job* or
-*external_id*: add it as the next attempt of that observed job.
+*external_id*: add it as the next attempt of that observed job. *no_log*: never look for,
+record or read its output (``--no-log``). *blind*: also no command, directory or git details,
+and only numbers from progress (``--blind``; see docs/confidentiality.md).
 
 ## `nodus.observations(project: 'str | None' = None, active: 'bool' = False) -> 'list[dict]'`
 

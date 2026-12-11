@@ -25,7 +25,7 @@ from nodus.adoption import AdoptError, adopt, check_completion, check_progress
 from nodus.jobspec import task_spec
 from nodus.store import Store
 
-from .conftest import nodus as run_cli, wait_for
+from .conftest import TIERS, nodus as run_cli, wait_for
 from .test_adopt import py, python_of
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
@@ -381,6 +381,8 @@ def test_blinded_view_exposes_only_the_allowlist_and_changes_nothing(home, spawn
         assert {x["liveness"] for x in rows} == {"alive", "not alive", "not started"}
         live = next(x for x in rows if x["liveness"] == "alive")
         assert live["done"] == 3 and live["total"] == 10 and live["cpu_s"] is not None
+        ended = next(x for x in rows if x["liveness"] == "not alive")  # usage recorded apart from the exit record
+        assert ended["cpu_s"] is not None and ended["accounting"].startswith("rusage"), ended
         opened = [p for p in open(audit).read().splitlines() if p.startswith(home)]
         allowed = ("public.json", "shim.json", "usage.json", "progress.jsonl")
         assert opened and all(os.path.basename(p) in allowed for p in opened), \
@@ -391,6 +393,23 @@ def test_blinded_view_exposes_only_the_allowlist_and_changes_nothing(home, spawn
     finally:
         for p, s in [(obs_pid, proc.starttime(obs_pid))]:
             proc.signal_verified(p, s, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_blinded_view_reports_cpu_of_ended_jobs_without_opening_exit_records(home, tier):
+    st = Store(home)
+    burn = "import time\nt = time.process_time()\nwhile time.process_time() - t < 1.5:\n    pass\n"
+    jid = api.submit([sys.executable, "-c", burn], store=st, project="blind", tier=tier)
+    assert api.wait([jid], st, timeout=60)[jid]["state"] == S.SUCCEEDED
+    usage = json.load(open(os.path.join(st.attempt_dir(jid, 1), "usage.json")))
+    assert set(usage) == {"cpu_s", "max_rss_kb", "accounting", "final"}  # numbers only, no outcome
+    (row,) = blinded.view(home, "blind")
+    assert row["liveness"] == "not alive" and row["cpu_s"] >= 1.4
+    assert row["accounting"] == ("exact (cgroup)" if tier == "systemd" else "rusage (the job's reaped processes)")
+    # a job that ended under 0.2.0a3 has no usage.json: still nothing from the exit record
+    os.unlink(os.path.join(st.attempt_dir(jid, 1), "usage.json"))
+    (row,) = blinded.view(home, "blind")
+    assert row["cpu_s"] is None and row["accounting"].startswith("unavailable")
 
 
 # --------------------------------------------------------------------------- local notifications
