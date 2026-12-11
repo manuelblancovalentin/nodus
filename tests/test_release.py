@@ -70,8 +70,16 @@ def test_upload_jobs_run_no_repository_code():
             continue
         assert uses[-1] == "pypa/gh-action-pypi-publish", name
         runs = [s["run"] for s in job["steps"] if "run" in s]
-        assert runs == ["sha256sum --check --strict SHA256SUMS && rm SHA256SUMS candidate.json"], name
-        assert job["steps"][-1]["with"]["skip-existing"] == "true", name  # a retry resumes
+        # the checksum check, and only waits between attempts: no other code runs beside the token
+        assert runs == ["sha256sum --check --strict SHA256SUMS && rm SHA256SUMS candidate.json",
+                        "sleep 90", "sleep 300"], name
+        pubs = [s for s in job["steps"] if "pypi-publish" in s.get("uses", "")]
+        assert len(pubs) == 3 and len({json.dumps(p["with"], sort_keys=True) for p in pubs}) == 1, name
+        assert all(p["with"]["skip-existing"] == "true" for p in pubs), name  # a retry resumes
+        # the first attempt always runs; each retry only after the previous attempt failed
+        assert "if" not in pubs[0] and pubs[0]["id"] == "attempt1" and pubs[0]["continue-on-error"] == "true"
+        assert pubs[1]["if"] == "steps.attempt1.outcome == 'failure'" and pubs[1]["continue-on-error"] == "true"
+        assert pubs[2]["if"] == "steps.attempt2.outcome == 'failure'" and "continue-on-error" not in pubs[2]
 
 
 def test_environments_match_their_refs_and_production_never_builds():

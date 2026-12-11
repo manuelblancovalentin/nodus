@@ -127,8 +127,9 @@ checks and installs the candidate, then stops.
 | What failed | What to do |
 |---|---|
 | Any check before an upload | Fix it on `main` (a new commit), then start again from step 2. Nothing was published. |
+| Signing or uploading, for a moment (Sigstore's log answering 500, a network error) | Nothing to do: the publish step tries three times, 90 s and then 5 minutes apart. If all three fail, re-run the failed job. |
 | An upload, partway | Re-run the failed jobs of the same run. The pre-check sees which files are already there with the same hashes, and `skip-existing` uploads only the rest. A file with other hashes stops the run. |
-| Verification after an upload (index slow) | Re-run the failed job. It waits up to 15 minutes for the index. |
+| Verification after an upload (index slow) | Re-run the failed job. It waits up to 15 minutes for the index's JSON API, and up to 5 minutes for the install to find the version. |
 | A wrong file is on an index | It can't be replaced. Yank it on PyPI if it is harmful, and release a new version number. |
 | The tag points at the wrong commit, before the `pypi` approval | Reject the deployment, then delete the tag (`git push origin :refs/tags/vX.Y.Z`) and create it again. Nothing was published. |
 | The tag points at the wrong commit, after publication | Never move it. Release a new version. |

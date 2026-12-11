@@ -175,7 +175,29 @@ jobs:
       - name: Hashes as recorded at build time
         working-directory: dist
         run: sha256sum --check --strict SHA256SUMS && rm SHA256SUMS candidate.json
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      # Signing (Sigstore) and the index can fail for a moment; nothing is uploaded then, and
+      # skip-existing makes a retry resume a partial upload. A real refusal fails all three.
+      - id: attempt1
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+      - name: Wait, then try again
+        if: steps.attempt1.outcome == 'failure'
+        run: sleep 90
+      - id: attempt2
+        if: steps.attempt1.outcome == 'failure'
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+      - name: Wait longer, then try a last time
+        if: steps.attempt2.outcome == 'failure'
+        run: sleep 300
+      - if: steps.attempt2.outcome == 'failure'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
@@ -203,7 +225,10 @@ jobs:
         run: |
           V=$(python -c "import json; print(json.load(open('dist/candidate.json'))['version'])")
           python -m venv /tmp/t
-          /tmp/t/bin/pip install --no-deps --no-cache-dir --index-url https://test.pypi.org/simple/ "nodus==$V"
+          for i in 1 2 3 4 5 6 7 8 9 10; do   # TestPyPI's simple index can lag behind its JSON API
+            /tmp/t/bin/pip install --no-deps --no-cache-dir --index-url https://test.pypi.org/simple/ "nodus==$V" && break
+            sleep 30
+          done
           /tmp/t/bin/pip install --no-cache-dir textual
           test "$(/tmp/t/bin/nodus --version)" = "nodus $V"
 
@@ -274,7 +299,27 @@ jobs:
       - name: Hashes as recorded at build time
         working-directory: dist
         run: sha256sum --check --strict SHA256SUMS && rm SHA256SUMS candidate.json
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      # Signing (Sigstore) and the index can fail for a moment; nothing is uploaded then, and
+      # skip-existing makes a retry resume a partial upload. A real refusal fails all three.
+      - id: attempt1
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+      - name: Wait, then try again
+        if: steps.attempt1.outcome == 'failure'
+        run: sleep 90
+      - id: attempt2
+        if: steps.attempt1.outcome == 'failure'
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+      - name: Wait longer, then try a last time
+        if: steps.attempt2.outcome == 'failure'
+        run: sleep 300
+      - if: steps.attempt2.outcome == 'failure'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
 
