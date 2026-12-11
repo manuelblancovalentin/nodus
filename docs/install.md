@@ -101,6 +101,32 @@ until the next `nodus` command. So:
 
   Old versions stay installed until you delete them, which makes rollback a single `ln`.
 
+## For every user of a machine
+
+An administrator can install nodus once for all users. The software is shared and read-only, and
+every user keeps their own private store (`~/.local/state/nodus`, mode 0700), jobs, history and
+notifications. There is no shared database and no daemon, and each user's jobs run as that user.
+
+`tools/install_system_wide.sh` (run as root; review it first) does this, and nothing else:
+- installs a published version into its own venv, `/opt/nodus/<version>/`, after checking the
+  wheel's SHA-256 against the release's `SHA256SUMS`;
+- never modifies or removes an installed version, so running jobs keep theirs;
+- exposes only the command, `/usr/local/bin/nodus-<version>`, and with `activate`, the default
+  `/usr/local/bin/nodus` and its man page. The venv's own `bin/`, which holds `python` and `pip`,
+  never goes on anyone's PATH.
+
+```bash
+sudo tools/install_system_wide.sh install 0.2.0a2 /usr/bin/python3.12 <wheel sha256> --dry-run   # review
+sudo tools/install_system_wide.sh install 0.2.0a2 /usr/bin/python3.12 <wheel sha256>
+sudo tools/install_system_wide.sh activate 0.2.0a2   # the default `nodus`; also how to roll back
+tools/install_system_wide.sh status                  # versions, and processes still using each
+```
+
+To upgrade, install the new version next to the old one, test it as `nodus-<new>`, then
+`activate` it. Remove an old version only once `status` shows no process using it. The script
+changes no shell startup file, login policy or linger setting: whether jobs survive logout is a
+per-user setting that `nodus doctor` reports.
+
 ## Upgrading
 
 **Don't upgrade in place while jobs are running or waiting.** Waiting jobs count too: whichever
