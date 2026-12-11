@@ -116,7 +116,8 @@ def test_paths_lists_the_shared_files(tmp_path):
     p = json.loads(r.stdout)
     for key, tail in (("man", "nodus.1"), ("tldr", "nodus.md")):
         assert p[key] and p[key].endswith(tail) and os.path.isfile(p[key]), (key, p[key])
-    assert p["skill_names"] == ["nodus-diagnose", "nodus-flows", "nodus-jobs", "nodus-observe", "nodus-python"]
+    assert p["skill_names"] == ["nodus-diagnose", "nodus-flows", "nodus-jobs", "nodus-observe", "nodus-python",
+                              "nodus-scheduling"]
     assert all(os.path.isfile(os.path.join(p["skills"], s, "SKILL.md")) for s in p["skill_names"])
     assert run_cli("paths", "man", home=str(home)).stdout.strip() == p["man"]
     assert p["store"] == str(home) and not home.exists()  # it reports the store, never creates it
