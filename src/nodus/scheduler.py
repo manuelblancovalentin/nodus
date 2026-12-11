@@ -194,7 +194,7 @@ def _newer_format(spec: dict) -> str | None:
 
     fmt = spec.get("schema")
     if isinstance(fmt, int) and fmt > SCHEMA:
-        return (f"submitted by a newer nodus (job schema {fmt}); nodus {__version__} understands schema {SCHEMA} "
+        return (f"{S.HELD_BY_NEWER} (job schema {fmt}); nodus {__version__} understands schema {SCHEMA} "
                 "and leaves it waiting for a version that does")
     return None
 

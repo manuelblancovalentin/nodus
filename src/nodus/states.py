@@ -99,3 +99,14 @@ def flow_state(counts: dict[str, int], cancel_requested: bool) -> str:
     if counts.get(CANCELLED):
         return CANCELLED
     return SUCCEEDED
+
+
+HELD_BY_NEWER = "submitted by a newer nodus"  # the scheduler's reason for a job it must leave alone
+
+
+def wait_label(state: str, queue: str | None) -> str | None:
+    """How to show a ready job that is not starting: 'held' when only a newer nodus may start it,
+    'queued' when it waits for a slot, a resource or its flow; None otherwise."""
+    if state != WAITING or not queue:
+        return None
+    return "held" if queue.startswith(HELD_BY_NEWER) else "queued"

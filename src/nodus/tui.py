@@ -695,8 +695,8 @@ class NodusApp(App):
             name.append(f"  ({sum(acc['counts'].values())} tasks)", style="dim")
             lv = {"cpu_pct": acc["cpu_pct"], "mem_bytes": acc["mem"]}
         cpu_pct = lv.get("cpu_pct")
-        shown = Text("queued", style="yellow italic") if st == S.WAITING and r["queue"] else \
-            state_text(st, bool(r["resolved"]))
+        label = S.wait_label(st, r["queue"])
+        shown = Text(label, style="yellow italic") if label else state_text(st, bool(r["resolved"]))
         pg = self._progress(r)
         prog, left = Text(""), Text("")
         if pg:
@@ -881,7 +881,7 @@ class NodusApp(App):
         line("State", state_text(st["state"], st.get("resolved")))
         self._details_progress(jid, st, line, out)
         if n.row.get("queue") and st["state"] == S.WAITING:
-            line("Queued", Text(n.row["queue"], style="yellow"))
+            line(S.wait_label(S.WAITING, n.row["queue"]).capitalize(), Text(n.row["queue"], style="yellow"))
         if spec.get("kind") != "flow" and (n.row.get("priority") or n.row.get("slots", 1) != 1):
             line("Priority", f"{n.row.get('priority', 0)}   slots {n.row.get('slots', 1)}")
         if spec.get("needs"):

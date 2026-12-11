@@ -169,9 +169,11 @@ def _rows(store, args):
 
 
 def _shown_state(r) -> str:
-    """'queued' for a ready job held back by slots or max_parallel (the state is still waiting)."""
-    if r["state"] == S.WAITING and r["queue"]:
-        return "queued"
+    """'queued' for a ready job held back by slots or max_parallel, 'held' for one only a newer nodus
+    may start (the state is still waiting)."""
+    label = S.wait_label(r["state"], r["queue"])
+    if label:
+        return label
     return r["state"] + ("*" if r["resolved"] else "")
 
 
@@ -301,6 +303,9 @@ def cmd_show(args) -> int:
         atts.append({"attempt": n, "dir": ad, "intent": read_json(os.path.join(ad, "intent.json")),
                      "shim": read_json(os.path.join(ad, "shim.json")), "exit": read_json(os.path.join(ad, "exit.json"))})
     if args.json:
+        q = store.db.execute("SELECT queue FROM jobs WHERE id=?", (jid,)).fetchone()
+        if q and q["queue"] and st.get("state") == S.WAITING:  # why it is not starting, as the text says
+            st = dict(st, waiting=S.wait_label(S.WAITING, q["queue"]), queue=q["queue"])
         print(json.dumps(policy.redact({"spec": {k: v for k, v in spec.items() if k != "source"}, "status": st,
                                         "attempts": atts, "events": store.events(jid)}), default=str, indent=1))
         return 0
@@ -331,7 +336,7 @@ def cmd_show(args) -> int:
         p(f"  needs      {', '.join(parts)}" + ("   within its window" if spec.get("within_window") else ""))
     q = store.db.execute("SELECT queue FROM jobs WHERE id=?", (jid,)).fetchone()
     if q and q["queue"]:
-        p(f"  queued     {q['queue']}")
+        p(f"  {S.wait_label(S.WAITING, q['queue']):<10} {q['queue']}")
     if st["state"] == S.WAITING and kind == "job":
         from . import milestones as MS
 
@@ -489,7 +494,7 @@ def render_tree(store, ids: set[int], show_conditions: bool = True, width: int |
         el = _elapsed(r)
         if el is not None:
             extra = f"  {fmt_duration(el)}"
-        shown = paint(st, "queued") if st == S.WAITING and r["queue"] else paint(st)
+        shown = paint(st, S.wait_label(st, r["queue"]) or st)
         return f"{edge}{paint(st, SYM.get(st, '?'))} {j} {name}  {shown}{extra}"
 
     def walk(j: int, prefix: str, last: bool, func: str | None, depth: int):

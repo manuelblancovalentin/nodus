@@ -10,7 +10,7 @@ from nodus.scheduler import tick
 from nodus.store import SCHEMA, Store
 from nodus.util import write_json_atomic
 
-from .conftest import wait_for
+from .conftest import nodus as run_cli, wait_for
 
 
 def test_a_job_from_a_newer_schema_waits_for_a_version_that_understands_it(home):
@@ -30,6 +30,12 @@ def test_a_job_from_a_newer_schema_waits_for_a_version_that_understands_it(home)
         assert row["state"] == S.WAITING, row
         q = st.db.execute("SELECT queue FROM jobs WHERE id=?", (j,)).fetchone()["queue"]
         assert f"job schema {SCHEMA + 1}" in q, q
+    # B21: shown as held, not queued (which means waiting for a slot), with the reason in JSON too
+    ls = run_cli("ls", "-a", home=home, check=True).stdout
+    assert [ln for ln in ls.splitlines() if " later " in ln][0].split()[1] == "held", ls
+    shown = json.loads(run_cli("show", "--json", str(later.id), home=home, check=True).stdout)["status"]
+    assert shown["waiting"] == "held" and f"job schema {SCHEMA + 1}" in shown["queue"]
+    assert "  held       submitted by a newer nodus" in run_cli("show", str(later.id), home=home).stdout
     for j in (later.id, doomed.id):  # the version that understands them takes over
         path = os.path.join(st.job_dir(j), "spec.json")
         write_json_atomic(path, dict(json.load(open(path)), schema=SCHEMA))
