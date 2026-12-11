@@ -18,7 +18,10 @@ is touched. Network access is needed for build tools and dependencies (from PyPI
 4. With ``--legacy-wheel`` (nodus 0.1.1): side-by-side use and a clean upgrade in the legacy
    environment, with its ~/.nodus data left untouched; rollback to it.
 5. With ``--previous-wheel`` (an earlier 0.2 build): upgrade with the store carried over, and
-   rollback to the previous version with a backup of the store.
+   rollback to the previous version with a backup of the store; then both versions side by side
+   on one store, the way a managed upgrade leaves them (``mixed_version_checks``): work the old
+   version started keeps running under its own supervisors and watchers while the new CLI submits,
+   queues, reruns and acknowledges, and the old version then takes over again (rollback).
 
 Writes ``report.json`` and ``report.md`` in the work directory; exits 1 if anything failed.
 """
@@ -498,6 +501,125 @@ def previous_checks(prev: str, whl: str, work: str, base_py: str, version: str) 
            and j.returncode == 0, f"{v}; {ls[:200]}")
 
 
+def mixed_version_checks(prev: str, whl: str, work: str, base_py: str, version: str, tiers: list[str]) -> None:
+    """Two installations, one store, as in a managed upgrade (both environments kept, the default
+    switched): what the old one started must finish under the old code, and either may admit, show,
+    rerun and acknowledge what the other wrote (same store schema)."""
+    store = os.path.join(work, "store-mixed")
+    cwd = tempfile.mkdtemp(prefix="cwd-mixed-", dir=work)
+    old_dir, new_dir = os.path.join(work, "mixed-old"), os.path.join(work, "mixed-new")
+    venv(old_dir, base_py, prev)
+    new_py = venv(new_dir, base_py, whl)
+    env = clean_env(NODUS_HOME=store, NODUS_PROJECT="mix")
+    observed = None
+
+    def cli(side, *a, tier=None, timeout=180):
+        e = dict(env, **({"NODUS_TIER": tier} if tier else {}))
+        return run([os.path.join(old_dir if side == "old" else new_dir, "bin", "nodus"), *a], env=e, cwd=cwd,
+                   timeout=timeout)
+
+    def show(side, ref):
+        r = cli(side, "show", "--json", ref)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            return {"error": r.stdout[-300:] + r.stderr[-300:]}
+
+    def runs_under(ref, d):
+        """Whether the supervisor of *ref*'s latest attempt runs this installation's interpreter."""
+        atts = show("new", ref).get("attempts") or []
+        pid = ((atts[-1].get("shim") or {}).get("shim") or {}).get("pid") if atts else None
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return d in f.read().decode(errors="replace"), pid
+        except (OSError, TypeError):
+            return None, pid
+
+    try:
+        pv = cli("old", "--version").stdout.strip()
+        label = {"previous": pv}
+        cli("old", "notify", "on")
+        for tier in tiers:
+            cli("old", "submit", "-q", "-n", f"ok-{tier}", "--", "sh", "-c", "sleep 8", tier=tier)
+            cli("old", "submit", "-q", "-n", f"fail-{tier}", "--", "sh", "-c", "sleep 8; exit 3", tier=tier)
+        first = f"ok-{tiers[0]}"
+        cli("old", "submit", "-q", "-n", "waits-old", "--after", first, "--", "true")
+        cli("old", "run", "-q", "-n", "hist", "--", "true")
+        observed = subprocess.Popen(["sh", "-c", "sleep 6; echo '{\"exit_code\": 0}' > done.json"], cwd=cwd,
+                                    start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cli("old", "adopt", str(observed.pid), "-n", "obs", "--completion-file", os.path.join(cwd, "done.json"))
+        time.sleep(1.5)
+        under = [runs_under(f"@mix/ok-{t}", old_dir) for t in tiers]
+        record("old supervisors keep the old installation", all(u[0] for u in under), str(under), **label)
+
+        # the new version, while the old work runs
+        cli("new", "submit", "-q", "-n", "waits-new", "--after", first, "--", "true")
+        cli("new", "submit", "-q", "-n", "future", "--after", first, "--", "true")
+        bump = ("import json,os,sys\nfrom nodus.store import Store, SCHEMA\nst=Store(sys.argv[1])\n"
+                "jid=[r['id'] for r in st.db.execute(\"SELECT id FROM jobs WHERE name='future'\")][0]\n"
+                "p=os.path.join(st.job_dir(jid),'spec.json'); s=json.load(open(p)); s['schema']=SCHEMA+1\n"
+                "from nodus.util import write_json_atomic; write_json_atomic(p,s)\n")
+        run([new_py, "-c", bump, store], env=env, check=True)
+        cli("new", "submit", "-q", "-n", "newrun", "--", "sleep", "4")
+        time.sleep(1.5)
+        u = runs_under("@mix/newrun", new_dir)
+        record("new supervisors use the new installation", bool(u[0]), str(u), **label)
+        r = cli("new", "rerun", "--wait", "hist")
+        record("the new version reruns a job the old one ran", r.returncode == 0
+               and len(show("new", "@mix/hist").get("attempts") or []) == 2, r.stderr[-300:], **label)
+
+        names = [f"ok-{t}" for t in tiers] + [f"fail-{t}" for t in tiers] + ["waits-old", "waits-new", "obs", "newrun"]
+        r = cli("new", "wait", "--json", *[f"@mix/{n}" for n in names], timeout=180)
+        try:
+            res = {show("new", f"@mix/{n}")["spec"]["name"]: show("new", f"@mix/{n}")["status"] for n in names}
+        except (KeyError, TypeError):
+            res = {}
+        want = {**{f"ok-{t}": ("succeeded", 0) for t in tiers}, **{f"fail-{t}": ("failed", 3) for t in tiers}}
+        got = {n: (res.get(n, {}).get("state"), res.get(n, {}).get("exit_code")) for n in want}
+        record("old work ends correctly under the old supervisors", got == want, json.dumps(got), **label)
+        waits = {n: res.get(n, {}).get("state") for n in ("waits-old", "waits-new", "newrun")}
+        record("waiting jobs from either version start (same job schema)",
+               set(waits.values()) == {"succeeded"}, json.dumps(waits), **label)
+        record("an old watcher settles its observation from the completion record",
+               res.get("obs", {}).get("state") == "succeeded", json.dumps(res.get("obs", {}).get("evidence")), **label)
+
+        cli("new", "ls")  # an admission pass by the new version
+        fut = show("new", "@mix/future").get("status") or {}
+        held = fut.get("state") == "waiting"
+        record("a job from a newer job schema is left waiting", held or None,
+               "held" if held else f"{fut.get('state')}: {pv} predates the guard (documented: retire it before "
+               "a release raises the job schema)", **label)
+
+        ev = json.loads(cli("new", "notify", "ls", "--all", "--json").stdout or "[]")
+        if ev:
+            cli("new", "notify", "ack", ev[0]["id"])
+            seen = json.loads(cli("old", "notify", "ls", "--all", "--json").stdout or "[]")
+            acked = any(e["id"] == ev[0]["id"] and e.get("acknowledged") for e in seen)
+        else:
+            acked = False
+        record("notifications are shared: an acknowledgement by the new version is seen by the old",
+               acked, f"{len(ev)} events", **label)
+
+        cli("old", "reindex")
+        n_old = len(json.loads(cli("old", "ls", "-a", "--json").stdout or "[]"))
+        cli("new", "reindex")
+        n_new = len(json.loads(cli("new", "ls", "-a", "--json").stdout or "[]"))
+        record("each version rebuilds the same index", n_old == n_new == len(names) + 2, f"{n_old} / {n_new}", **label)
+
+        # rollback: the old version alone again
+        cli("new", "cancel", "@mix/future")
+        r = cli("old", "rerun", "--wait", "hist")
+        atts = show("old", "@mix/hist").get("attempts") or []
+        ls = cli("old", "ls", "-a", "--json").stdout
+        record(f"rollback to {pv}: it shows and reruns what both versions wrote",
+               r.returncode == 0 and len(atts) == 3 and '"newrun"' in ls, f"{len(atts)} attempts", **label)
+    finally:
+        if observed is not None and observed.poll() is None:
+            observed.kill()
+            observed.wait()
+        stop_everything(new_py, store, env)
+
+
 # --------------------------------------------------------------------------- main
 
 
@@ -554,6 +676,7 @@ def main() -> int:
         record("legacy 0.1.1 side-by-side / upgrade / rollback", None, "no --legacy-wheel given")
     if a.previous_wheel:
         previous_checks(os.path.abspath(a.previous_wheel), whl, work, pythons[0], version)
+        mixed_version_checks(os.path.abspath(a.previous_wheel), whl, work, pythons[0], version, tiers)
     else:
         record("upgrade from an earlier 0.2 and rollback", None, "no --previous-wheel given")
     report = {"version": version, "git": sha, "artifacts": arts, "tiers": tiers, "seconds": round(time.time() - t0),

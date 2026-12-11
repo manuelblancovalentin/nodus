@@ -70,6 +70,10 @@ problem shows before anything is uploaded. Locks are release assets, never PyPI 
   python tools/check_dist.py --python python3.10 --python python3.14 \
       --legacy-wheel nodus-0.1.1-py3-none-any.whl --previous-wheel <previous 0.2 wheel>
   ```
+
+  With `--previous-wheel`, it also runs the mixed-version experiment (both versions on one
+  store, both tiers, then rollback). A "newer job schema" check marked `untested` means the
+  previous version predates the guard: retire it before a release that raises the job schema.
 - [ ] Push to `main` and wait for CI to pass on 3.10–3.14.
 
 ### 2. Dry run (optional, uploads nothing)

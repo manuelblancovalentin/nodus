@@ -300,7 +300,10 @@ It names the version that wrote it. It never guesses. Every 0.2 alpha so far use
 4. Check with `nodus --version`, `nodus doctor` and `nodus ls -a`.
 
 The release check (`tools/check_dist.py --previous-wheel`) tests both directions, with a store
-carried over and restored from a backup.
+carried over and restored from a backup. It also runs both versions side by side on one store,
+as a managed upgrade leaves them: work the old version started finishes under its own supervisors
+and watchers while the new one submits, reruns and acknowledges, and switching back to the old
+version then shows and reruns everything.
 
 ## Legacy nodus 0.1.x
 
