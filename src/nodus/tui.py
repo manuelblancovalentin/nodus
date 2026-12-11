@@ -10,7 +10,10 @@ Layout, after the original nodus dashboard:
     └───────────────────────┘└──────────────────────────────────────────────────────┘
 
 The table is a tree: projects > scopes > jobs; flows > tasks; and a job that waits on
-another job sits under it (its most recent dependency). Enter/space folds a row.
+another job sits under it (its most recent dependency). Enter/space folds a row. `v` shows a flat
+list instead (one row per job, named by its full reference). A click on a column header sorts by it
+(again: reverse; `o`: back to the default order); in the tree, siblings are sorted within each
+group, groups by their totals. The borders between the panes can be dragged (or `H` `J` `K` `L`).
 """
 
 from __future__ import annotations
@@ -21,11 +24,14 @@ import time
 from dataclasses import dataclass, field
 
 from rich.text import Text
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
+from textual import events
 from textual.containers import Horizontal, Vertical
+from textual.message import Message
 from textual.screen import ModalScreen
 from textual.timer import Timer
+from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, RichLog, Static, TabbedContent, TabPane
 
 from . import api, cli
@@ -98,6 +104,31 @@ def dot(state: str | None) -> Text:
     return Text("●", style=STATE_STYLE.get(state, "white"))
 
 
+# Sorting: the order of states when sorting by STATE (most urgent first).
+STATE_RANK = {s: i for i, s in enumerate((
+    S.RUNNING, S.STARTING, S.STOPPING, S.RUNNING_UNSUPERVISED, S.WAITING, S.FAILED, S.FAILED_TO_START,
+    S.TIMED_OUT, S.LOST, S.UNKNOWN, S.DEPENDENCY_FAILED, S.CANCELLED, S.SKIPPED, S.SUCCEEDED))}
+
+
+def _mean(values: list) -> float:
+    return sum(values) / len(values)
+
+
+# How a project or scope row combines its jobs' values when siblings are sorted.
+GROUP_SORT = {"id": max, "state": min, "progress": _mean, "eta": max, "elapsed": max, "cpu_pct": sum,
+              "mem": sum, "cpu": sum, "started": max}
+
+
+def sort_nodes(nodes: list, value, reverse: bool) -> list:
+    """Sort by `value(node)`; reverse flips the order, and nodes without a value always go last.
+
+    The sort is stable, so equal values keep the default order."""
+    vals = [(n, value(n)) for n in nodes]
+    present = [x for x in vals if x[1] is not None]
+    present.sort(key=lambda x: x[1], reverse=reverse)
+    return [n for n, _ in present] + [n for n, v in vals if v is None]
+
+
 @dataclass
 class Node:
     key: str
@@ -107,6 +138,65 @@ class Node:
     children: list = field(default_factory=list)
     project: str = ""
     scope: str = ""
+
+
+# --------------------------------------------------------------------------- splitters
+
+
+class Splitter(Widget):
+    """A one-cell bar between two panes; dragging it with the mouse resizes them.
+
+    `axis` "rows" splits panes stacked vertically (the bar is a row), "cols" panes side by side.
+    The splitter only reports where the mouse is; the app decides the sizes and their limits."""
+
+    DEFAULT_CSS = """
+    Splitter { background: $panel; color: $text-muted; }
+    Splitter.rows { height: 1; width: 100%; content-align: center middle; }
+    Splitter.cols { width: 1; height: 100%; content-align: center middle; }
+    Splitter:hover, Splitter.dragging { background: $accent; color: $text; }
+    """
+
+    class Dragged(Message):
+        """The mouse moved while dragging: screen coordinates."""
+
+        def __init__(self, splitter: Splitter, x: int, y: int):
+            super().__init__()
+            self.splitter = splitter
+            self.x = x
+            self.y = y
+
+    def __init__(self, axis: str, id: str | None = None):
+        super().__init__(id=id, classes=axis)
+        self.axis = axis
+        self.dragging = False
+
+    def render(self) -> str:
+        return "╍╍╍" if self.axis == "rows" else "⋮"
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        if event.button == 1:
+            self.dragging = True
+            self.add_class("dragging")
+            self.capture_mouse()
+            event.stop()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        if self.dragging:
+            self.post_message(self.Dragged(self, event.screen_x, event.screen_y))
+            event.stop()
+
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        if self.dragging:
+            self.release_mouse()
+            event.stop()
+        self._end()
+
+    def on_mouse_release(self, event: events.MouseRelease) -> None:
+        self._end()
+
+    def _end(self) -> None:
+        self.dragging = False
+        self.remove_class("dragging")
 
 
 # --------------------------------------------------------------------------- modals
@@ -152,9 +242,9 @@ class NodusApp(App):
     TITLE = "nodus"
     CSS = """
     #top { height: 55%; border: round $primary; border-title-align: left; }
-    #bottom { height: 45%; }
+    #bottom { height: 1fr; }
     #details_box { width: 35%; border: round $primary; border-title-align: left; }
-    #right { width: 65%; border: round $primary; border-title-align: left; }
+    #right { width: 1fr; border: round $primary; border-title-align: left; }
     #details { padding: 0 1; }
     #search { display: none; dock: top; }
     #search.visible { display: block; }
@@ -176,6 +266,15 @@ class NodusApp(App):
         Binding("l", "tab('log')", "Log"),
         Binding("p", "tab('procs')", "Processes"),
         Binding("g", "tab('graph')", "Graph"),
+        Binding("v", "toggle_view", "Tree/Flat"),
+        Binding("s", "sort_next", "Sort", show=False),
+        Binding("S", "sort_reverse", "Reverse sort", show=False),
+        Binding("o", "sort_default", "Default order", show=False),
+        Binding("K", "resize_rows(-2)", "Smaller jobs table", show=False),
+        Binding("J", "resize_rows(2)", "Larger jobs table", show=False),
+        Binding("H", "resize_cols(-4)", "Narrower details", show=False),
+        Binding("L", "resize_cols(4)", "Wider details", show=False),
+        Binding("equals_sign", "reset_layout", "Default layout", show=False),
         Binding("f", "toggle_follow", "Follow", show=False),
         Binding("t", "tick", "Tick", show=False),
         Binding("right_square_bracket", "priority(1)", "Priority +", show=False),
@@ -183,8 +282,11 @@ class NodusApp(App):
     ]
 
     COLUMNS = (("", "dot", 1), ("ID", "id", 6), ("NAME", "name", 34), ("STATE", "state", 18),
-               ("PROGRESS", "progress", PROG_W), ("ETA", "eta", 7), ("ELAPSED", "elapsed", 8), ("CPU%", "cpu_pct", 6), ("MEM", "mem", 7), ("CPU", "cpu", 8),
+               ("PROGRESS", "progress", PROG_W), ("ETA", "eta", 7), ("ELAPSED", "elapsed", 9), ("CPU%", "cpu_pct", 6), ("MEM", "mem", 7), ("CPU", "cpu", 8),
                ("STARTED", "started", 11), ("COMMAND", "cmd", None))
+    SORTABLE = tuple(c[1] for c in COLUMNS if c[1] != "dot")
+    NAME_W, FLAT_NAME_MAX = 34, 72
+    MIN_TOP, MIN_BOTTOM, MIN_DETAILS, MIN_RIGHT = 5, 5, 20, 24
 
     def __init__(self, store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
                  max_jobs: int = 2000, read_only: bool = False, no_logs: bool = False):
@@ -220,6 +322,15 @@ class NodusApp(App):
         self._stopping = False
         self.log_line = 0
         self.log_partial = b""
+        # View, for this session: tree or flat list, the sort (column key, reversed) or None for the
+        # default order, and pane sizes set by dragging a splitter or by key (None: the CSS default).
+        self.flat = False
+        self.sort: tuple[str, bool] | None = None
+        self.parents: dict[str, str] = {}
+        self.name_width = self.NAME_W
+        self.shown_columns: tuple = ()
+        self.top_rows: int | None = None
+        self.details_cols: int | None = None
         cli.FORCE_COLOR = True
 
     # ------------------------------------------------------------------ layout
@@ -228,9 +339,11 @@ class NodusApp(App):
         with Vertical(id="top"):
             yield Input(placeholder="filter: id, name, command, project, state…  (Enter: keep, Esc: clear)", id="search")
             yield DataTable(id="jobs", cursor_type="row", zebra_stripes=True)
+        yield Splitter("rows", id="split_rows")
         with Horizontal(id="bottom"):
             with Vertical(id="details_box"):
                 yield Static("", id="details")
+            yield Splitter("cols", id="split_cols")
             with Vertical(id="right"):
                 with TabbedContent(id="tabs", initial="log"):
                     with TabPane("Log", id="log"):
@@ -248,8 +361,7 @@ class NodusApp(App):
         self.query_one("#details_box").border_title = "Details"
         self.query_one("#right").border_title = "Job"
         t = self.query_one("#jobs", DataTable)
-        for label, key, width in self.COLUMNS:
-            t.add_column(label, key=key, width=width)
+        self.setup_columns()
         pt = self.query_one("#proctable", DataTable)
         for label, key in (("PID", "pid"), ("PPID", "ppid"), ("ROLE", "role"), ("CPU%", "cpu"), ("RSS", "rss"),
                            ("ST", "st"), ("COMMAND", "cmd")):
@@ -371,6 +483,7 @@ class NodusApp(App):
             order(r)
         roots.sort(key=lambda n: -newest(n))
         self.nodes = nodes
+        self.parents = {c.key: n.key for n in nodes.values() for c in n.children}
         return roots
 
     def _matches(self, n: Node) -> bool:
@@ -419,13 +532,16 @@ class NodusApp(App):
         return acc
 
     def flatten(self, roots: list[Node]) -> list[tuple[str, tuple]]:
+        if self.flat:
+            return self._flat_rows(roots)
         memo: dict = {}
         out: list[tuple[str, tuple]] = []
+        order = self._orderer()
 
         def walk(n: Node, prefix: str, last: bool, depth: int):
             if not self._visible(n, memo):
                 return
-            kids = [c for c in n.children if self._visible(c, memo)]
+            kids = order([c for c in n.children if self._visible(c, memo)])
             folded = self._is_folded(n)
             arrow = ("▸ " if folded else "▾ ") if kids else "  "
             branch = "" if depth == 0 else ("└─" if last else "├─")
@@ -436,11 +552,121 @@ class NodusApp(App):
             for i, c in enumerate(kids):
                 walk(c, child_prefix, i == len(kids) - 1, depth + 1)
 
+        roots = order([r for r in roots if self._visible(r, memo)])
         for i, r in enumerate(roots):
             walk(r, "", i == len(roots) - 1, 0)
+        self.name_width = self.NAME_W
         return out
 
-    def cells(self, n: Node, prefix: str, folded: bool, kids: list) -> tuple:
+    def _flat_rows(self, roots: list[Node]) -> list[tuple[str, tuple]]:
+        """One row per job (flows and their tasks too), named by its full reference; newest first."""
+        jobs: list[Node] = []
+
+        def walk(n: Node):
+            if self._matches(n):
+                jobs.append(n)
+            for c in n.children:
+                walk(c)
+
+        for r in roots:
+            walk(r)
+        jobs.sort(key=lambda n: -n.row["id"])
+        out = [(n.key, self.cells(n, "", False, [], label=self._ref(n))) for n in self._orderer()(jobs)]
+        self.name_width = min(self.FLAT_NAME_MAX, max([self.NAME_W] + [len(c[2]) + 1 for _, c in out]))
+        return out
+
+    def _ref(self, n: Node) -> str:
+        """The job's absolute reference, as `store.ref_of` gives it, from the rows already read."""
+        r = n.row
+        if r["parent"] is not None:
+            f = self.nodes.get(f"j:{r['parent']}")
+            if f is not None and f.row["name"]:
+                return self.store.path(f.row["project"], f.row["scope"], f.row["name"] + "/" + (r["key"] or str(r["id"])))
+            return f"{r['parent']}/{r['key']}"
+        return self.store.path(r["project"], r["scope"], r["name"]) if r["name"] else str(r["id"])
+
+    # ------------------------------------------------------------------ sorting
+    def _orderer(self):
+        """A function that puts a list of sibling nodes in the chosen order (identity by default)."""
+        if self.sort is None:
+            return lambda nodes: nodes
+        col, rev = self.sort
+        now = time.time()
+        memo: dict[str, object] = {}
+
+        def value(n: Node):
+            if n.key not in memo:
+                memo[n.key] = self._sort_value(n, col, now) if n.row is not None else self._group_value(n, col, now, memo)
+            return memo[n.key]
+
+        return lambda nodes: sort_nodes(nodes, value, rev)
+
+    def _group_value(self, n: Node, col: str, now: float, memo: dict):
+        """A project's or scope's value: its name, or its jobs' values combined (GROUP_SORT)."""
+        if col == "name":
+            return n.label.lower()
+        combine = GROUP_SORT.get(col)
+        if combine is None:
+            return None
+        vals: list = []
+
+        def walk(x: Node):
+            for c in x.children:
+                if c.row is not None and c.kind == "job":
+                    if c.key not in memo:
+                        memo[c.key] = self._sort_value(c, col, now)
+                    if memo[c.key] is not None:
+                        vals.append(memo[c.key])
+                walk(c)
+
+        walk(n)
+        return combine(vals) if vals else None
+
+    def _sort_value(self, n: Node, col: str, now: float):
+        """The real value behind a job's cell (numbers, times, bytes), or None when the cell is empty."""
+        r = n.row
+        st = r["state"]
+        if col == "id":
+            return r["id"]
+        if col == "name":
+            return (self._ref(n) if self.flat else n.label or "").lower()
+        if col == "state":
+            return STATE_RANK.get(st, len(STATE_RANK))
+        if col == "progress":
+            pg = self._progress(r)
+            return pg["fraction"] if pg else None
+        if col == "eta":
+            pg = self._progress(r)
+            if pg:
+                if st == S.SUCCEEDED:
+                    return 0.0
+                return (MS.eta(None, pg["fraction"], r["started"], now) or None) if st in S.LAUNCHED else None
+            if st == S.WAITING and n.kind != "flow":
+                return MS.start_eta(self.store, r["id"], now, self.progress) or None
+            return None
+        if col == "elapsed":
+            return (r["ended"] or now) - r["started"] if r["started"] else None
+        if col == "started":
+            return r["started"]
+        if col == "cmd":
+            return cli._one_line(r["cmd"]).lower() if r["cmd"] else None
+        lv = self._usage(n)
+        if col == "cpu_pct":
+            return lv.get("cpu_pct")
+        if col == "mem":
+            return lv.get("mem_bytes") or None
+        if col == "cpu":
+            return lv.get("cpu_s") if lv.get("cpu_s") is not None else r["cpu_s"]
+        return None
+
+    def _usage(self, n: Node) -> dict:
+        """Live usage of a job; of a flow, its tasks' totals."""
+        if n.kind == "flow":
+            acc = self._agg(n, {"counts": {}, "cpu_pct": 0.0, "mem": 0, "cpu_s": 0.0}, flow=n.row["id"])
+            return {"cpu_pct": acc["cpu_pct"] or None, "mem_bytes": acc["mem"]}
+        return self.live.get(n.row["id"]) or {}
+
+    def cells(self, n: Node, prefix: str, folded: bool, kids: list, label: str | None = None) -> tuple:
         now = time.time()
         if n.row is None:  # project / scope
             acc = self._agg(n, {"counts": {}, "cpu_pct": 0.0, "mem": 0, "cpu_s": 0.0})
@@ -460,7 +686,7 @@ class NodusApp(App):
         st = r["state"]
         lv = self.live.get(r["id"]) or {}
         elapsed = (r["ended"] or now) - r["started"] if r["started"] else None
-        name = Text(prefix) + Text(n.label or "-", style="bold" if n.kind == "flow" else "")
+        name = Text(prefix) + Text(label or n.label or "-", style="bold" if n.kind == "flow" else "")
         if r["priority"]:
             name.append(f" p{r['priority']}", style="magenta")
         if n.kind == "flow":
@@ -535,8 +761,33 @@ class NodusApp(App):
         self.update_header()
         self.update_panels()
 
+    def _columns(self) -> tuple:
+        """The jobs table's columns as they should be shown: sort arrow, NAME's width in flat mode."""
+        out = []
+        for label, key, width in self.COLUMNS:
+            if key == "name":
+                width = self.name_width
+            if self.sort and self.sort[0] == key:
+                label += " ▼" if self.sort[1] else " ▲"
+            out.append((label, key, width))
+        return tuple(out)
+
+    def setup_columns(self) -> None:
+        """(Re)create the jobs table's columns when their labels or widths change; rows are re-added."""
+        cols = self._columns()
+        if cols == self.shown_columns:
+            return
+        t = self.query_one("#jobs", DataTable)
+        t.clear(columns=True)
+        for label, key, width in cols:
+            t.add_column(label, key=key, width=width)
+        self.shown_columns = cols
+        self.row_keys = []
+        self.row_cells = {}
+
     def update_table(self, rows: list[tuple[str, tuple]]) -> None:
         t = self.query_one("#jobs", DataTable)
+        self.setup_columns()
         keys = [k for k, _ in rows]
         cols = [c[1] for c in self.COLUMNS]
         if keys == self.row_keys:
@@ -571,6 +822,10 @@ class NodusApp(App):
             mark = "" if r["open"] else " (closed)"
             parts.append(f"{r['name']} {r['used']}/{r['capacity']}{mark}")
         mode = "active only" if self.active_only else "all"
+        mode += " · flat" * self.flat
+        if self.sort:
+            label = next(c[0] for c in self.COLUMNS if c[1] == self.sort[0])
+            mode += f" · by {label.lower()}{' ↓' if self.sort[1] else ' ↑'}"
         mode += " · read-only" * self.read_only + " · no logs" * self.no_logs
         filt = f" · filter '{self.search}'" if self.search else ""
         self.sub_title = f"{' · '.join(parts) or 'no jobs'} · {mode}{filt} · every {self.interval:g}s"
@@ -893,6 +1148,25 @@ class NodusApp(App):
         if self._live() and event.data_table.id == "jobs":
             self.action_toggle_fold()
 
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        if not self._live() or event.data_table.id != "jobs":
+            return
+        col = event.column_key.value
+        self.sort_by("state" if col == "dot" else col)
+
+    def on_splitter_dragged(self, event: Splitter.Dragged) -> None:
+        if not self._live():
+            return
+        if event.splitter.axis == "rows":
+            self.top_rows = event.y - self.query_one("#top").region.y
+        else:
+            self.details_cols = event.x - self.query_one("#details_box").region.x
+        self.apply_layout()
+
+    def on_resize(self, event: events.Resize) -> None:
+        if self._live():
+            self.call_after_refresh(self.apply_layout)
+
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         if not self._live():
             return
@@ -1006,6 +1280,100 @@ class NodusApp(App):
         res = api.set_priority([jid], n, self.store)[0][1]
         self.notify(f"{self.store.label(jid)}: {res}", title="priority")
         self.refresh_all()
+
+    # sorting and view
+    def sort_by(self, col: str) -> None:
+        """Sort by a column; the same column again reverses the order."""
+        self.sort = (col, not self.sort[1]) if self.sort and self.sort[0] == col else (col, False)
+        self.refresh_view()
+
+    def action_sort_next(self) -> None:
+        cols = self.SORTABLE
+        i = cols.index(self.sort[0]) + 1 if self.sort else 0
+        self.sort = (cols[i % len(cols)], False)
+        self.refresh_view()
+
+    def action_sort_reverse(self) -> None:
+        if self.sort:
+            self.sort = (self.sort[0], not self.sort[1])
+            self.refresh_view()
+
+    def action_sort_default(self) -> None:
+        self.sort = None
+        self.refresh_view()
+
+    def action_toggle_view(self) -> None:
+        """Tree <-> flat list, keeping the selected job (a group row selects its first job when flat)."""
+        if not self._live():
+            return
+        self.flat = not self.flat
+        sel = self.selected
+        if not self.flat and sel in self.parents:  # unfold the job's ancestors so it stays visible
+            k = sel
+            while k in self.parents:
+                k = self.parents[k]
+                self.folded[k] = False
+        rows = self.flatten(self.build_tree())
+        if self.flat and sel and not sel.startswith("j:"):
+            under = {f"j:{j}" for j in self._jobs_under(sel)}
+            self.selected = next((k for k, _ in rows if k in under), sel)
+        self.update_table(rows)
+        self.update_header()
+        if self.selected in self.row_keys:
+            self.query_one("#jobs", DataTable).move_cursor(row=self.row_keys.index(self.selected), animate=False)
+
+    # layout
+    def apply_layout(self) -> None:
+        """Set the panes to the chosen sizes, kept within the screen and the minimum sizes."""
+        if not self._live():
+            return
+        top, bottom = self.query_one("#top"), self.query_one("#bottom")
+        if self.top_rows is not None:
+            room = top.outer_size.height + bottom.outer_size.height
+            if room > 0:
+                self.top_rows = max(self.MIN_TOP, min(self.top_rows, room - self.MIN_BOTTOM))
+            top.styles.height = self.top_rows
+        if self.details_cols is not None:
+            room = bottom.size.width - 1  # the splitter takes a column
+            if room > 0:
+                self.details_cols = max(self.MIN_DETAILS, min(self.details_cols, room - self.MIN_RIGHT))
+            self.query_one("#details_box").styles.width = self.details_cols
+
+    def action_resize_rows(self, delta: int) -> None:
+        if self._live():
+            self.top_rows = (self.top_rows or self.query_one("#top").outer_size.height) + delta
+            self.apply_layout()
+
+    def action_resize_cols(self, delta: int) -> None:
+        if self._live():
+            self.details_cols = (self.details_cols or self.query_one("#details_box").outer_size.width) + delta
+            self.apply_layout()
+
+    def action_reset_layout(self) -> None:
+        if self._live():
+            self.top_rows = self.details_cols = None
+            self.query_one("#top").styles.height = "55%"
+            self.query_one("#details_box").styles.width = "35%"
+
+    def get_system_commands(self, screen):
+        """The command palette (ctrl+p) lists the view, sort and layout keys too."""
+        yield from super().get_system_commands(screen)
+        for title, help_, action in (
+                ("Tree / flat list (v)", "Show jobs as a tree, or one row per job with its full reference",
+                 self.action_toggle_view),
+                ("Sort by the next column (s)", "Or click a column header; again to reverse", self.action_sort_next),
+                ("Reverse the sort (S)", "Flip the current sort order", self.action_sort_reverse),
+                ("Default order (o)", "Newest first, as the tree is built", self.action_sort_default),
+                ("Larger jobs table (J)", "Move the border below the jobs table down; or drag it",
+                 lambda: self.action_resize_rows(2)),
+                ("Smaller jobs table (K)", "Move the border below the jobs table up; or drag it",
+                 lambda: self.action_resize_rows(-2)),
+                ("Wider details (L)", "Move the border between Details and the job tabs right; or drag it",
+                 lambda: self.action_resize_cols(4)),
+                ("Narrower details (H)", "Move the border between Details and the job tabs left; or drag it",
+                 lambda: self.action_resize_cols(-4)),
+                ("Default layout (=)", "Restore the panes' default sizes", self.action_reset_layout)):
+            yield SystemCommand(title, help_, action)
 
     def action_toggle_active(self) -> None:
         self.active_only = not self.active_only

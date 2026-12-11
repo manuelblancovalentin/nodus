@@ -52,7 +52,12 @@ def late_deliveries(app) -> list[str]:
     errors = []
     for name, call in (("refresh_all", app.refresh_all), ("refresh_all(tick)", lambda: app.refresh_all(force_tick=True)),
                        ("refresh_log", app.refresh_log), ("refresh_view", app.refresh_view),
-                       ("tab_activated", lambda: app.on_tabbed_content_tab_activated(None))):
+                       ("tab_activated", lambda: app.on_tabbed_content_tab_activated(None)),
+                       ("toggle_view", app.action_toggle_view), ("sort", lambda: app.sort_by("cpu_pct")),
+                       ("sort_default", app.action_sort_default), ("resize_rows", lambda: app.action_resize_rows(2)),
+                       ("resize_cols", lambda: app.action_resize_cols(-4)), ("apply_layout", app.apply_layout),
+                       ("reset_layout", app.action_reset_layout),
+                       ("splitter_dragged", lambda: app.on_splitter_dragged(tui.Splitter.Dragged(tui.Splitter("rows"), 3, 3)))):
         try:
             call()
         except Exception as e:  # noqa: BLE001 - the test reports every failure

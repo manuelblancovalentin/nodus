@@ -123,11 +123,18 @@ Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to s
   ready but waiting for a slot), priority, a progress bar with its ETA (for jobs that
   [report progress](#progress-and-milestones), and for every flow), runtime, live CPU%, memory and
   CPU time. Projects, scopes
-  and flows show totals and state counts; the header shows slot usage.
+  and flows show totals and state counts; the header shows slot usage. `v` switches to a flat
+  list: one row per job, named by its full reference (`@vision/v2/synthesis/train`). Click a column
+  header to sort by it, again to reverse (`s` and `S` from the keyboard, `o` for the default order).
+  In the tree, rows are sorted within each group, and a project or scope by its jobs' totals (CPU%,
+  memory and CPU time add up; the newest id and start time count). Empty values go last.
 - **Details (bottom left).** Progress with one bar per milestone (a flow: one per task), command, working directory, PID, attempt and tier, git commit, tags,
   live CPU and memory, why a job is queued, and its condition with each part marked as met or not.
 - **Right-hand tabs.** `l` the live log with line numbers (`f` pauses following), `p` the process
   tree with per-process CPU and memory (for a flow: all its running tasks), `g` the dependency graph.
+- **Pane sizes.** Drag the bar under the jobs table, or the one between Details and the tabs, with
+  the mouse; or use `K`/`J` and `H`/`L` where the terminal sends no mouse events. `=` restores the
+  default sizes. Sizes, sort and view last until the panel closes.
 
 | Key | Action |
 |---|---|
@@ -138,6 +145,9 @@ Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to s
 | `]` `[` | raise or lower the priority of a waiting job (or a flow's waiting tasks) |
 | `d` | archive finished jobs (asks first; hidden, not deleted: `nodus archive --undo JOB`) |
 | `a` | active jobs only / all jobs |
+| `v` | tree / flat list (one row per job, full reference) |
+| click a header, `s` `S`, `o` | sort by a column, reverse; default order |
+| drag a bar, `K` `J`, `H` `L`, `=` | resize the jobs table, the details pane; default sizes |
 | `/`, `esc` | filter by id, name, command, project or state; clear |
 | `t` | refresh and run admission now |
 | `q` | quit |

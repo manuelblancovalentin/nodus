@@ -176,3 +176,223 @@ def test_panel_kill_rerun_archive(home):
         return True
 
     assert drive(st, steps)
+
+
+# --------------------------------------------------------------------------- view, sort, layout
+
+
+def header_click_offset(app, key):
+    """Where to click (relative to the jobs table) to hit a column's header."""
+    t = app.query_one("#jobs")
+    x = 0
+    for col in t.ordered_columns:
+        if col.key.value == key:
+            return (x + 1, 0)
+        x += col.get_render_width(t)
+    raise KeyError(key)
+
+
+def label_of(app, key):
+    return str(app.query_one("#jobs").columns[key].label)
+
+
+def names(app, keys=None):
+    t = app.query_one("#jobs")
+    return [str(t.get_row(k)[2]).strip() for k in (keys or app.row_keys)]
+
+
+def _deep_tree(home):
+    """Jobs in a deep scope tree, as on a shared server: vision > v1/v2 > reference/synthesis."""
+    ids = {}
+    with nodus.JobManager(home, project="vision", tier="detached"):
+        with nodus.Scope("v1/reference"):
+            ids["ref"] = nodus.submit("true", name="baseline-reference")
+        with nodus.Scope("v2/synthesis"):
+            ids["hls"] = nodus.submit("true", name="conv2-hls2024")
+            ids["lim"] = nodus.submit("true", name="conv2-limited")
+        ids["flow"] = nodus.flow({"name": "grid", "task": [{"name": "run", "cmd": "true", "matrix": {"x": [1, 2]}}]})
+        ids["flow"].wait(timeout=30)
+        for j in (ids["ref"], ids["hls"], ids["lim"]):
+            j.wait(timeout=30)
+    return {k: int(v) for k, v in ids.items()}
+
+
+def test_panel_flat_view_keeps_selection(home):
+    ids = _deep_tree(home)
+    st = Store(home)
+    task = ids["flow"] + 1
+
+    async def steps(app, pilot):
+        t = app.query_one("#jobs")
+        assert "s:vision:v2/synthesis" in app.row_keys and f"j:{task}" not in app.row_keys  # tree; flow folded
+        t.move_cursor(row=app.row_keys.index(f"j:{ids['hls']}"))
+        await pilot.pause(0.2)
+        await pilot.press("v")
+        await pilot.pause(0.2)
+        # flat: one row per job (the flow and its tasks too), no group rows, full references
+        assert all(k.startswith("j:") for k in app.row_keys)
+        assert {f"j:{ids[k]}" for k in ("ref", "hls", "lim", "flow")} | {f"j:{task}", f"j:{task + 1}"} == set(app.row_keys)
+        assert app.selected == f"j:{ids['hls']}" and app.row_keys[t.cursor_row] == app.selected
+        for k in app.row_keys:
+            name = str(t.get_row(k)[2])
+            assert name.split("  (")[0] == st.ref_of(int(k[2:])), name
+        assert "@vision/v2/synthesis/conv2-hls2024" in names(app)
+        assert t.columns["name"].width >= len("@vision/v2/synthesis/conv2-hls2024")
+        assert [int(k[2:]) for k in app.row_keys] == sorted((int(k[2:]) for k in app.row_keys), reverse=True)
+        # the 1-second refresh keeps the mode and the selection
+        await pilot.pause(1.0)
+        app.refresh_all()
+        assert app.flat and app.selected == f"j:{ids['hls']}" and app.row_keys[t.cursor_row] == app.selected
+        assert "flat" in app.sub_title
+        # back to the tree, with a task of the folded flow selected: the flow unfolds
+        t.move_cursor(row=app.row_keys.index(f"j:{task}"))
+        await pilot.pause(0.2)
+        await pilot.press("v")
+        await pilot.pause(0.2)
+        assert not app.flat and "p:vision" in app.row_keys
+        assert app.selected == f"j:{task}" and app.row_keys[t.cursor_row] == f"j:{task}"
+        assert t.columns["name"].width == app.NAME_W
+        # a group row selected: flat selects its first job
+        t.move_cursor(row=app.row_keys.index("s:vision:v2"))
+        await pilot.pause(0.2)
+        await pilot.press("v")
+        await pilot.pause(0.2)
+        assert app.selected in (f"j:{ids['hls']}", f"j:{ids['lim']}")
+        assert app.row_keys[t.cursor_row] == app.selected
+        return True
+
+    assert drive(st, steps)
+
+
+def test_panel_sort_by_header_click(home):
+    with nodus.JobManager(home, project="srt", tier="detached"):
+        blocker = nodus.submit("sleep 30", name="blocker")
+        with nodus.Scope("x"):
+            x1 = nodus.submit("true", name="beta")
+            x2 = nodus.submit("true", name="alpha")
+        with nodus.Scope("y"):
+            y1 = nodus.submit("true", name="gamma")
+        with nodus.Scope("x"):
+            x3 = nodus.submit("true", name="delta")
+        with nodus.Scope("z"):
+            z1 = nodus.submit("true", name="later", when=blocker)  # waits: never started
+        for j in (x1, x2, y1, x3):
+            j.wait(timeout=30)
+    st = Store(home)
+    x1, x2, x3, y1, z1, blocker = map(int, (x1, x2, x3, y1, z1, blocker))
+
+    def scope_order(app):
+        return [k for k in app.row_keys if k.startswith("s:")]
+
+    def under_x(app):
+        return [int(k[2:]) for k in app.row_keys if k in {f"j:{j}" for j in (x1, x2, x3)}]
+
+    async def steps(app, pilot):
+        t = app.query_one("#jobs")
+        assert scope_order(app) == ["s:srt:z", "s:srt:x", "s:srt:y"]  # default: newest first
+        # tree, by ID: siblings within each group; a group by its newest job (x: x3 > y1)
+        await pilot.click("#jobs", offset=header_click_offset(app, "id"))
+        await pilot.pause(0.2)
+        assert app.sort == ("id", False) and label_of(app, "id") == "ID ▲"
+        assert scope_order(app) == ["s:srt:y", "s:srt:x", "s:srt:z"]
+        assert under_x(app) == [x1, x2, x3]
+        await pilot.click("#jobs", offset=header_click_offset(app, "id"))
+        await pilot.pause(0.2)
+        assert app.sort == ("id", True) and label_of(app, "id") == "ID ▼"
+        assert scope_order(app) == ["s:srt:z", "s:srt:x", "s:srt:y"] and under_x(app) == [x3, x2, x1]
+        # by NAME: groups by their own names, jobs by theirs
+        await pilot.click("#jobs", offset=header_click_offset(app, "name"))
+        await pilot.pause(0.2)
+        assert label_of(app, "id") == "ID" and label_of(app, "name") == "NAME ▲"
+        assert scope_order(app) == ["s:srt:x", "s:srt:y", "s:srt:z"] and under_x(app) == [x2, x1, x3]
+        # by STARTED: a group with no started job goes last in both directions
+        for rev in (False, True):
+            await pilot.click("#jobs", offset=header_click_offset(app, "started"))
+            await pilot.pause(0.2)
+            assert app.sort == ("started", rev)
+            assert scope_order(app)[-1] == "s:srt:z", scope_order(app)
+        # the refresh keeps the sort and the selection
+        t.move_cursor(row=app.row_keys.index(f"j:{x2}"))
+        await pilot.pause(0.2)
+        before = list(app.row_keys)
+        await pilot.pause(1.0)
+        app.refresh_all()
+        assert app.row_keys == before and app.sort == ("started", True)
+        assert app.row_keys[t.cursor_row] == f"j:{x2}" and label_of(app, "started") == "STARTED ▼"
+        # flat: every row sorted, empty values last
+        await pilot.press("v")
+        await pilot.pause(0.2)
+        assert app.row_keys[-1] == f"j:{z1}"
+        await pilot.click("#jobs", offset=header_click_offset(app, "name"))
+        await pilot.pause(0.2)
+        assert names(app) == sorted(names(app), key=str.lower)
+        await pilot.click("#jobs", offset=header_click_offset(app, "name"))
+        await pilot.pause(0.2)
+        assert names(app) == sorted(names(app), key=str.lower, reverse=True)
+        await pilot.click("#jobs", offset=header_click_offset(app, "cpu_pct"))  # only the running job has a CPU%
+        await pilot.pause(0.2)
+        assert app.row_keys[0] == f"j:{blocker}"
+        # keys: s cycles columns, S reverses, o restores the default order
+        await pilot.press("o")
+        await pilot.pause(0.2)
+        assert app.sort is None and "▲" not in label_of(app, "cpu_pct") and "▼" not in label_of(app, "cpu_pct")
+        assert [int(k[2:]) for k in app.row_keys] == sorted((int(k[2:]) for k in app.row_keys), reverse=True)
+        await pilot.press("s")
+        assert app.sort == ("id", False)
+        await pilot.press("s", "S")
+        assert app.sort == ("name", True)
+        return True
+
+    assert drive(st, steps)
+    api.cancel([blocker], st)
+
+
+def test_panel_splitters_drag_and_keys(home):
+    st = Store(home)
+
+    async def steps(app, pilot):
+        top, details = app.query_one("#top"), app.query_one("#details_box")
+        h0, w0 = top.outer_size.height, details.outer_size.width
+        # drag the border under the jobs table up by 8 rows
+        await pilot.mouse_down("#split_rows")
+        await pilot.hover("#split_rows", offset=(10, -8))
+        await pilot.pause(0.2)
+        await pilot.mouse_up("#split_rows")
+        await pilot.pause(0.2)
+        assert top.outer_size.height == h0 - 8
+        # drag the border between Details and the job tabs right by 10 columns
+        await pilot.mouse_down("#split_cols")
+        await pilot.hover("#split_cols", offset=(10, 0))
+        await pilot.pause(0.2)
+        await pilot.mouse_up("#split_cols")
+        await pilot.pause(0.2)
+        assert details.outer_size.width == w0 + 10
+        # moving the mouse after the button is released resizes nothing
+        await pilot.hover("#split_cols", offset=(5, 0))
+        await pilot.pause(0.2)
+        assert details.outer_size.width == w0 + 10
+        # minimums
+        await pilot.mouse_down("#split_rows")
+        await pilot.hover("#top", offset=(10, 0))
+        await pilot.pause(0.2)
+        await pilot.mouse_up("#split_rows")
+        await pilot.pause(0.2)
+        assert top.outer_size.height == app.MIN_TOP
+        # keys
+        await pilot.press("J", "J")
+        await pilot.pause(0.2)
+        assert top.outer_size.height == app.MIN_TOP + 4
+        await pilot.press("H")
+        await pilot.pause(0.2)
+        assert details.outer_size.width == w0 + 6
+        # the refresh keeps the sizes
+        await pilot.pause(1.0)
+        app.refresh_all()
+        await pilot.pause(0.2)
+        assert (top.outer_size.height, details.outer_size.width) == (app.MIN_TOP + 4, w0 + 6)
+        await pilot.press("equals_sign")
+        await pilot.pause(0.2)
+        assert (top.outer_size.height, details.outer_size.width) == (h0, w0)
+        return True
+
+    assert drive(st, steps)
