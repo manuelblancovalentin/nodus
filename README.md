@@ -404,6 +404,30 @@ nodus.check("val_loss_below_0.3", loss < 0.3)        # a named check: True/False
   `0.42`, `42%`, `3/10`, `train 3/10`. Lines nodus can't read are skipped. Each job also gets
   `$NODUS_JOB` and `$NODUS_ATTEMPT`.
 
+## Limits: CPU time, memory and CPUs
+
+```bash
+nodus submit --cpu-limit 40h   -- ./campaign.sh   # 40 core-hours for the whole process tree
+nodus submit --memory-max 8G   -- ./sim           # the whole tree, swap included
+nodus submit --cpus 12         -- ./sweep.sh      # at most 12 CPUs' worth at any moment
+nodus submit --pin-cpus 0-11   -- ./build.sh      # only these CPUs, for everything it starts
+```
+
+- **`--cpu-limit`** counts the CPU time of every process the job starts, which is how budgets in
+  core-hours are counted. It ends the job `timed_out`, with "CPU-time limit 40h reached" in its
+  evidence. It works in both tiers; without systemd the figure is summed from `/proc`.
+- **`--memory-max`** and **`--cpus`** are enforced by the kernel through the job's systemd unit, so
+  they need the systemd tier (`nodus doctor` says which limits work on your server). A job killed
+  by its memory limit ends `failed`, and its evidence says so.
+- Values are written as people write them: durations `90min`, `2 hours`, `1.5h`, `1-12:00:00`;
+  sizes `8G`, `512M`, `1.5T`, `50%` (multiples of 1024). The maximum for `--cpus` and
+  `--pin-cpus` is whatever CPUs the machine lets you use.
+- Limits are not reservations: two jobs may be pinned to the same CPUs. To share CPUs between
+  jobs, use slots or a named resource.
+- `nodus show` prints them with what the job used (`limits  cpu 12.40 h of 40h00m  memory 8 GiB
+  (peak 6.1 GiB)`); `show --json` has `status.limits`. Reruns keep them; flows take `cpu_limit`,
+  `memory_max`, `cpus` and `pin_cpus`.
+
 ## Reruns and accounting
 
 `nodus rerun JOB` asks for a new attempt of a finished job. Attempts are numbered and kept; nothing
@@ -484,7 +508,10 @@ nodus --progress-only watch      # both, and progress messages hidden: bars, cou
 The modes above change what is **shown**. For an observed process, two options change what is
 **recorded**: `nodus adopt PID --no-log` never finds, links or reads its output, and
 `nodus adopt PID --blind -p PROJECT` also records no command line, directory or git details, and
-only numbers from its progress. None of this hides anything from the account that runs the work:
+only numbers from its progress. So that nobody has to remember the flag, a project can make it the
+default: `nodus project set trial --observe blind` makes every `adopt -p trial` blind, refuses
+options that would record more, and refuses adopting into it without `-p`. None of this hides
+anything from the account that runs the work:
 see [docs/confidentiality.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/confidentiality.md)
 for the threat model and exactly what each mode covers.
 
@@ -592,13 +619,14 @@ lazily loaded.
    - slot pools and priorities;
    - named resources (GPUs, licences, boards) with device allocation and time windows;
    - progress and milestones reported by jobs, with bars and ETAs;
+   - CPU-time, memory and CPU limits for a job's whole process tree;
    - observing processes started outside nodus (`adopt`), strictly passive and kept apart from
-     execution;
+     execution, with per-project blind or no-log defaults;
    - an allowlist view for blinded projects (`blinded`);
    - local notifications, opt-in, recorded in the store only (`notify`);
    - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `archive`,
      `slots`, `priority`, `resource`, `progress`, `resolve`, `stats`, `doctor`, `adopt`,
-     `observations`, `unobserve`, `blinded`, `notify`;
+     `observations`, `unobserve`, `blinded`, `notify`, `project`;
    - the live monitor panel (`nodus watch`).
 2. **Next:**
    - shared resources across users (a cooperative calendar and lease files);

@@ -34,6 +34,7 @@ positional arguments:
     archive        hide finished jobs from ls and watch (records are kept)
     rerun          start a new attempt of a finished job (it waits for admission like a new job)
     resolve        record what really happened to a lost/unknown job
+    project        per-project settings: how adopt observes a project by default
     stats          usage: jobs, CPU-hours and wall-hours
     paths          where this installation keeps its man page, tldr page, agent skills and store
     doctor         check this machine and report the isolation tier
@@ -54,7 +55,7 @@ options:
 Run `nodus <command> -h` for details. Docs: https://github.com/manuelblancovalentin/nodus
 ```
 
-Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`show`](#nodus-show), [`tree`](#nodus-tree), [`logs`](#nodus-logs), [`wait`](#nodus-wait), [`cancel`](#nodus-cancel), [`slots`](#nodus-slots), [`resource`](#nodus-resource), [`progress`](#nodus-progress), [`adopt`](#nodus-adopt), [`observations`](#nodus-observations), [`blinded`](#nodus-blinded), [`notify`](#nodus-notify), [`unobserve`](#nodus-unobserve), [`priority`](#nodus-priority), [`archive`](#nodus-archive), [`rerun`](#nodus-rerun), [`resolve`](#nodus-resolve), [`stats`](#nodus-stats), [`paths`](#nodus-paths), [`doctor`](#nodus-doctor), [`watch`](#nodus-watch), [`tick`](#nodus-tick), [`reindex`](#nodus-reindex).
+Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`show`](#nodus-show), [`tree`](#nodus-tree), [`logs`](#nodus-logs), [`wait`](#nodus-wait), [`cancel`](#nodus-cancel), [`slots`](#nodus-slots), [`resource`](#nodus-resource), [`progress`](#nodus-progress), [`adopt`](#nodus-adopt), [`observations`](#nodus-observations), [`blinded`](#nodus-blinded), [`notify`](#nodus-notify), [`unobserve`](#nodus-unobserve), [`priority`](#nodus-priority), [`archive`](#nodus-archive), [`rerun`](#nodus-rerun), [`resolve`](#nodus-resolve), [`project`](#nodus-project), [`stats`](#nodus-stats), [`paths`](#nodus-paths), [`doctor`](#nodus-doctor), [`watch`](#nodus-watch), [`tick`](#nodus-tick), [`reindex`](#nodus-reindex).
 
 ## nodus submit
 
@@ -62,6 +63,7 @@ Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`s
 usage: nodus submit [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND] [--after JOB]
                     [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR]
                     [--grace DUR] [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD]
+                    [--cpu-limit DUR] [--memory-max SIZE] [--cpus N] [--pin-cpus LIST]
                     [--also-log FILE] [--strict] [--max-parallel MAX_PARALLEL] [-P N] [--slots N]
                     [--needs RES[=N]] [--within-window] [--wait] [--json] [-q]
                     ...
@@ -96,6 +98,15 @@ options:
                         isolation tier (default: auto)
   --allow-daemons       do not kill processes the job leaves behind
   --cwd CWD             working directory (default: current)
+  --cpu-limit DUR       stop the job once its whole process tree has used DUR of CPU time (40h, 2
+                        days, 90min, 1-12:00:00); ends timed_out
+  --memory-max SIZE     memory limit for the whole tree (8G, 512M, 1.5T, 50%; binary units); the
+                        kernel enforces it, so the job ends failed if it goes over. systemd tier
+                        only
+  --cpus N              at most N CPUs' worth of CPU time at any moment, for the whole tree (12,
+                        0.5; up to the CPUs you may use). systemd tier only
+  --pin-cpus LIST       run the job and everything it starts only on these CPUs (0-7, 0,2,4-7,
+                        all)
   --also-log FILE       another file the job writes its output to (a tool's own log; may not exist
                         yet); `nodus logs JOB --file 1` reads it. Repeatable
   --strict              refuse, rather than warn, when the program, script or --cwd does not exist
@@ -119,8 +130,9 @@ options:
 ```text
 usage: nodus run [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND] [--after JOB]
                  [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR] [--grace DUR]
-                 [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD] [--also-log FILE]
-                 [--strict] [--max-parallel MAX_PARALLEL] [-P N] [--slots N] [--needs RES[=N]]
+                 [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD] [--cpu-limit DUR]
+                 [--memory-max SIZE] [--cpus N] [--pin-cpus LIST] [--also-log FILE] [--strict]
+                 [--max-parallel MAX_PARALLEL] [-P N] [--slots N] [--needs RES[=N]]
                  [--within-window] [--wait] [--json] [-q]
                  ...
 
@@ -154,6 +166,15 @@ options:
                         isolation tier (default: auto)
   --allow-daemons       do not kill processes the job leaves behind
   --cwd CWD             working directory (default: current)
+  --cpu-limit DUR       stop the job once its whole process tree has used DUR of CPU time (40h, 2
+                        days, 90min, 1-12:00:00); ends timed_out
+  --memory-max SIZE     memory limit for the whole tree (8G, 512M, 1.5T, 50%; binary units); the
+                        kernel enforces it, so the job ends failed if it goes over. systemd tier
+                        only
+  --cpus N              at most N CPUs' worth of CPU time at any moment, for the whole tree (12,
+                        0.5; up to the CPUs you may use). systemd tier only
+  --pin-cpus LIST       run the job and everything it starts only on these CPUs (0-7, 0,2,4-7,
+                        all)
   --also-log FILE       another file the job writes its output to (a tool's own log; may not exist
                         yet); `nodus logs JOB --file 1` reads it. Repeatable
   --strict              refuse, rather than warn, when the program, script or --cwd does not exist
@@ -563,6 +584,30 @@ options:
                         look names up in this project (default: $NODUS_PROJECT, git repo name, or
                         'default')
   -s, --scope SCOPE     ... and in this scope, then the scopes around it
+```
+
+## nodus project
+
+```text
+usage: nodus project [-h] [--observe {normal,no-log,blind}] [--note NOTE] [--json]
+                     [{ls,show,set}] [PROJECT]
+
+  nodus project ls
+  nodus project show trial
+  nodus project set trial --observe blind     # adopt -p trial acts as --blind
+
+The setting is a floor: adopt is at least that strict, never less. Weakening it is a change of the setting, kept in its history, that affects only later adoptions. Adopting without -p into a project set to blind or no-log is refused.
+
+positional arguments:
+  {ls,show,set}
+  PROJECT
+
+options:
+  -h, --help            show this help message and exit
+  --observe {normal,no-log,blind}
+                        how adopt observes this project's processes at least
+  --note NOTE           why (kept in the setting's history)
+  --json
 ```
 
 ## nodus stats

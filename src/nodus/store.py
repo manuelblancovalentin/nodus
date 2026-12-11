@@ -32,6 +32,11 @@ from . import states as S
 from .util import append_jsonl, is_network_fs, read_json, read_jsonl, write_json_atomic
 
 SCHEMA = 1
+# Job formats: what a job's spec needs from the admission pass that starts it. A job records the
+# lowest format that describes it, so older versions keep running everything they can:
+#   1  everything up to 0.2.0a4
+#   2  "limits" (0.2.0a5): an older version would start the job without them, so it holds it instead
+JOB_SCHEMA = 2
 
 
 class ObservedDependencyError(ValueError):
@@ -287,7 +292,8 @@ class Store:
                     "(observation is kept apart from execution)")
         with self.lock():
             jid = self._alloc_id()
-            spec = dict(spec, id=jid, created=spec.get("created") or time.time(), schema=SCHEMA)
+            spec = dict(spec, id=jid, created=spec.get("created") or time.time(),
+                        schema=2 if spec.get("limits") else SCHEMA)
             d = self.job_dir(jid)
             write_json_atomic(os.path.join(d, "public.json"), {  # what the blinded view may read
                 "opaque": "o-" + secrets.token_hex(5), "project": spec.get("project"),

@@ -38,7 +38,7 @@ from . import conditions as C
 from . import states as S
 
 _DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell", "priority", "slots",
-                 "needs", "within_window")
+                 "needs", "within_window", "cpu_limit", "memory_max", "cpus", "pin_cpus")
 _stack: contextvars.ContextVar[tuple] = contextvars.ContextVar("nodus_context", default=())
 _default_store = None
 
@@ -494,7 +494,8 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
     ``nodus logs JOB --file 1`` reads it. It may not exist yet.
 
     Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
-    grace, tier, allow_daemons, env (extra variables), shell.
+    grace, tier, allow_daemons, env (extra variables), shell, and the limits cpu_limit ("40h"),
+    memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]).
     """
     from .jobspec import submit_command
 
@@ -510,6 +511,8 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
         priority=opts.get("priority", 0), slots=opts.get("slots", 1), needs=opts.get("needs"),
         within_window=bool(opts.get("within_window", False)),
         also_log=[also_log] if isinstance(also_log, str) else list(also_log or ()),
+        cpu_limit=opts.get("cpu_limit"), memory_max=opts.get("memory_max"), cpus=opts.get("cpus"),
+        pin_cpus=opts.get("pin_cpus"),
     )
     return Job(jid, ctx.store)
 
@@ -690,6 +693,21 @@ def set_slots(n: int | None, *, project: str | None = None) -> dict[str, int]:
     out = SL.set_limit(ctx.store, n, project)
     tick(ctx.store)
     return out
+
+
+def set_project(name: str, *, observe: str, note: str | None = None) -> dict:
+    """Set how ``adopt`` observes *name*'s processes at least: "normal", "no-log" or "blind".
+    A floor: adoption is never less strict. Returns the project's settings, with their history."""
+    from . import projects as P
+
+    return P.set_observe(current().store, name, observe, note)
+
+
+def project_settings() -> dict[str, dict]:
+    """Every project's settings ({project: {"observe": ..., "history": [...]}})."""
+    from . import projects as P
+
+    return P.settings(current().store)
 
 
 def slots() -> list[dict]:

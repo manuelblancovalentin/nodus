@@ -196,6 +196,14 @@ def report(f: dict) -> tuple[list[str], int]:
         if missing and f["tier"] == L.TIER_SYSTEMD:
             add(warn, f"controllers not delegated to your user manager: {', '.join(sorted(missing))} "
                       "(limits on those resources will not work; accounting of CPU still does)")
+    deleg = set(f["delegated_controllers"] or []) if f["tier"] == L.TIER_SYSTEMD else set()
+    can = ["--cpu-limit", "--pin-cpus"] + (["--memory-max"] if "memory" in deleg else []) + \
+          (["--cpus"] if "cpu" in deleg else [])
+    cannot = [x for x in ("--memory-max", "--cpus") if x not in can]
+    add(info, f"submit limits enforced here: {', '.join(can)}"
+        + (f"; not {', '.join(cannot)} (they need the systemd tier and its "
+           f"{' and '.join(c for c, o in (('memory', '--memory-max'), ('cpu', '--cpus')) if o in cannot)} controller)"
+           if cannot else ""))
     if not f["pidfd"]:  # nodus works without it: not a warning
         add(info, f"no pidfd: {f['pidfd_missing']}. nodus works without it: signals are checked against "
                   "start times, and watchers poll for a process's exit instead of being woken")

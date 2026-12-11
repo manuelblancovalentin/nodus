@@ -14,7 +14,20 @@ from dataclasses import dataclass, field
 
 from . import _shim as proc
 from . import states as S
-from .util import read_json
+from .util import fmt_duration, fmt_size, read_json
+
+
+def _dur(s) -> str:
+    return fmt_duration(s) if isinstance(s, (int, float)) else "?"
+
+
+def _size(n) -> str:
+    return fmt_size(n) if n is not None else "?"
+
+
+def _oom_note(ex: dict) -> list[str]:
+    n = (ex.get("limits") or {}).get("oom_kills") or (ex.get("cgroup") or {}).get("oom_kills")
+    return [f"the kernel's OOM killer killed {n} process{'es' if n != 1 else ''} in its tree"] if n else []
 
 START_GRACE_S = 30.0  # how long an attempt may stay without shim.json before we judge it
 
@@ -106,14 +119,23 @@ def _from_exit(ex: dict, cancel_requested: bool) -> Verdict:
         return Verdict(S.FAILED_TO_START, [f"exec failed: {ex.get('error')}"], "exec_failed", ex)
     if term == "time_limit":
         return Verdict(S.TIMED_OUT, [f"time limit reached; {outcome}"], "time_limit", ex)
+    lim = ex.get("limits") or {}
+    if term == "cpu_limit":
+        used = f" ({_dur(lim['cpu_used_s'])} used)" if lim.get("cpu_used_s") is not None else ""
+        return Verdict(S.TIMED_OUT, [f"CPU-time limit {_dur(lim.get('cpu_limit'))} reached{used}; {outcome}"],
+                       "cpu_limit", ex)
+    if term == "memory_limit":
+        n = lim.get("oom_kills") or 0
+        return Verdict(S.FAILED, [f"killed by the memory limit ({_size(lim.get('memory_max'))}; {n} OOM kill"
+                                  f"{'s' if n != 1 else ''} in its tree); {outcome}"], "memory_limit", ex)
     if cancel_requested:
         return Verdict(S.CANCELLED, [f"cancelled by user; {outcome}"], "cancelled", ex)
     if term == "stop_signal":
         why = f"stopped from outside nodus ({ex.get('stop_signal')}); {outcome}"
         return Verdict(S.FAILED, [why], "stopped_externally", ex)
     if code == 0 and sig is None:
-        return Verdict(S.SUCCEEDED, [outcome], "exit", ex)
-    return Verdict(S.FAILED, [outcome], "exit", ex)
+        return Verdict(S.SUCCEEDED, [outcome] + _oom_note(ex), "exit", ex)
+    return Verdict(S.FAILED, [outcome] + _oom_note(ex), "exit", ex)
 
 
 def attempt_state(adir: str, cancel_requested: bool = False, now: float | None = None) -> Verdict:

@@ -85,6 +85,24 @@ only what observation needs:
 
 Keep the paths you give out of sensitive directories: they are recorded.
 
+### A project's default: `nodus project set`
+
+`nodus project set PROJECT --observe blind` (or `no-log`) makes that the floor for every `adopt`
+into the project, so nobody has to remember the flag:
+- `adopt -p PROJECT PID` acts as `--blind` (or `--no-log`). A stricter flag still works; `--log`,
+  and log-reading progress on a no-log project, are refused, naming the setting.
+- Adopting without `-p` into such a project is refused. A blind record is never inferred from a
+  process's directory.
+- A job adopted before the project became blind cannot take a blind attempt: adopt into a new job.
+- Weakening the setting (`--observe normal`) is a change kept in its history (`nodus project show
+  PROJECT`), and affects only later adoptions.
+- `adopt --dry-run` names the setting it applied.
+
+The setting lives in the store (`projects.json`). **nodus 0.2.0a4 and earlier ignore it**, so on a
+store shared with an older nodus, an `adopt` by that version records everything. Upgrade every
+nodus that writes to the store before relying on it. From 0.2.0a5, each attempt records the nodus
+version that started it (`intent.json`), so such adoptions can be found afterwards.
+
 ## Checked by tests
 
 `tests/test_confidentiality.py` and `tests/test_no_log.py` put synthetic markers in a process's

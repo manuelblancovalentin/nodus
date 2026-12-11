@@ -357,10 +357,31 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
     if not info["argv"]:
         raise AdoptError(f"process {pid} has no command line (a kernel thread or a zombie)")
     cwd = info["cwd"] or "/"
+    from . import projects as P
+
+    def floor(proj: str, explicit: bool) -> None:
+        """Apply *proj*'s observe setting (a floor): at least that strict, never less."""
+        nonlocal blind, no_log, setting
+        level = P.observe_floor(store, proj)
+        if level == "normal":
+            return
+        setting = f"{level} (project {proj}'s setting; nodus project show {proj})"
+        if not explicit:
+            raise AdoptError(f"project {proj!r} is observed {level} by default: pass -p {proj} to adopt into it "
+                             "(a blind or no-log record is never inferred from a process's directory)")
+        if log is not None:
+            raise AdoptError(f"project {proj!r} is observed {level} by default (nodus project show {proj}): "
+                             "it never records a log, so --log contradicts it")
+        no_log = True
+        blind = blind or level == "blind"
+
+    setting = None
     if job is None:
         if blind and not project:
             raise AdoptError("--blind needs an explicit project (-p): the default comes from the process's directory")
+        explicit = project is not None
         project = check_project(project or default_project(cwd))
+        floor(project, explicit)
         if external_id is not None:
             job = find_external(store, project, str(external_id))
     owner = managed(store).get(pid)
@@ -370,6 +391,11 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
         spec = store.spec(job)
         if not spec.get("observed"):
             raise AdoptError(f"job {job} is not an observed job; only observed jobs take observed attempts")
+        if setting is None:  # --job: its project is known and explicit
+            floor(spec["project"], True)
+            if P.observe_floor(store, spec["project"]) == "blind" and not (spec.get("observe") or {}).get("blind"):
+                raise AdoptError(f"project {spec['project']!r} is now observed blind by default, but job {job} was not "
+                                 "adopted blind: its earlier attempts recorded their commands (adopt into a new job)")
         if external_id is not None and spec.get("external_id") not in (None, str(external_id)):
             raise AdoptError(f"job {job} has external id {spec['external_id']!r}, not {external_id!r}")
         cur = store.refresh(job, spec)
@@ -441,7 +467,7 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
                              tags=tags, when=None, tier=tier, env={}, slots=0)
         spec.update(observed=True, observe=obs, external_id=str(external_id) if external_id is not None else None)
     if dry_run:
-        return {"spec": spec, "attempt": record, "new_job": job is None}
+        return {"spec": spec, "attempt": record, "new_job": job is None, "setting": setting}
     with store.lock():
         if not proc.is_alive(pid, info["starttime"]):
             raise AdoptError(f"process {pid} ended while it was being registered")

@@ -171,7 +171,8 @@ def cmd_submit(args) -> int:
                                  grace=args.grace, tier=args.tier, allow_daemons=args.allow_daemons,
                                  cwd=args.cwd, scope=args.scope, priority=args.priority or 0,
                                  slots=args.slots, needs=args.needs, within_window=args.within_window,
-                                 also_log=args.also_log)
+                                 also_log=args.also_log, cpu_limit=args.cpu_limit, memory_max=args.memory_max,
+                                 cpus=args.cpus, pin_cpus=args.pin_cpus)
     except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     st = store.refresh(jid)
@@ -317,6 +318,22 @@ def _progress_cell(pg: dict, state: str) -> str:
 # --------------------------------------------------------------------------- show
 
 
+def _limits_view(spec: dict, st: dict, atts: list) -> dict | None:
+    """The job's limits with what it used: the spec's, the last attempt's record, the live CPU."""
+    lim = spec.get("limits")
+    if not lim:
+        return None
+    out = dict(lim)
+    ex = (atts[-1]["exit"] or {}) if atts else {}
+    used = (ex.get("limits") or {}).get("cpu_used_s")
+    out["cpu_used_s"] = used if used is not None else st.get("cpu_s")
+    if (ex.get("limits") or {}).get("oom_kills"):
+        out["oom_kills"] = ex["limits"]["oom_kills"]
+    if st.get("memory_peak_bytes"):
+        out["memory_peak_bytes"] = st["memory_peak_bytes"]
+    return out
+
+
 def _show_progress(store, jid: int, st: dict, p) -> None:
     from . import milestones as MS
 
@@ -389,6 +406,9 @@ def cmd_show(args) -> int:
             st = dict(st, waiting=S.wait_label(S.WAITING, q["queue"]), queue=q["queue"])
         from . import milestones as MS
         progress = MS.as_json(MS.summary(store, jid, st["state"]), st["state"], st.get("started"), time.time())
+        lv = _limits_view(spec, st, atts)
+        if lv:
+            st = dict(st, limits=lv)
         print(json.dumps(policy.redact({"spec": {k: v for k, v in spec.items() if k != "source"}, "status": st,
                                         "progress": progress, "attempts": atts, "events": store.events(jid)}),
                          default=str, indent=1))
@@ -467,6 +487,21 @@ def cmd_show(args) -> int:
           f"wall {_hours(st.get('wall_s_total'))}")
     for e in st.get("evidence", [])[:1] if hide else st.get("evidence", []):
         p(f"  evidence   {policy.HIDDEN if hide else e}")
+    lv = _limits_view(spec, st, atts)
+    if lv:
+        from .util import fmt_size
+        parts = []
+        if "cpu_limit" in lv:
+            parts.append(f"cpu {_hours(lv.get('cpu_used_s'))} of {fmt_duration(lv['cpu_limit'])}")
+        if "memory_max" in lv:
+            peak = lv.get("memory_peak_bytes")
+            parts.append(f"memory {fmt_size(lv['memory_max'])}" + (f" (peak {fmt_size(peak)})" if peak else ""))
+        if "cpus" in lv:
+            parts.append(f"cpus {lv['cpus']:g}")
+        if "pin_cpus" in lv:
+            from .jobspec import _cpu_ranges
+            parts.append(f"pinned {_cpu_ranges(lv['pin_cpus'])}")
+        p("  limits     " + "   ".join(parts))
     _show_progress(store, jid, st, p)
     if kind == "flow":
         p(f"  tasks      {st.get('tasks')}" + (f"   max_parallel {spec['max_parallel']}" if spec.get("max_parallel") else ""))
@@ -954,6 +989,7 @@ def cmd_adopt(args) -> int:
         where = (f"as {store.path(sp['project'], sp['scope'], sp['name'] or str(a['pid']))}" if res["new_job"]
                  else f"as the next attempt of {store.ref_of(sp['id'])}")
         print(f"would observe {a['pid']} {where}\n"
+              + (f"  observed: {res['setting']}\n" if res.get("setting") else "")
               + ("  command, directory: not recorded (--blind)\n" if a.get("blind")
                  else f"  command: {' '.join(a['argv'])}\n  in: {a['cwd']}\n")
               + f"  identity: host {a['hostname']}, boot {a['boot_id'][:8]}, pid {a['pid']}, start {a['starttime']}\n"
@@ -1261,6 +1297,51 @@ def cmd_watch(args) -> int:
     return tui.run(_store(args), project=args.project, interval=args.interval, active_only=args.active)
 
 
+def cmd_project(args) -> int:
+    from . import projects as P
+
+    store = _store(args)
+    if args.action == "set":
+        if not args.name or not args.observe:
+            return die("nodus project set PROJECT --observe {normal,no-log,blind} [--note TEXT]")
+        try:
+            cur = P.set_observe(store, args.name, args.observe, args.note)
+        except (ValueError, RuntimeError) as e:
+            return die(str(e))
+        if args.json:
+            print(json.dumps({"project": args.name.removeprefix("@"), **cur}))
+            return 0
+        print(f"project {args.name.removeprefix('@')}: adopt observes {cur['observe']} by default"
+              + ("" if cur["observe"] == "normal" else
+                 " (at least: a stricter flag still works; nothing on the command line weakens it)"))
+        if cur["observe"] != "normal":
+            print("  nodus 0.2.0a4 and earlier ignore this setting: upgrade every nodus that writes to this store",
+                  file=sys.stderr)
+        return 0
+    rows = P.settings(store)
+    if args.action == "show":
+        if not args.name:
+            return die("nodus project show PROJECT")
+        name = args.name.removeprefix("@")
+        cur = rows.get(name) or {"observe": "normal", "history": []}
+        if args.json:
+            print(json.dumps({"project": name, **cur}))
+            return 0
+        print(f"project {name}\n  observe    {cur.get('observe', 'normal')}" + ("" if rows.get(name) else " (default)"))
+        for h in cur.get("history") or []:
+            print(f"  {fmt_time(h['at'])}  set to {h['observe']}" + (f": {h['note']}" if h.get("note") else ""))
+        return 0
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    if not rows:
+        print("no project settings (every project: observe normal)", file=sys.stderr)
+        return 0
+    for name, cur in sorted(rows.items()):
+        print(f"{name:<24} observe {cur.get('observe', 'normal'):<8} since {fmt_time(cur.get('set_at'))}")
+    return 0
+
+
 def cmd_tick(args) -> int:
     from .scheduler import tick
     from .store import default_home
@@ -1322,6 +1403,17 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--tier", choices=["auto", "systemd", "detached"], help="isolation tier (default: auto)")
         sp.add_argument("--allow-daemons", action="store_true", help="do not kill processes the job leaves behind")
         sp.add_argument("--cwd", help="working directory (default: current)")
+        sp.add_argument("--cpu-limit", metavar="DUR",
+                        help="stop the job once its whole process tree has used DUR of CPU time (40h, 2 days, "
+                             "90min, 1-12:00:00); ends timed_out")
+        sp.add_argument("--memory-max", metavar="SIZE",
+                        help="memory limit for the whole tree (8G, 512M, 1.5T, 50%%; binary units); the kernel "
+                             "enforces it, so the job ends failed if it goes over. systemd tier only")
+        sp.add_argument("--cpus", metavar="N",
+                        help="at most N CPUs' worth of CPU time at any moment, for the whole tree (12, 0.5; up to the "
+                             "CPUs you may use). systemd tier only")
+        sp.add_argument("--pin-cpus", metavar="LIST",
+                        help="run the job and everything it starts only on these CPUs (0-7, 0,2,4-7, all)")
         sp.add_argument("--also-log", action="append", default=[], metavar="FILE",
                         help="another file the job writes its output to (a tool's own log; may not exist yet); "
                              "`nodus logs JOB --file 1` reads it. Repeatable")
@@ -1574,6 +1666,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--note")
     _ref_opts(sp)
     sp.set_defaults(func=cmd_resolve)
+
+    sp = sub.add_parser("project", help="per-project settings: how adopt observes a project by default",
+                        description="  nodus project ls\n  nodus project show trial\n"
+                        "  nodus project set trial --observe blind     # adopt -p trial acts as --blind\n\n"
+                        "The setting is a floor: adopt is at least that strict, never less. Weakening it is a change "
+                        "of the setting, kept in its history, that affects only later adoptions. Adopting without -p "
+                        "into a project set to blind or no-log is refused.",
+                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp.add_argument("action", nargs="?", choices=["ls", "show", "set"], default="ls")
+    sp.add_argument("name", nargs="?", metavar="PROJECT")
+    sp.add_argument("--observe", choices=["normal", "no-log", "blind"],
+                    help="how adopt observes this project's processes at least")
+    sp.add_argument("--note", help="why (kept in the setting's history)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_project)
 
     sp = sub.add_parser("stats", help="usage: jobs, CPU-hours and wall-hours")
     sp.add_argument("--by", choices=["project", "flow", "tag", "day", "state", "name"], default="project")

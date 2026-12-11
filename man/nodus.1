@@ -214,7 +214,34 @@ run the command line through
 .BI \-\-time\-limit " DUR"
 stop the job after
 .I DUR
-(90s, 15m, 2h, 1d).
+of wall time. Every duration option takes what a person writes: 90 (seconds), 90s, 15m, 90min,
+2h, 2 hours, 1.5h, 1h30m, 3d, 1 week, 01:30:00, 1\-12:00:00.
+.TP
+.BI \-\-cpu\-limit " DUR"
+stop the job once its whole process tree has used
+.I DUR
+of CPU time (40h is 40 core\-hours). Checked at most every minute, sooner as the budget runs out;
+the job then stops as for
+.B \-\-time\-limit
+and ends
+.BR timed_out .
+Both tiers; without systemd the figure is summed from /proc and approximate.
+.TP
+.BI \-\-memory\-max " SIZE"
+memory limit for the whole tree, swap included: 8G, 8GB, 8GiB, 512M, 1.5T, bytes, or 50% of the
+machine (multiples of 1024). The kernel enforces it; a job killed by it ends
+.B failed
+and says so. systemd tier only.
+.TP
+.BI \-\-cpus " N"
+at most
+.I N
+CPUs' worth of CPU time at any moment (12, 0.5), up to the CPUs you may use. systemd tier only.
+.TP
+.BI \-\-pin\-cpus " LIST"
+run the job and everything it starts only on these CPUs: 0\-7, 0,2,4\-7, all. Neither this nor
+.B \-\-cpus
+reserves CPUs for the job.
 .TP
 .BI \-\-grace " DUR"
 time between SIGTERM and SIGKILL (default 30s; a bare number is seconds).
@@ -536,6 +563,27 @@ Record what really happened to a
 or
 .B unknown
 job.
+.SS "project [ls|show|set] [PROJECT] [\-\-observe {normal,no\-log,blind}] [\-\-note TEXT] [\-\-json]"
+Per\-project settings, kept in the store's
+.BR projects.json .
+.B \-\-observe
+sets how
+.B adopt
+observes the project's processes at least:
+.B blind
+makes every
+.B adopt \-p PROJECT
+act as
+.BR \-\-blind ,
+.B no\-log
+as
+.BR \-\-no\-log .
+A stricter flag still works; nothing on the command line weakens the setting, and options that
+contradict it are refused. Adopting without
+.B \-p
+into such a project is refused. Weakening the setting is a change kept in its history, and affects
+only later adoptions. nodus 0.2.0a4 and earlier ignore it: upgrade every nodus that writes to the
+store.
 .SS "stats [\-\-by {project,flow,tag,day,state,name}] [\-p PROJECT] [\-\-since DUR] [\-\-json]"
 Jobs, attempts, CPU\-hours and wall\-hours: over every attempt, and for each job's latest attempt.
 Flows are counted through their tasks, never twice.
@@ -633,6 +681,10 @@ Task fields:
 .BR when ,
 .BR matrix ,
 .BR time_limit ,
+.BR cpu_limit ,
+.BR memory_max ,
+.BR cpus ,
+.BR pin_cpus ,
 .BR grace ,
 .BR cwd ,
 .BR env ,

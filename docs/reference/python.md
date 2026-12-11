@@ -221,7 +221,8 @@ Submit a command (list = argv, str = shell). Returns a :class:`Job`.
 ``nodus logs JOB --file 1`` reads it. It may not exist yet.
 
 Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
-grace, tier, allow_daemons, env (extra variables), shell.
+grace, tier, allow_daemons, env (extra variables), shell, and the limits cpu_limit ("40h"),
+memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]).
 
 ## `nodus.flow(spec, *, name: 'str | None' = None, project: 'str | None' = None, scope: 'str | None' = None, max_parallel: 'int | None' = None, tier: 'str | None' = None, cwd: 'str | None' = None, priority: 'int | None' = None) -> 'Job'`
 
@@ -295,6 +296,15 @@ Returns all limits ({'': store-wide, 'project': ...}).
 ## `nodus.slots() -> 'list[dict]'`
 
 Slot pools: [{'pool', 'label', 'limit', 'used', 'queued'}, ...].
+
+## `nodus.set_project(name: 'str', *, observe: 'str', note: 'str | None' = None) -> 'dict'`
+
+Set how ``adopt`` observes *name*'s processes at least: "normal", "no-log" or "blind".
+A floor: adoption is never less strict. Returns the project's settings, with their history.
+
+## `nodus.project_settings() -> 'dict[str, dict]'`
+
+Every project's settings ({project: {"observe": ..., "history": [...]}}).
 
 ## `nodus.add_resource(name: 'str', capacity: 'int | None' = None, *, devices=None, env: 'str | None' = None, windows=None, on_close: 'str | None' = None) -> 'dict'`
 

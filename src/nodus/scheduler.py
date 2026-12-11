@@ -190,11 +190,11 @@ def _newer_format(spec: dict) -> str | None:
     without those rules. (nodus 0.2.0a2 predates this check.)
     """
     from . import __version__
-    from .store import SCHEMA
+    from .store import JOB_SCHEMA
 
     fmt = spec.get("schema")
-    if isinstance(fmt, int) and fmt > SCHEMA:
-        return (f"{S.HELD_BY_NEWER} (job schema {fmt}); nodus {__version__} understands schema {SCHEMA} "
+    if isinstance(fmt, int) and fmt > JOB_SCHEMA:
+        return (f"{S.HELD_BY_NEWER} (job schema {fmt}); nodus {__version__} understands schema {JOB_SCHEMA} "
                 "and leaves it waiting for a version that does")
     return None
 

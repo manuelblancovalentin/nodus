@@ -159,8 +159,11 @@ For an administrator, it means:
     can start any waiting job, including one submitted with the new version, and the old
     version then supervises it.
   - From 0.2.0a3, a version never starts a job written with a newer job schema; it waits for a
-    version that understands it. 0.2.0a2 has no such guard; it, 0.2.0a3 and 0.2.0a4 write the same job
-    schema, so each may start the other's jobs.
+    version that understands it. 0.2.0a2 has no such guard. 0.2.0a2 to 0.2.0a5 write job schema 1,
+    so each may start the others' jobs, except that 0.2.0a5 writes schema 2 for a job with limits
+    (`--cpu-limit`, `--memory-max`, `--cpus`, `--pin-cpus`): 0.2.0a3 and 0.2.0a4 leave such a job
+    `held` instead of starting it without its limits. Retire 0.2.0a2 before submitting jobs with
+    limits, because it would start them without them.
   - Between versions with the same schema, either may start any waiting job.
 - **Observers** (watchers of adopted processes) continue from the old version until the process
   ends or the user runs `nodus unobserve`. They only read `/proc` and write the observation's

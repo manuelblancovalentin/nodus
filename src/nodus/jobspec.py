@@ -204,10 +204,13 @@ def deps_of(cond: str | None) -> list[dict]:
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
               env_overrides=None, git_cache=None, scope="", priority=0, slots=1, needs=None,
-              within_window=False, also_logs=None) -> dict:
+              within_window=False, also_logs=None, limits=None) -> dict:
     if name is not None and key is None:
         check_name(name)
     extra = {"also_logs": also_logs} if also_logs else {}  # absent when unused: older records stay alike
+    if limits:
+        check_tier_for_limits(limits, tier)
+        extra["limits"] = limits
     return extra | {
         "priority": check_int(priority, "priority"), "slots": check_int(slots, "slots", minimum=0),
         "needs": needs or {}, "within_window": bool(within_window),
@@ -233,6 +236,124 @@ def check_also_logs(paths, cwd: str) -> list[str]:
         if full not in out:
             out.append(full)
     return out
+
+
+def usable_cpus() -> list[int]:
+    """The CPUs this user may run on (the scheduler's affinity mask, not just the machine's count)."""
+    return sorted(os.sched_getaffinity(0))
+
+
+def parse_cpu_list(text, usable: list[int] | None = None) -> list[int]:
+    """taskset's list form: '0-7', '0,2,4-7', 'all' -> sorted CPU numbers, all of them usable."""
+    usable = usable_cpus() if usable is None else usable
+    if isinstance(text, (list, tuple)):
+        cpus = set()
+        for x in text:
+            if isinstance(x, bool) or not isinstance(x, int):
+                raise SubmitError(f"pin_cpus: {x!r} is not a CPU number")
+            cpus.add(x)
+    else:
+        t = str(text).strip().lower().replace(" ", "")
+        if t == "all":
+            return list(usable)
+        cpus = set()
+        for part in t.split(","):
+            m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+            if not m or (m.group(2) and int(m.group(2)) < int(m.group(1))):
+                raise SubmitError(f"--pin-cpus: invalid CPU list {text!r} (examples: 0-7, 0,2,4-7, all)")
+            cpus.update(range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    bad = sorted(cpus - set(usable))
+    if not cpus or bad:
+        raise SubmitError(f"--pin-cpus: CPU {', '.join(map(str, bad[:8])) or '?'} is not one you may use here; "
+                          f"usable: {_cpu_ranges(usable)}")
+    return sorted(cpus)
+
+
+def _cpu_ranges(cpus: list[int]) -> str:
+    out, i = [], 0
+    while i < len(cpus):
+        j = i
+        while j + 1 < len(cpus) and cpus[j + 1] == cpus[j] + 1:
+            j += 1
+        out.append(str(cpus[i]) if i == j else f"{cpus[i]}-{cpus[j]}")
+        i = j + 1
+    return ",".join(out)
+
+
+def check_limits(cpu_limit=None, memory_max=None, cpus=None, pin_cpus=None) -> dict:
+    """Resource limits of a job, validated: {"cpu_limit": seconds, "memory_max": bytes or "N%",
+    "cpus": count, "pin_cpus": [cpu, ...]}; only those given."""
+    from .util import parse_size
+
+    out: dict = {}
+    if cpu_limit is not None:
+        s = _duration(cpu_limit)
+        if s is None or s < 1:
+            raise SubmitError("--cpu-limit must be at least 1 second of CPU time")
+        out["cpu_limit"] = s
+    if memory_max is not None:
+        try:
+            m = parse_size(memory_max)
+        except ValueError as e:
+            raise SubmitError(f"--memory-max: {e}") from None
+        if isinstance(m, int):
+            total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+            if m < 1024 ** 2:
+                raise SubmitError("--memory-max must be at least 1M")
+            if m > total:
+                from .util import fmt_size
+                raise SubmitError(f"--memory-max {fmt_size(m)} is more than this machine has ({fmt_size(total)})")
+        out["memory_max"] = m
+    if cpus is not None:
+        try:
+            n = float(cpus)
+        except (TypeError, ValueError):
+            raise SubmitError(f"--cpus takes a number of CPUs (12, 0.5), not {cpus!r}; "
+                              "to choose which CPUs, use --pin-cpus 0-7") from None
+        usable = usable_cpus()
+        if not 0.01 <= n <= len(usable):
+            raise SubmitError(f"--cpus must be between 0.01 and {len(usable)} (the CPUs you may use here: "
+                              f"{_cpu_ranges(usable)})")
+        out["cpus"] = n
+    if pin_cpus is not None:
+        out["pin_cpus"] = parse_cpu_list(pin_cpus)
+    return out
+
+
+NEEDS_SYSTEMD = ("memory_max", "cpus")  # enforced by the job's cgroup; nothing to enforce them with otherwise
+
+
+def check_tier_for_limits(limits: dict, tier: str | None) -> None:
+    """Refuse limits the chosen tier cannot enforce (memory and CPU quota need the systemd tier)."""
+    need = [k for k in NEEDS_SYSTEMD if k in limits]
+    if not need:
+        return
+    from .launch import TIER_SYSTEMD, choose_tier
+    try:
+        chosen = choose_tier(tier)
+    except Exception as e:  # noqa: BLE001
+        raise SubmitError(str(e)) from None
+    if chosen != TIER_SYSTEMD:
+        names = " and ".join("--" + k.replace("_", "-") for k in need)
+        raise SubmitError(f"{names} need the systemd tier (a cgroup enforces them), and this job would run "
+                          f"detached ({'--tier detached' if tier == 'detached' else 'see nodus doctor'}); "
+                          "--cpu-limit and --pin-cpus work in both tiers")
+    if "memory_max" in limits and "memory" not in user_controllers():
+        raise SubmitError("--memory-max needs the memory controller, which your systemd user manager is not given "
+                          "here (nodus doctor)")
+    if "cpus" in limits and "cpu" not in user_controllers():
+        raise SubmitError("--cpus needs the cpu controller, which your systemd user manager is not given here "
+                          "(nodus doctor)")
+
+
+def user_controllers() -> set[str]:
+    """cgroup controllers delegated to this user's systemd manager (empty if unknown)."""
+    uid = os.getuid()
+    try:
+        with open(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers") as f:
+            return set(f.read().split())
+    except OSError:
+        return set()
 
 
 def check_int(v, what: str, minimum: int | None = None) -> int:
@@ -264,7 +385,8 @@ def _needs(store, needs, within_window, time_limit) -> dict:
 def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None, tags=(),
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
                    allow_daemons=False, env=None, scope=None, env_overrides=None, priority=0, slots=1,
-                   needs=None, within_window=False, also_log=()) -> int:
+                   needs=None, within_window=False, also_log=(), cpu_limit=None, memory_max=None, cpus=None,
+                   pin_cpus=None) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
     from . import policy
@@ -284,7 +406,8 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
                      name=name, tags=tags, when=cond, time_limit=_duration(time_limit),
                      grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env,
                      priority=priority, slots=slots, needs=_needs(store, needs, within_window, _duration(time_limit)),
-                     within_window=within_window, also_logs=check_also_logs(list(also_log), cwd))
+                     within_window=within_window, also_logs=check_also_logs(list(also_log), cwd),
+                     limits=check_limits(cpu_limit, memory_max, cpus, pin_cpus))
     jid = store.create_job(spec, env=env)
     for t in C.time_atoms(C.parse(cond)) if cond else []:
         if t.when > time.time():
@@ -350,7 +473,7 @@ def expand_tasks(data: dict) -> list[dict]:
     out, groups = [], {}
     allowed = {"name", "cmd", "after", "after_any", "after_fail", "when", "matrix", "cwd", "time_limit",
                "grace", "tags", "env", "tier", "allow_daemons", "shell", "priority", "slots", "needs",
-               "within_window", "also_log"}
+               "within_window", "also_log", "cpu_limit", "memory_max", "cpus", "pin_cpus"}
     for i, t in enumerate(data.get("task", data.get("tasks"))):
         if not isinstance(t, dict):
             raise SubmitError(f"task #{i + 1} must be a table")
@@ -481,7 +604,9 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
                              slots=t.get("slots", 1),
                              needs=_needs(store, t.get("needs"), t.get("within_window"), _duration(t.get("time_limit"))),
                              within_window=bool(t.get("within_window")),
-                             also_logs=check_also_logs(t.get("also_log"), tcwd))
+                             also_logs=check_also_logs(t.get("also_log"), tcwd),
+                             limits=check_limits(t.get("cpu_limit"), t.get("memory_max"), t.get("cpus"),
+                                                 t.get("pin_cpus")))
             spec["params"] = t.get("params") or {}
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
             for ta in C.time_atoms(parsed[key]) if key in parsed else []:

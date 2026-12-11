@@ -36,6 +36,7 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 | `store.py` | The directory layout, id and attempt allocation (claimed by `mkdir`), the event log, the SQLite index, job and flow status, and `reindex`. |
 | `conditions.py` | The condition language: parser, three-valued evaluation and explanations. |
 | `pools.py` | Slot pools: limits in `limits.json`, usage per pool, the `nodus slots` summary. |
+| `projects.py` | Per-project settings in `projects.json`: the observe floor (`normal`, `no-log`, `blind`) `adopt` applies. |
 | `milestones.py` | Progress: file format, incremental reader, folding into milestones, bars. |
 | `registry.py` | Named resources: `resources.json`, validation of `needs`, usage, device allocation. |
 | `windows.py` | Time windows: parsing, open/closed state and next change, in local time. Pure. |
@@ -51,16 +52,19 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 
 ```
 jobs/<id>/spec.json          immutable: argv, cwd, project, name, tags, condition, provenance,
-                             also_logs (other files the job writes output to; absent if none)
+                             also_logs (other files the job writes output to), limits
+                             (cpu_limit s, memory_max bytes or "N%", cpus, pin_cpus); absent if none
 jobs/<id>/env.json           0600; only while the job waits to launch (flows: one per flow)
 jobs/<id>/events.jsonl       cancel_requested, cancelled, dependency_failed, skipped, resolved,
                              rerun_requested, rerun_withdrawn
 jobs/<id>/attempts/<n>/
-  intent.json                written BEFORE anything starts: time, boot id, tier, unit name
+  intent.json                written BEFORE anything starts: time, boot id, tier, unit name,
+                             nodus_version (from 0.2.0a5)
   launch.json                what the shim must run
   launcher.json              tier B: shim pid + start time
   shim.json                  shim and job identities (pid, start time), cgroup, boot id
   exit.json                  exit code or signal, termination reason, rusage, cgroup cpu/memory
+                             and OOM kills, limits with the CPU used
   launch_error.json          the launcher could not start the shim
   output.log                 stdout + stderr, appended
 ```
@@ -138,6 +142,24 @@ repository's directory name has those replaced by `-`.
 Conditions are stored with the resolved ids (`ok(12)`), so a later job reusing a name never changes
 what an existing condition means. Inside a flow file, sibling task names take precedence over the
 store.
+
+## Resource limits
+
+A job's `limits` are enforced where they can be enforced exactly:
+- `memory_max` and `cpus`: the systemd unit (`MemoryMax=` with `MemorySwapMax=0`, `CPUQuota=`), so
+  the kernel enforces them for the whole cgroup. They need the systemd tier and the delegated
+  `memory`/`cpu` controllers; submit refuses them otherwise, and launch fails the attempt if the
+  tier is gone by then. `AllowedCPUs=` is not used: user managers are usually not given `cpuset`.
+- `pin_cpus`: `CPUAffinity=` on the unit, and `sched_setaffinity` in the child before exec (the
+  detached tier has no unit). Inherited by everything the job starts.
+- `cpu_limit`: the shim. It reads the tree's CPU (the cgroup's `usage_usec` minus its own, or
+  without systemd `RUSAGE_CHILDREN` plus each live descendant's own and reaped children's time
+  from `/proc`) on a `cpu_check` deadline of the timer it already has for `time_limit`: at
+  (limit − used) / CPUs available, between 1 s and 60 s. On reaching it, it stops the job as for a
+  time limit; termination `cpu_limit` → `timed_out`.
+- Under `memory_max`, the child gets `oom_score_adj` +500 so the kernel kills the job, not the
+  shim; `memory.events` gives the OOM kills, and a job that died after one has termination
+  `memory_limit` → `failed`. Without a limit, OOM kills are still recorded as evidence.
 
 ## Slot pools and priorities
 

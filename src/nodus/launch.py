@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 
+from . import __version__
 from . import _shim as proc
 from .util import read_json, write_json_atomic
 
@@ -78,6 +79,13 @@ def tick_command(home: str) -> list[str]:
 def _systemd_cmd(unit: str, adir: str, grace: float, spec: dict) -> list[str]:
     v = systemd_version() or 0
     props = ["KillMode=mixed", "OOMPolicy=continue", f"TimeoutStopSec={int(grace) + 15}"]
+    lim = spec.get("limits") or {}
+    if "memory_max" in lim:  # the whole tree, swap included: a job at its limit must not swap instead
+        props += [f"MemoryMax={lim['memory_max']}", "MemorySwapMax=0"]
+    if "cpus" in lim:
+        props.append(f"CPUQuota={round(lim['cpus'] * 100)}%")
+    if "pin_cpus" in lim:
+        props.append("CPUAffinity=" + " ".join(map(str, lim["pin_cpus"])))
     if v >= 250:
         props.append("ExitType=cgroup")  # the job survives a dying shim (running_unsupervised)
     if v >= 246:
@@ -131,6 +139,7 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
 
     write_json_atomic(os.path.join(adir, "intent.json"), {
         "t": time.time(), "boot_id": proc.boot_id(), "tier": tier, "unit": unit, "attempt": n,
+        "nodus_version": __version__,
         "origin": origin, "env_source": source, **({"observed": {k: adopt.get(k) for k in (
             "pid", "starttime", "boot_id", "hostname", "started_at")}} if adopt else {}), **({"rerun_requested_at": req["t"]} if req else {}),
         **({"alloc": alloc[0]} if alloc else {}),
@@ -140,6 +149,7 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
         "time_limit": spec.get("time_limit"), "allow_daemons": spec.get("allow_daemons", False),
         "tier": tier, "log": "output.log",
         "on_exit": None if adopt else tick_command(store.home),  # observation never admits anything
+        **({"limits": spec["limits"]} if spec.get("limits") and not adopt else {}),
         **({"adopt": adopt} if adopt else {}),
     })
     if not adopt:
@@ -150,6 +160,10 @@ def launch(store, job_id: int, spec: dict | None = None, env: dict | None = None
         pass
 
     try:
+        need = [k for k in ("memory_max", "cpus") if k in (spec.get("limits") or {})]
+        if need and tier != TIER_SYSTEMD and not adopt:  # it ran on systemd when submitted; not now
+            raise RuntimeError(" and ".join("--" + k.replace("_", "-") for k in need) + " need the systemd tier, "
+                               "which is not available now (nodus doctor)")
         if tier == TIER_SYSTEMD:
             child_env = dict(os.environ)
             child_env.setdefault("XDG_RUNTIME_DIR", runtime_dir())

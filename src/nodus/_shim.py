@@ -178,6 +178,21 @@ def read_cgroup_stats(cg: str | None) -> dict | None:
     return out
 
 
+def read_oom_kills(cg: str | None) -> int | None:
+    """How many processes the kernel's OOM killer killed in cgroup *cg* (memory.events), or None."""
+    if not cg:
+        return None
+    try:
+        with open("/sys/fs/cgroup" + cg + "/memory.events") as f:
+            for line in f:
+                k, _, v = line.partition(" ")
+                if k == "oom_kill":
+                    return int(v)
+    except (OSError, ValueError):
+        return None
+    return 0
+
+
 def read_json(path: str):
     try:
         with open(path) as f:
@@ -240,6 +255,7 @@ class Shim:
         self.stopping = False
         self.deadlines: dict[str, float] = {}
         self.killed_leftovers = 0
+        self.cpu_used: float | None = None
 
     # ---- timers (one SIGALRM multiplexes the time limit and the kill escalation)
     def _arm(self) -> None:
@@ -256,6 +272,8 @@ class Shim:
             del self.deadlines[k]
         if "time_limit" in due:
             self.request_stop("time_limit", None)
+        if "cpu_check" in due:
+            self._cpu_check()
         if "kill" in due:
             self.kill_tree(signal.SIGKILL)
         self._arm()
@@ -302,6 +320,64 @@ class Shim:
         self.deadlines["kill"] = time.monotonic() + self.grace
         self._arm()
 
+    # ---- resource limits (launch.json "limits": cpu_limit, memory_max, cpus, pin_cpus)
+    def tree_cpu(self) -> float:
+        """CPU seconds of the job's whole process tree so far, the supervisor's own left out.
+
+        systemd tier: the unit's cgroup (exact). Detached: the processes this supervisor reaped
+        (RUSAGE_CHILDREN), plus each live descendant's own and reaped children's time from /proc.
+        As a subreaper it gets orphans back, so each CPU-second counts once; a child whose parent
+        ignores SIGCHLD is missed."""
+        ru_s = resource.getrusage(resource.RUSAGE_SELF)
+        if self.launch.get("tier") == "systemd":
+            cg = read_cgroup_stats(own_cgroup())
+            if cg and "usage_usec" in cg:
+                return max(0.0, cg["usage_usec"] / 1e6 - (ru_s.ru_utime + ru_s.ru_stime))
+        ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+        total, tck = ru.ru_utime + ru.ru_stime, os.sysconf("SC_CLK_TCK")
+        for pid, _ in descendants(self.me):
+            try:
+                with open(f"/proc/{pid}/stat", "rb") as f:
+                    rest = f.read().rsplit(b")", 1)[1].split()
+                total += (int(rest[11]) + int(rest[12]) + int(rest[13]) + int(rest[14])) / tck
+            except (OSError, IndexError, ValueError):
+                pass
+        return total
+
+    def _cpu_check(self) -> None:
+        """Stop the job once its tree has used its CPU-time limit. The next check comes when the
+        limit could first be reached (what is left / the CPUs the job may use), between 1 s and 60 s."""
+        lim = (self.launch.get("limits") or {}).get("cpu_limit")
+        if not lim or self.stopping or self.child is None:
+            return
+        used = self.tree_cpu()
+        self.cpu_used = used
+        if used >= lim:
+            self.request_stop("cpu_limit", None)
+            return
+        limits = self.launch.get("limits") or {}
+        n = limits.get("cpus") or len(limits.get("pin_cpus") or []) or len(os.sched_getaffinity(0)) or 1
+        self.deadlines["cpu_check"] = time.monotonic() + min(60.0, max(1.0, (lim - used) / n))
+
+    def _preexec(self):
+        """Run in the child before exec: pinning (the detached tier has no unit to do it), and a
+        raised oom_score_adj under a memory limit, so the kernel picks the job, not its supervisor
+        (raising needs no privilege)."""
+        limits = self.launch.get("limits") or {}
+        if not limits.get("pin_cpus") and "memory_max" not in limits:
+            return None
+
+        def pre():
+            if limits.get("pin_cpus"):
+                os.sched_setaffinity(0, limits["pin_cpus"])
+            if "memory_max" in limits:
+                try:
+                    with open("/proc/self/oom_score_adj", "w") as f:
+                        f.write("500")
+                except OSError:
+                    pass
+        return pre
+
     # ---- main
     def run(self) -> int:
         subreaper = _set_subreaper()
@@ -330,11 +406,12 @@ class Shim:
                 stderr=log_fd,
                 start_new_session=True,
                 close_fds=True,
+                preexec_fn=self._preexec(),
             )
-        except OSError as e:
+        except (OSError, subprocess.SubprocessError) as e:
             os.close(log_fd)
             _unlink(env_path)
-            msg = f"nodus: cannot execute {self.launch['argv'][0]!r}: {e.strerror}\n"
+            msg = f"nodus: cannot execute {self.launch['argv'][0]!r}: {getattr(e, 'strerror', None) or e}\n"
             _append(log_path, msg)
             write_json_atomic(
                 os.path.join(self.adir, "exit.json"),
@@ -371,6 +448,9 @@ class Shim:
         if self.launch.get("time_limit"):
             self.deadlines["time_limit"] = t0 + float(self.launch["time_limit"])
             self._arm()
+        if (self.launch.get("limits") or {}).get("cpu_limit"):
+            self._cpu_check()
+            self._arm()
         if self.stopping:  # a stop arrived while we were spawning
             self.stopping = False
             self.request_stop(self.termination, self.stop_signal)
@@ -402,6 +482,19 @@ class Shim:
         ru_s = resource.getrusage(resource.RUSAGE_SELF)
         code, sig = _decode(main_status) if main_status is not None else (None, None)
         cg = read_cgroup_stats(own_cgroup()) if self.launch.get("tier") == "systemd" else None
+        limits = dict(self.launch.get("limits") or {})
+        oom = read_oom_kills(own_cgroup()) if cg is not None else None
+        if cg is not None and oom:
+            cg["oom_kills"] = oom  # with or without a limit: the box itself may have run out
+        if limits:
+            if "cpu_limit" in limits:
+                limits["cpu_used_s"] = round(self.tree_cpu(), 3)
+            if oom:
+                limits["oom_kills"] = oom
+                # the limit killed it: the main process died of SIGKILL or failed after a kill in its tree
+                if "memory_max" in limits and self.termination == "exit" and main_status is not None \
+                        and (_decode(main_status)[1] == signal.SIGKILL or _decode(main_status)[0] not in (0, None)):
+                    self.termination = "memory_limit"
         if cg is not None:
             cg["shim_cpu_s"] = ru_s.ru_utime + ru_s.ru_stime
             if "usage_usec" in cg:
@@ -436,6 +529,7 @@ class Shim:
                     "maxrss_kb": ru_c.ru_maxrss,
                 },
                 "cgroup": cg,
+                **({"limits": limits} if limits else {}),
                 "leftovers_killed": self.killed_leftovers,
                 "allow_daemons": self.allow_daemons,
             },

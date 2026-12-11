@@ -1,6 +1,6 @@
 ---
 name: nodus-scheduling
-description: Run nodus jobs considerately on a shared Linux server — slots and priorities, queued and held jobs, named resources such as GPUs, submit options (time limits, tags, dependencies), the job's environment, reporting progress from inside a job, and read-only or blinded viewing. Use with nodus-jobs when jobs wait, compete for resources, report progress, or must be watched without seeing results.
+description: Run nodus jobs considerately on a shared Linux server — slots and priorities, queued and held jobs, named resources such as GPUs, submit options (time, CPU and memory limits, tags, dependencies), the job's environment, reporting progress from inside a job, and read-only or blinded viewing. Use with nodus-jobs when jobs wait, compete for resources, report progress, or must be watched without seeing results.
 ---
 
 # Scheduling nodus jobs on a shared server
@@ -33,6 +33,10 @@ nodus submit -n report --after train -- python report.py
   the job gets free ids in e.g. `CUDA_VISIBLE_DEVICES`; don't set that variable yourself.
 - `-P N` (priority), `--slots N` (weight; 0 never waits), `--time-limit 2h`, `--grace 1m`,
   `--cwd DIR`, `-t TAG` (repeatable), `-s SCOPE` (namespace inside the project), `--wait`.
+- Limits for the whole process tree: `--cpu-limit 40h` (CPU time; ends `timed_out`),
+  `--memory-max 8G`, `--cpus 12` (a count) and `--pin-cpus 0-11` (which CPUs). Memory and
+  `--cpus` need the systemd tier; `nodus doctor` lists what works. Durations may be `90min`,
+  `2 hours`, `1-12:00:00`.
 - `--also-log FILE`: a tool that writes its useful output to its own file (Vivado, simulators);
   read it with `nodus logs JOB --file 1`. It may not exist yet.
 - `submit` warns when the program, script or `--cwd` does not exist yet; `--strict` refuses.

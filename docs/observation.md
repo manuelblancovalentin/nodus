@@ -95,7 +95,9 @@ and progress-only modes.
   numbers from the progress file (no step names or messages). Kept: the identity, times, usage,
   the names and tags you give, the paths of the files you give, and the outcome.
 
-Both stick to the job's later attempts. Neither hides anything from your own account, which can
+Both stick to the job's later attempts. A project can make either the default for every `adopt`
+into it (`nodus project set PROJECT --observe blind`; see
+[confidentiality.md](confidentiality.md)). Neither hides anything from your own account, which can
 read `/proc` and the process's files directly: see [confidentiality.md](confidentiality.md).
 
 ## Cost

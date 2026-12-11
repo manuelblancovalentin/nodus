@@ -40,6 +40,10 @@
 
 `nodus progress {{3/10}} --step {{train}}`
 
+- Submit with a CPU-time budget for the whole process tree and a memory limit:
+
+`nodus submit -n {{name}} --cpu-limit {{40h}} --memory-max {{8G}} -- {{command}}`
+
 - Submit a tool that writes its own log file, then read that file:
 
 `nodus submit -n {{name}} --also-log {{out/tool.log}} -- {{command}}`

@@ -14,9 +14,9 @@ evidence for it, and `nodus show JOB` prints that evidence.
 | `stopping` | a stop was requested and is in progress | a cancellation event |
 | `running_unsupervised` | the supervisor died, but the job's processes are alive | its processes, verified by start time |
 | `succeeded` | exited with code 0 | the exit record written by its supervisor |
-| `failed` | exited non-zero, or was killed by a signal | the exit record |
+| `failed` | exited non-zero, or was killed by a signal; by its `--memory-max`, termination `memory_limit` | the exit record (and the cgroup's OOM kills) |
 | `cancelled` | stopped at a user's request | a cancellation event and the exit record |
-| `timed_out` | stopped by its `--time-limit` | the exit record |
+| `timed_out` | stopped by its `--time-limit`, or by its `--cpu-limit` (termination `cpu_limit`) | the exit record |
 | `failed_to_start` | the command could not be executed | the supervisor's error record |
 | `lost` | its processes are gone and there is no exit record (reboot, killed supervisor) | no processes, no exit record, and a boot id that changed or a supervisor that died |
 | `unknown` | nodus cannot establish what happened, for example an observed process that ended | the evidence lines say what is missing |
