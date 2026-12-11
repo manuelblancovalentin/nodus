@@ -154,6 +154,7 @@ def test_cli_resource_commands_and_rerun(home, tmp_path):
     assert run_cli("wait", "@c/g", home=home).returncode == 0
     assert run_cli("logs", "@c/g", home=home).stdout.strip() == "a,b"
     assert "gpu=2 (devices a,b)" in run_cli("show", "@c/g", home=home).stdout
+    assert "count your own jobs only" in run_cli("resource", home=home).stdout  # not shared between users
     run_cli("submit", "-p", "c", "-n", "hog", "--needs", "gpu", "--", "sleep", "20", home=home, check=True)
     st = Store(home)
     gid = st.resolve_ref("@c/g", None)[0]

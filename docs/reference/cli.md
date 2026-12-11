@@ -275,7 +275,8 @@ options:
 usage: nodus resource [-h] [--json] ACTION ...
 
 List resources, or define them. A job asks with --needs NAME[=N]; it starts only when every
-resource it needs has room and an open window.
+resource it needs has room and an open window. Resources belong to your store: their counts cover
+your own jobs only, not other users' on the same machine.
 
 positional arguments:
   ACTION

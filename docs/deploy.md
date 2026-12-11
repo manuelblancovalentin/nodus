@@ -128,7 +128,8 @@ The link points at the environment's own `bin/nodus`, so `nodus` behaves exactly
 `nodus-$V`. To roll back, run the same commands with the previous version's environment.
 
 pipx links a man page for the first suffixed version it installs, under the plain name
-`nodus.1`, and leaves it alone for later ones; the switch above takes it over.
+`nodus.1`, and leaves an existing link alone for later ones (it says so); the switch above takes
+it over.
 
 ## Shared files
 
@@ -183,8 +184,9 @@ pipx uninstall --global "nodus-$OLD"
 ```
 
 A version that is still the default, or that some user scripts call as `nodus-$OLD`, should stay.
-If it was the first version installed, pipx removes the `nodus.1` man page link with it: run the
-man page half of the switch again for the current default.
+pipx removes the `nodus.1` man page link only if it still points into the version being removed,
+so after a switch, removing the old version leaves the default's man page alone. pipx never
+touches `/usr/local/bin/nodus`: uninstalling the version it points to would leave it dangling.
 
 ## Without pipx 1.20
 

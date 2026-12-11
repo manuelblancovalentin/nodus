@@ -296,7 +296,9 @@ project vision                  4        4        3
 
 ## Resources: GPUs, licences, boards, and time windows
 
-Define what your jobs compete for, then ask for it with `--needs`:
+Define what your jobs compete for, then ask for it with `--needs`. Resources belong to your own
+store: the counts cover your jobs only, not other users' on the same machine (sharing them between
+users is future work).
 
 ```bash
 nodus resource add gpu --devices 0,1,2,3 --env CUDA_VISIBLE_DEVICES   # 4 GPUs, handed out by id

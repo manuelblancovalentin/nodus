@@ -382,8 +382,11 @@ def lock_name(version: str, py: str) -> str:
 def _toml():
     try:
         import tomllib
-    except ImportError:  # Python 3.10: the copy pip carries
-        from pip._vendor import tomli as tomllib
+    except ImportError:  # Python 3.10: tomli (a nodus dependency there), or the copy pip carries
+        try:
+            import tomli as tomllib
+        except ImportError:
+            from pip._vendor import tomli as tomllib
     return tomllib
 
 
@@ -524,7 +527,9 @@ def lock_smoke(lock: str, pipx: str, python: str) -> None:
         r = px("pin", "--global", f"{NAME}{suffix}")
         if r.returncode != 0:
             raise Refused(f"pipx pin failed: {r.stderr}")
-        venvs = os.listdir(os.path.join(d, "opt", "venvs"))
+        def envs():  # pipx keeps a .<name>.lock file beside each environment
+            return [v for v in os.listdir(os.path.join(d, "opt", "venvs")) if not v.startswith(".")]
+        venvs = envs()
         if len(venvs) != 1:
             raise Refused(f"expected one environment, found {venvs}")
         venv = os.path.join(d, "opt", "venvs", venvs[0])
@@ -548,7 +553,7 @@ def lock_smoke(lock: str, pipx: str, python: str) -> None:
         r = px("install", "--global", "--python", python, "--suffix=-bad", "--lock", bad, f"{NAME}=={version}")
         if r.returncode == 0:
             raise Refused(f"a lock with a wrong hash for {dep} was installed")
-        if len(os.listdir(os.path.join(d, "opt", "venvs"))) != 1:
+        if envs() != venvs:
             raise Refused("the refused install left an environment behind")
     print(f"  ok  {os.path.basename(lock)}: pipx --global --suffix --lock --pin works, {app.rsplit('/', 1)[1]} runs "
           f"{version}, man/tldr/skills present; a wrong hash for {dep} installs nothing")

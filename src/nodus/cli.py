@@ -706,6 +706,7 @@ def cmd_resource(args) -> int:
         if r["windows"]:
             det.append("windows: " + "; ".join(r["windows"]) + f" (on close: {r['on_close']})")
         print(f"{r['name']:<16}{r['capacity']:>9}{r['used']:>8}{r['queued']:>8}  {now_s:<30}  {'  '.join(det)}")
+    print("\nresources belong to your store: IN USE and QUEUED count your own jobs only, not other users'")
     return 0
 
 
@@ -1237,7 +1238,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("resource", help="named resources jobs can need: GPUs, licences, boards, with time windows",
                         description="List resources, or define them. A job asks with --needs NAME[=N]; it starts "
-                                    "only when every resource it needs has room and an open window.")
+                                    "only when every resource it needs has room and an open window. Resources belong "
+                                    "to your store: their counts cover your own jobs only, not other users' on the "
+                                    "same machine.")
     rsub = sp.add_subparsers(dest="action", metavar="ACTION")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_resource, action=None)

@@ -21,6 +21,8 @@ share a store, and rolling back to 0.2.0a2 needs no restore.
   and detail labels ran into their values (`succeeded7`).
 - **`adopt --scan` suggested an option that no longer exists** (`--success-if`). It now suggests
   `--completion-file`.
+- **`nodus resource` now says that its counts cover the caller's own jobs**: resources belong to
+  each user's store and are not shared between users.
 
 ### Running the right code
 
