@@ -54,25 +54,76 @@ def _store(args):
     return Store(args.home)
 
 
-def _resolve(store, values: list[str]) -> list[int]:
-    """Job references -> ids: 12, name, scope/name, flow/task, @project/scope/name, flow/task:0."""
-    from .jobspec import default_project
+def _resolve(store, values: list[str], args=None, anywhere: bool = False) -> list[int]:
+    """Job references -> ids: 12, name, scope/name, flow/task, @project/scope/name, flow/task:0.
 
-    project = default_project(os.getcwd())
+    Names are looked up in ``-p``/``-s`` when the command has them, else in the folder's default
+    project. With *anywhere* (commands that only read), a name not found there but unique in the
+    whole store means that job, with a note on stderr; never for commands that change a job."""
+    from .jobspec import check_scope, default_project
+    from .store import StoreError
+
+    given = getattr(args, "project", None)
+    project = (given or default_project(os.getcwd())).removeprefix("@")
+    scope = check_scope(getattr(args, "scope", None) or "") if getattr(args, "scope", None) else ""
     out: list[int] = []
     for v in values:
-        for i in store.resolve_ref(v, project):
+        try:
+            found = store.resolve_ref(v, project, scope)
+        except StoreError as e:
+            if not (anywhere and not given and str(e).startswith("no job named")):
+                raise
+            found = _anywhere(store, v, e)
+        for i in found:
             if i not in out:
                 out.append(i)
     return out
 
 
-def _one(store, value: str) -> int:
-    ids = _resolve(store, [value])
+def _anywhere(store, ref: str, err) -> list[int]:
+    """*ref* (a name, or scope/name) in any project, if it names jobs at only one place."""
+    ref = ref.strip()
+    if ref.startswith("@") or ":" in ref:
+        raise err
+    rows = store.db.execute("SELECT id, project, scope, name FROM jobs WHERE parent IS NULL AND name=? "
+                            "ORDER BY id DESC", (ref.split("/")[-1],)).fetchall()
+    places: dict[str, int] = {}
+    for r in rows:
+        path = store.path(r["project"], r["scope"], r["name"])
+        if path.endswith("/" + ref):
+            places.setdefault(path, r["id"])  # the latest at each place
+    if len(places) != 1:
+        if places:
+            raise ValueError(f"{err} (there are jobs named {ref!r} at {', '.join(sorted(places))}; name one)")
+        raise err
+    (path, jid), = places.items()
+    print(f"nodus: {ref!r} is {path} (job {jid}), the only job of that name", file=sys.stderr)
+    return [jid]
+
+
+def _one(store, value: str, args=None, anywhere: bool = False) -> int:
+    ids = _resolve(store, [value], args, anywhere)
     if len(ids) != 1:
         names = ", ".join(store.label(i) for i in ids[:6]) + (" ..." if len(ids) > 6 else "")
         raise ValueError(f"{value!r} matches {len(ids)} jobs ({names}); name one of them")
     return ids[0]
+
+
+def _duration(text: str) -> float:
+    """argparse type: 90, 90s, 15m, 2h, 1h30m, 1d (a bare number is seconds)."""
+    from .util import parse_duration
+
+    try:
+        return parse_duration(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _ref_opts(sp) -> None:
+    """-p/-s for commands that take jobs: where a job's name is looked up."""
+    sp.add_argument("-p", "--project", help="look names up in this project (default: $NODUS_PROJECT, git repo name, "
+                                            "or 'default')")
+    sp.add_argument("-s", "--scope", help="... and in this scope, then the scopes around it")
 
 
 def _one_line(cmd: str | None) -> str:
@@ -91,7 +142,7 @@ def _elapsed(row) -> float | None:
 
 def cmd_submit(args) -> int:
     from .api import exit_code_for, wait
-    from .jobspec import SubmitError, submit_command, submit_flow
+    from .jobspec import SubmitError, preflight, submit_command, submit_flow
 
     store = _store(args)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -107,20 +158,28 @@ def cmd_submit(args) -> int:
             if len(command) == 1 and not args.shell and any(c in command[0] for c in " |&;<>$`*?"):
                 return die(f"{command[0]!r} looks like a shell command line. Use --shell to run it "
                            "through /bin/sh, or pass the arguments separately")
+            problems = preflight(command, shell=args.shell, cwd=args.cwd)
+            for w in problems:
+                print(f"nodus: warning: {w}" + ("" if args.strict else " (submitting anyway; --strict refuses)"),
+                      file=sys.stderr)
+            if problems and args.strict:
+                return die("not submitted (--strict)")
             after = [("ok", a) for a in args.after] + [("done", a) for a in args.after_any] + \
                     [("failed", a) for a in args.after_fail]
             jid = submit_command(store, command, shell=args.shell, project=args.project, name=args.name,
                                  tags=args.tag, when=args.when, after=after, time_limit=args.time_limit,
                                  grace=args.grace, tier=args.tier, allow_daemons=args.allow_daemons,
                                  cwd=args.cwd, scope=args.scope, priority=args.priority or 0,
-                                 slots=args.slots, needs=args.needs, within_window=args.within_window)
+                                 slots=args.slots, needs=args.needs, within_window=args.within_window,
+                                 also_log=args.also_log)
     except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     st = store.refresh(jid)
     if args.json and not args.wait:
-        print(json.dumps({"id": jid, "state": st["state"]}))
+        print(json.dumps({"id": jid, "ref": store.ref_of(jid), "state": st["state"]}))
     elif not args.quiet:
-        pretty = f"job {jid} {paint(st['state'])}" + (f" ({st['tasks']} tasks)" if st.get("kind") == "flow" else "")
+        ref = store.ref_of(jid)
+        pretty = f"job {jid}" + (f" {ref}" if ref != str(jid) else "") + f" {paint(st['state'])}" + (f" ({st['tasks']} tasks)" if st.get("kind") == "flow" else "")
         if args.wait:
             print(pretty, file=sys.stderr)
         else:  # scripts get the bare id: A=$(nodus submit -- ...)
@@ -190,9 +249,13 @@ def cmd_ls(args) -> int:
     refresh_or_tick(store)
     rows = _rows(store, args)
     if args.json:
+        from . import milestones as MS
+        now = time.time()
         print(json.dumps(policy.redact([dict(r) | {"tags": json.loads(r["tags"]),
-                                                   "evidence": json.loads(r["evidence"] or "[]")} for r in rows]),
-                         default=str))
+                                                   "evidence": json.loads(r["evidence"] or "[]"),
+                                                   "progress": MS.as_json(MS.summary(store, r["id"], r["state"]),
+                                                                          r["state"], r["started"], now)}
+                                        for r in rows]), default=str))
         return 0
     if not rows:
         print("no jobs" + (" (use --all to include flow tasks)" if not args.all else ""), file=sys.stderr)
@@ -260,6 +323,24 @@ def _show_progress(store, jid: int, st: dict, p) -> None:
     pg = MS.summary(store, jid, st["state"])
     if not pg:
         return
+    if pg["milestones"] or pg["fraction"] is not None:
+        _show_bars(pg, st, p)
+    if pg.get("checks"):
+        p(f"  checks     {MS.checks_line(pg['checks'])}")
+        w = min(32, max(len(c["name"]) for c in pg["checks"]))
+        for c in pg["checks"]:
+            mark = MS.CHECK_MARK.get(c["result"], "?")
+            word = "" if c["result"] in MS.CHECK_MARK else f"  {c['result']}"
+            p(f"     {paint(_CHECK_STATE.get(c['result'], 'unknown'), mark)} {c['name'][:w]:<{w}}{word}"
+              + (f"  {c['message']}" if c.get("message") else ""))
+
+
+_CHECK_STATE = {"passed": S.SUCCEEDED, "failed": S.FAILED, "skipped": S.SKIPPED}
+
+
+def _show_bars(pg: dict, st: dict, p) -> None:
+    from . import milestones as MS
+
     color = _use_color()
     f = pg["fraction"]
     left = MS.eta(None, f, st.get("started"), time.time()) if st["state"] in S.LAUNCHED else None
@@ -292,7 +373,7 @@ def cmd_show(args) -> int:
     store = _store(args)
     refresh_or_tick(store)
     try:
-        jid = _one(store, args.id)
+        jid = _one(store, args.id, args, anywhere=True)
         spec = store.spec(jid)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
@@ -306,8 +387,11 @@ def cmd_show(args) -> int:
         q = store.db.execute("SELECT queue FROM jobs WHERE id=?", (jid,)).fetchone()
         if q and q["queue"] and st.get("state") == S.WAITING:  # why it is not starting, as the text says
             st = dict(st, waiting=S.wait_label(S.WAITING, q["queue"]), queue=q["queue"])
+        from . import milestones as MS
+        progress = MS.as_json(MS.summary(store, jid, st["state"]), st["state"], st.get("started"), time.time())
         print(json.dumps(policy.redact({"spec": {k: v for k, v in spec.items() if k != "source"}, "status": st,
-                                        "attempts": atts, "events": store.events(jid)}), default=str, indent=1))
+                                        "progress": progress, "attempts": atts, "events": store.events(jid)}),
+                         default=str, indent=1))
         return 0
     p = print
     kind = "flow" if spec.get("kind") == "flow" else "job"
@@ -342,7 +426,8 @@ def cmd_show(args) -> int:
 
         soon = MS.start_eta(store, jid, time.time())
         if soon:
-            p(f"  expected   can start in ~{fmt_duration(soon)} (when what it waits on ends, from their progress)")
+            p(f"  expected   can start in ~{fmt_duration(soon)} (rough: a straight line through the progress of what it "
+              "waits on)")
     if spec.get("observed"):
         from .adoption import observation
 
@@ -422,6 +507,9 @@ def cmd_show(args) -> int:
     elif atts:
         p(f"  log        {policy.HIDDEN if hide else os.path.join(atts[-1]['dir'], 'output.log')}"
           + ("  (not shown: no-logs mode)" if _no_logs() and not hide else ""))
+    for i, x in enumerate(spec.get("also_logs") or [], 1):
+        p(f"  {'also logs' if i == 1 else '':<10} " + (policy.HIDDEN if hide else
+          f"--file {i}: {x}" + ("" if os.path.exists(x) else "  (not written yet)")))
     return 0
 
 
@@ -528,7 +616,7 @@ def cmd_tree(args) -> int:
     store = _store(args)
     refresh_or_tick(store)
     try:
-        jid = _one(store, args.id)
+        jid = _one(store, args.id, args, anywhere=True)
         spec = store.spec(jid)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
@@ -554,21 +642,62 @@ def cmd_logs(args) -> int:
     policy.guard_logs()
     store = _store(args)
     try:
-        jid = _one(store, args.id)
+        jid = _one(store, args.id, args, anywhere=True)
         spec = store.spec(jid)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     if spec.get("kind") == "flow":
         return die("a flow has no log of its own; use `nodus tree` and `nodus logs <task id>`")
+    extra = spec.get("also_logs") or []
+    if args.file is not None:
+        pick = [p for i, p in enumerate(extra, 1) if args.file in (str(i), p, os.path.basename(p))]
+        if len(pick) != 1:
+            listed = "; ".join(f"{i}: {p}" for i, p in enumerate(extra, 1)) or "none (submit --also-log FILE)"
+            return die(f"job {jid} has no other log {args.file!r}. Its other logs: {listed}")
+        return _print_log(store, jid, spec, pick[0], args, n=None)
     atts = store.attempts(jid)
     if not atts:
         return die(f"job {jid} has not started yet", 1)
     n = args.attempt or atts[-1]
     path = os.path.join(store.attempt_dir(jid, n), "output.log")
+    if not args.all:
+        rc = _print_log(store, jid, spec, path, args, n)
+        if extra and not args.follow and not args.quiet:
+            print("nodus: other logs of this job: " + "; ".join(f"--file {i}: {_short_path(p)}"
+                                                                for i, p in enumerate(extra, 1)), file=sys.stderr)
+        return rc
+    rc = 0
+    for title, p, att in [("output", path, n)] + [(f"--file {i}", x, None) for i, x in enumerate(extra, 1)]:
+        print(f"==> {title}: {_short_path(p)} <==", flush=True)
+        rc = max(rc, _print_log(store, jid, spec, p, args, att, follow=False))
+    return rc
+
+
+def _print_log(store, jid: int, spec: dict, path: str, args, n: int | None, follow: bool | None = None) -> int:
+    """Print *path* (last args.lines lines, or all), then follow it while the job (attempt *n*, or any
+    when None) is active. A file that is not there yet is waited for when following."""
+    follow = args.follow if follow is None else follow
     try:
         f = open(path, "rb")
     except FileNotFoundError:
-        return die(f"no log yet for job {jid} attempt {n}", 1)
+        if not follow:
+            what = f"no log yet for job {jid} attempt {n}" if n else f"{_short_path(path)} does not exist (yet)"
+            return die(what, 1)
+        try:
+            while True:  # a tool's own log appears once the tool starts
+                if store.refresh(jid, spec)["state"] not in S.ACTIVE:
+                    if os.path.exists(path):
+                        f = open(path, "rb")
+                        break
+                    return die(f"{_short_path(path)} was never written", 1)
+                time.sleep(0.5)
+                try:
+                    f = open(path, "rb")
+                    break
+                except FileNotFoundError:
+                    continue
+        except KeyboardInterrupt:
+            return 130
     out = sys.stdout.buffer
     with f:
         if args.lines is not None:
@@ -586,7 +715,7 @@ def cmd_logs(args) -> int:
             while chunk := f.read(1 << 20):
                 out.write(chunk)
         out.flush()
-        if not args.follow:
+        if not follow:
             return 0
         try:
             while True:
@@ -596,7 +725,7 @@ def cmd_logs(args) -> int:
                     out.flush()
                     continue
                 st = store.refresh(jid, spec)
-                if st["state"] not in S.ACTIVE or st.get("attempt") != n:
+                if st["state"] not in S.ACTIVE or (n is not None and st.get("attempt") != n):
                     out.write(f.read())
                     out.flush()
                     return 0
@@ -613,7 +742,7 @@ def cmd_wait(args) -> int:
 
     store = _store(args)
     try:
-        ids = _resolve(store, args.ids)
+        ids = _resolve(store, args.ids, args, anywhere=True)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
 
@@ -638,7 +767,7 @@ def cmd_cancel(args) -> int:
 
     store = _store(args)
     try:
-        ids = _resolve(store, args.ids)
+        ids = _resolve(store, args.ids, args)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     for jid, msg in cancel(ids, store):
@@ -740,6 +869,13 @@ def cmd_progress(args) -> int:
         path = os.path.join(store.attempt_dir(jid, atts[-1]), MS.FILE)
     elif not os.environ.get(MS.ENV):
         return die("not inside a nodus job ($NODUS_PROGRESS is not set); use --job JOB to report for one")
+    if (args.check is None) != (args.result is None):
+        return die("--check NAME and --result RESULT go together (nodus progress --check case1 --result pass)")
+    if args.check is not None:
+        if args.value is not None or args.step or args.steps:
+            return die("a check is reported on its own: --check NAME --result RESULT [-m MESSAGE]")
+        MS.write(path, {"check": args.check, "result": args.result, "message": args.message})
+        return 0
     if args.steps:
         MS.write(path, {"steps": args.steps})
     if args.value is not None:
@@ -807,7 +943,7 @@ def cmd_adopt(args) -> int:
         res = A.adopt(store, args.pid, job=job, external_id=args.external_id, external_attempt=args.external_attempt,
                       project=args.project, scope=args.scope, name=args.name, tags=args.tag, completion=completion,
                       log=args.log, progress=progress, tier=args.tier, dry_run=args.dry_run, no_log=args.no_log,
-                      blind=args.blind)
+                      blind=args.blind, sample_every=args.sample_every)
     except (A.AdoptError, SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     if args.dry_run:
@@ -927,7 +1063,7 @@ def cmd_unobserve(args) -> int:
 
     store = _store(args)
     try:
-        ids = _resolve(store, args.ids)
+        ids = _resolve(store, args.ids, args)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     for jid, msg in unobserve(ids, store):
@@ -940,7 +1076,7 @@ def cmd_priority(args) -> int:
 
     store = _store(args)
     try:
-        ids = _resolve(store, args.ids)
+        ids = _resolve(store, args.ids, args)
         res = set_priority(ids, args.priority, store)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
@@ -954,7 +1090,7 @@ def cmd_archive(args) -> int:
 
     store = _store(args)
     try:
-        ids = _resolve(store, args.ids)
+        ids = _resolve(store, args.ids, args)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     for jid, msg in archive(ids, store, undo=args.undo):
@@ -980,7 +1116,7 @@ def cmd_rerun(args) -> int:
 
     store = _store(args)
     try:
-        jid = _one(store, args.id)
+        jid = _one(store, args.id, args)
         st = rerun(jid, store, ignore_condition=args.ignore_condition)
         _warn_rerun_env(store, jid)
     except Exception as e:  # noqa: BLE001
@@ -1000,7 +1136,7 @@ def cmd_resolve(args) -> int:
 
     try:
         store = _store(args)
-        st = resolve(_one(store, args.id), args.as_state, args.note or "", store)
+        st = resolve(_one(store, args.id, args), args.as_state, args.note or "", store)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     print(f"job {args.id} resolved as {paint(st['state'])} (recorded: {st.get('recorded_state')})")
@@ -1182,10 +1318,15 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--after-fail", action="append", default=[], metavar="JOB", help="start only if JOB fails")
         sp.add_argument("--shell", action="store_true", help="run the command line through /bin/sh -c")
         sp.add_argument("--time-limit", metavar="DUR", help="stop the job after DUR (90s, 15m, 2h, 1d)")
-        sp.add_argument("--grace", type=float, default=30.0, metavar="SEC", help="seconds between SIGTERM and SIGKILL (default 30)")
+        sp.add_argument("--grace", type=_duration, default=30.0, metavar="DUR", help="time between SIGTERM and SIGKILL (default 30s; 90, 2m)")
         sp.add_argument("--tier", choices=["auto", "systemd", "detached"], help="isolation tier (default: auto)")
         sp.add_argument("--allow-daemons", action="store_true", help="do not kill processes the job leaves behind")
         sp.add_argument("--cwd", help="working directory (default: current)")
+        sp.add_argument("--also-log", action="append", default=[], metavar="FILE",
+                        help="another file the job writes its output to (a tool's own log; may not exist yet); "
+                             "`nodus logs JOB --file 1` reads it. Repeatable")
+        sp.add_argument("--strict", action="store_true",
+                        help="refuse, rather than warn, when the program, script or --cwd does not exist yet")
         sp.add_argument("--max-parallel", type=int, help="flows: at most N tasks running at once")
         sp.add_argument("-P", "--priority", type=int, metavar="N",
                         help="admission order when slots are limited: higher first (default 0; flows: every task)")
@@ -1218,11 +1359,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("show", help="details, evidence and provenance of a job")
     sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("--json", action="store_true")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_show)
 
     sp = sub.add_parser("tree", help="dependency graph of a flow, or of the jobs connected to a job")
     sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("--no-conditions", action="store_true", help="do not print multi-dependency conditions")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_tree)
 
     sp = sub.add_parser("logs", help="print (or follow) a job's output")
@@ -1230,17 +1373,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-f", "--follow", action="store_true")
     sp.add_argument("-n", "--lines", type=int, metavar="N", help="only the last N lines")
     sp.add_argument("--attempt", type=int)
+    sp.add_argument("--file", metavar="N", help="another log of the job (submit --also-log): its number, name or path")
+    sp.add_argument("--all", action="store_true", help="the output, then each other log, with a header for each")
+    sp.add_argument("-q", "--quiet", action="store_true", help="don't mention the job's other logs")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_logs)
 
     sp = sub.add_parser("wait", help="wait for jobs; exit code of the first that did not succeed")
     sp.add_argument("ids", nargs="+", metavar="JOB")
-    sp.add_argument("--timeout", type=float)
+    sp.add_argument("--timeout", type=_duration, metavar="DUR", help="give up after DUR (90, 90s, 15m, 2h; a bare number is seconds)")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("-q", "--quiet", action="store_true")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_wait)
 
     sp = sub.add_parser("cancel", help="cancel jobs or flows (whole process tree)")
     sp.add_argument("ids", nargs="+", metavar="JOB")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_cancel)
 
     sp = sub.add_parser("slots", help="show or set how many jobs may run at once (store-wide or per project)",
@@ -1289,12 +1438,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("progress", help="report progress from inside a job (milestones optional)",
                         description="Examples, from a job's script:  nodus progress 0.42  |  nodus progress 3/10  "
                                     "|  nodus progress --steps prep train eval  |  nodus progress 5/20 --step train "
-                                    "-m 'epoch 5'.  Same as appending to $NODUS_PROGRESS, e.g. "
+                                    "-m 'epoch 5'  |  nodus progress --check case1 --result pass.  Same as appending to $NODUS_PROGRESS, e.g. "
                                     "echo 'train 5/20' >> \"$NODUS_PROGRESS\".")
     sp.add_argument("value", nargs="?", help="a fraction (0.42), a percentage (42%%) or counts (3/10)")
     sp.add_argument("-s", "--step", help="the milestone this is about; moving to another closes the current one")
     sp.add_argument("-m", "--message", help="a short note shown with the progress")
     sp.add_argument("--steps", nargs="+", metavar="NAME", help="declare the milestones up front, in order")
+    sp.add_argument("--check", metavar="NAME", help="record a named check (with --result), e.g. a test case")
+    sp.add_argument("--result", metavar="RESULT", help="the check's result: pass, fail, skip, or your own word")
     sp.add_argument("--job", metavar="JOB", help="report for this job instead of the one we are running in")
     sp.set_defaults(func=cmd_progress)
 
@@ -1334,6 +1485,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="where exit_code, status and attempt_id are in that record, e.g. status=result.state,"
                          "attempt_id=run.attempt (with attempt_id, a record for another attempt is ignored)")
     sp.add_argument("--log", metavar="FILE", help="the file it writes its output to (default: its stdout, if a file)")
+    sp.add_argument("--sample-every", type=_duration, metavar="DUR",
+                    help="time between samples of the process tree's CPU and memory (default 2s; 1s to 1h). "
+                         "Slower costs less on a run that lasts days, but CPU a process uses after its last sample "
+                         "is missed (short-lived children most). Kept for the job's later attempts")
     sp.add_argument("--blind", action="store_true",
                     help="record as little as possible: no command, directory, git details or log, and only numbers "
                          "from a progress source (implies --no-log; needs -p). Not protection from your own account: "
@@ -1386,16 +1541,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("unobserve", help="stop observing processes adopted with `nodus adopt` (they are not touched)")
     sp.add_argument("ids", nargs="+", metavar="JOB")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_unobserve)
 
     sp = sub.add_parser("priority", help="change the priority of waiting jobs (higher starts first)")
     sp.add_argument("priority", type=int, metavar="N")
     sp.add_argument("ids", nargs="+", metavar="JOB")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_priority)
 
     sp = sub.add_parser("archive", help="hide finished jobs from ls and watch (records are kept)")
     sp.add_argument("ids", nargs="+", metavar="JOB")
     sp.add_argument("--undo", action="store_true", help="unarchive")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_archive)
 
     sp = sub.add_parser("rerun", help="start a new attempt of a finished job (it waits for admission like a new job)",
@@ -1407,12 +1565,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--ignore-condition", action="store_true",
                     help="run it even though its condition can no longer be met (recorded)")
     sp.add_argument("--wait", action="store_true")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_rerun)
 
     sp = sub.add_parser("resolve", help="record what really happened to a lost/unknown job")
     sp.add_argument("id", metavar="JOB", help="id, name, scope/name, flow/task, @project/name")
     sp.add_argument("--as", dest="as_state", required=True, choices=sorted(S.RESOLVE_TARGETS))
     sp.add_argument("--note")
+    _ref_opts(sp)
     sp.set_defaults(func=cmd_resolve)
 
     sp = sub.add_parser("stats", help="usage: jobs, CPU-hours and wall-hours")

@@ -51,5 +51,6 @@ nodus unobserve @vision/train                       # stop watching; the process
   '...'`. It adds an auditable event; the recorded evidence is kept.
 
 Accounting is sampled every 2 s from `/proc` and marked partial: short processes can be missed.
+For a run that lasts days, `--sample-every 30s` costs less.
 Blinded projects (`nodus blinded`) and the read-only modes are described in
 [docs/observation.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/observation.md).

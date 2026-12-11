@@ -126,6 +126,59 @@ def command_argv(cmd, shell: bool) -> tuple[list[str], str]:
     return list(cmd), shlex.join(cmd)
 
 
+_INTERPRETERS = re.compile(r"(python[\d.]*|pypy[\d.]*|bash|sh|zsh|perl|ruby|Rscript|node|tclsh|vivado|julia)")
+
+
+def preflight(cmd, *, shell: bool = False, cwd: str | None = None, env: dict | None = None) -> list[str]:
+    """Problems that would only show when the job starts: a missing working directory, program or
+    script. Warnings, not refusals: an earlier job may create them. Read-only; runs nothing."""
+    import shutil
+
+    cwd = os.path.abspath(cwd or os.getcwd())
+    out = []
+    if not os.path.isdir(cwd):
+        out.append(f"the working directory {cwd} does not exist (yet)")
+    if isinstance(cmd, str) or shell:
+        text = cmd if isinstance(cmd, str) else " ".join(cmd)
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            return out
+        # only a plain command: a pipeline, assignment or shell keyword is not checked
+        if not words or any(c in text for c in "|;&$`(<>") or "=" in words[0]:
+            return out
+    else:
+        words = list(cmd)
+    if not words:
+        return out
+    prog = words[0]
+    path = (env or os.environ).get("PATH", os.defpath)
+    if "/" in prog:
+        full = prog if os.path.isabs(prog) else os.path.join(cwd, prog)
+        if not os.path.exists(full):
+            out.append(f"the program {prog} does not exist (yet)")
+        elif not os.access(full, os.X_OK) or os.path.isdir(full):
+            out.append(f"{prog} is not executable")
+        return out
+    if shell or isinstance(cmd, str):
+        import subprocess
+        if subprocess.run(["/bin/sh", "-c", 'command -v "$1" >/dev/null', "sh", prog],
+                          env={"PATH": path}, capture_output=True).returncode != 0:
+            out.append(f"the command {prog} is not found on the job's PATH")
+        return out
+    if shutil.which(prog, path=path) is None:
+        out.append(f"the program {prog} is not found on the job's PATH")
+        return out
+    if _INTERPRETERS.fullmatch(os.path.basename(prog)) and len(words) > 1:
+        script = next((w for w in words[1:] if not w.startswith("-")), None)
+        flags = words[1:words.index(script)] if script else []
+        if script and not any(f in ("-c", "-m", "-e", "-E", "--eval", "-source", "-tclargs") for f in flags):
+            full = script if os.path.isabs(script) else os.path.join(cwd, script)
+            if os.path.splitext(script)[1] and not os.path.exists(full):
+                out.append(f"the script {script} does not exist (yet)")
+    return out
+
+
 def build_condition(when: list[str], after: list[tuple[str, str]], resolver) -> str | None:
     for w in when:  # parse each on its own first: errors then point at the user's own text
         C.parse(w)
@@ -151,10 +204,11 @@ def deps_of(cond: str | None) -> list[dict]:
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
               env_overrides=None, git_cache=None, scope="", priority=0, slots=1, needs=None,
-              within_window=False) -> dict:
+              within_window=False, also_logs=None) -> dict:
     if name is not None and key is None:
         check_name(name)
-    return {
+    extra = {"also_logs": also_logs} if also_logs else {}  # absent when unused: older records stay alike
+    return extra | {
         "priority": check_int(priority, "priority"), "slots": check_int(slots, "slots", minimum=0),
         "needs": needs or {}, "within_window": bool(within_window),
         "kind": "task", "argv": argv, "display": display, "cwd": cwd, "project": project, "scope": scope,
@@ -163,6 +217,22 @@ def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, tim
         "parent": parent, "key": key, "env_overrides": env_overrides or {},
         "provenance": provenance.capture(argv, cwd, env or {}, git_cache),
     }
+
+
+def check_also_logs(paths, cwd: str) -> list[str]:
+    """Other files a job writes its output to (a tool's own log), absolute; they may not exist yet."""
+    if paths is None:
+        return []
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, (list, tuple)) or not all(isinstance(p, str) and p.strip() for p in paths):
+        raise SubmitError("also_log must be a file name or a list of file names")
+    out = []
+    for p in paths:
+        full = os.path.normpath(os.path.join(cwd, os.path.expanduser(p.strip())))
+        if full not in out:
+            out.append(full)
+    return out
 
 
 def check_int(v, what: str, minimum: int | None = None) -> int:
@@ -194,7 +264,7 @@ def _needs(store, needs, within_window, time_limit) -> dict:
 def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None, tags=(),
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
                    allow_daemons=False, env=None, scope=None, env_overrides=None, priority=0, slots=1,
-                   needs=None, within_window=False) -> int:
+                   needs=None, within_window=False, also_log=()) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
     from . import policy
@@ -214,7 +284,7 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
                      name=name, tags=tags, when=cond, time_limit=_duration(time_limit),
                      grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env,
                      priority=priority, slots=slots, needs=_needs(store, needs, within_window, _duration(time_limit)),
-                     within_window=within_window)
+                     within_window=within_window, also_logs=check_also_logs(list(also_log), cwd))
     jid = store.create_job(spec, env=env)
     for t in C.time_atoms(C.parse(cond)) if cond else []:
         if t.when > time.time():
@@ -280,7 +350,7 @@ def expand_tasks(data: dict) -> list[dict]:
     out, groups = [], {}
     allowed = {"name", "cmd", "after", "after_any", "after_fail", "when", "matrix", "cwd", "time_limit",
                "grace", "tags", "env", "tier", "allow_daemons", "shell", "priority", "slots", "needs",
-               "within_window"}
+               "within_window", "also_log"}
     for i, t in enumerate(data.get("task", data.get("tasks"))):
         if not isinstance(t, dict):
             raise SubmitError(f"task #{i + 1} must be a table")
@@ -410,7 +480,8 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
                              git_cache=git_cache, scope=scope, priority=t.get("priority", priority or 0),
                              slots=t.get("slots", 1),
                              needs=_needs(store, t.get("needs"), t.get("within_window"), _duration(t.get("time_limit"))),
-                             within_window=bool(t.get("within_window")))
+                             within_window=bool(t.get("within_window")),
+                             also_logs=check_also_logs(t.get("also_log"), tcwd))
             spec["params"] = t.get("params") or {}
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
             for ta in C.time_atoms(parsed[key]) if key in parsed else []:

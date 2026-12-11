@@ -487,8 +487,11 @@ def _when_list(when) -> list[str]:
 
 
 def submit(cmd, *, name: str | None = None, when=None, after=None, project: str | None = None,
-           scope: str | None = None, **options) -> Job:
+           scope: str | None = None, also_log=None, **options) -> Job:
     """Submit a command (list = argv, str = shell). Returns a :class:`Job`.
+
+    *also_log*: another file (or a list) the job writes its output to, e.g. a tool's own log;
+    ``nodus logs JOB --file 1`` reads it. It may not exist yet.
 
     Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
     grace, tier, allow_daemons, env (extra variables), shell.
@@ -506,6 +509,7 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
         allow_daemons=bool(opts.get("allow_daemons", False)), env_overrides=opts.get("env"),
         priority=opts.get("priority", 0), slots=opts.get("slots", 1), needs=opts.get("needs"),
         within_window=bool(opts.get("within_window", False)),
+        also_log=[also_log] if isinstance(also_log, str) else list(also_log or ()),
     )
     return Job(jid, ctx.store)
 
@@ -514,12 +518,14 @@ def adopt(pid: int, *, job=None, external_id=None, external_attempt=None, name: 
           project: str | None = None, scope: str | None = None, completion_file: str | None = None,
           completion_map: str | None = None, log: str | None = None, progress_from: str | None = None,
           progress_regex: str | None = None, progress_file: str | None = None, progress_format: str | None = None,
-          progress_map: str | None = None, tags=(), no_log: bool = False, blind: bool = False) -> Job:
+          progress_map: str | None = None, tags=(), no_log: bool = False, blind: bool = False,
+          sample_every: float | None = None) -> Job:
     """Register an observation of a running process nodus did not start (see ``nodus adopt --help``).
     nodus never signals, schedules or retries it, and registering starts nothing. *job* or
     *external_id*: add it as the next attempt of that observed job. *no_log*: never look for,
     record or read its output (``--no-log``). *blind*: also no command, directory or git details,
-    and only numbers from progress (``--blind``; see docs/confidentiality.md)."""
+    and only numbers from progress (``--blind``; see docs/confidentiality.md). *sample_every*:
+    seconds between usage samples of the process tree (default 2; ``--sample-every``)."""
     from .adoption import adopt as _adopt
     from .adoption import check_completion, check_progress
 
@@ -529,7 +535,7 @@ def adopt(pid: int, *, job=None, external_id=None, external_attempt=None, name: 
                  scope=scope if scope is not None else ctx.scope, name=name, tags=tags,
                  completion=check_completion(completion_file, completion_map), log=log,
                  progress=check_progress(progress_from, progress_regex, progress_file, progress_format, progress_map),
-                 tier=ctx.defaults.get("tier"), no_log=no_log, blind=blind)
+                 tier=ctx.defaults.get("tier"), no_log=no_log, blind=blind, sample_every=sample_every)
     return Job(jid, ctx.store)
 
 
@@ -736,6 +742,18 @@ def progress(value: float | None = None, total: float | None = None, *, step: st
     if total is not None:
         return MS.write(None, {"step": step, "done": value, "total": total, "message": message, "weight": weight})
     return MS.write(None, {"step": step, "progress": value, "message": message, "weight": weight})
+
+
+def check(name: str, result, message: str | None = None) -> bool:
+    """Record a named check and its result from inside a job: ``nodus.check("case1", True)``, or a
+    word (``"pass"``, ``"fail"``, ``"skip"``, or the driver's own). Shown beside the job's state, even
+    when the job then fails. Checking the same name again replaces its result. Outside nodus it
+    does nothing and returns False."""
+    from . import milestones as MS
+
+    if MS.check_result(result) is None:
+        raise ValueError(f"a check's result is True/False or a word, not {result!r}")
+    return MS.write(None, {"check": name, "result": result, "message": message})
 
 
 def steps(*names, **weights) -> bool:

@@ -92,6 +92,8 @@ def test_disappearing_only_ends_the_observation(store, spawn, gate):
     ({"returncode": 2}, S.FAILED, "exit code 2"),
     ({"status": "Completed"}, S.SUCCEEDED, "status 'Completed'"),
     ({"status": "error"}, S.FAILED, "status 'error'"),
+    ({"status": "PASS"}, S.SUCCEEDED, "status 'PASS'"),  # a test harness's words
+    ({"status": "FAIL"}, S.FAILED, "status 'FAIL'"),
     ({"result": {"state": "ok"}}, S.SUCCEEDED, "status 'ok'"),  # with --completion-map status=result.state
     ({"status": "preempted"}, S.UNKNOWN, "stopped at a checkpoint"),
     ({"status": "requeued"}, S.UNKNOWN, "will be retried"),

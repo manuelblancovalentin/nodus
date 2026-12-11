@@ -331,9 +331,12 @@ LOG_READING_PROGRESS = ("tqdm", "regex")  # progress sources that read the proce
 BLIND_DISPLAY = "(not recorded: adopted with --blind)"
 
 
+MIN_SAMPLE_EVERY, MAX_SAMPLE_EVERY = 1.0, 3600.0  # seconds between usage samples of an observed tree
+
+
 def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None, project=None, scope=None,
           name=None, tags=(), completion=None, log=None, progress=None, tier=None, dry_run=False,
-          no_log=False, blind=False):
+          no_log=False, blind=False, sample_every=None):
     """Register an observation of running process *pid*: a new observed job, or the next attempt of
     one (*job*, or the observed job of this project with *external_id*). Writes only to *store*,
     starts nothing but the watcher, and runs no admission. Returns the job id (with *dry_run*, what
@@ -399,10 +402,18 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
             obs["log"] = os.path.abspath(log)
         if no_log:
             obs.update(no_log=True, log=None)
+        if sample_every is not None:
+            obs["sample_every"] = sample_every
         project = spec["project"]
     else:
         obs = {"completion": completion, "progress": progress, "log": os.path.abspath(log) if log else None,
-               **({"no_log": True} if no_log else {}), **({"blind": True} if blind else {})}
+               **({"no_log": True} if no_log else {}), **({"blind": True} if blind else {}),
+               **({"sample_every": sample_every} if sample_every is not None else {})}
+    if obs.get("sample_every") is not None:
+        se = obs["sample_every"]
+        if isinstance(se, bool) or not isinstance(se, (int, float)) or not MIN_SAMPLE_EVERY <= se <= MAX_SAMPLE_EVERY:
+            raise AdoptError(f"--sample-every must be between {MIN_SAMPLE_EVERY:g} s and {MAX_SAMPLE_EVERY / 60:g} min, "
+                             f"not {se!r}")
     no_log = bool(obs.get("no_log"))
     if no_log and (obs.get("progress") or {}).get("kind") in LOG_READING_PROGRESS:
         raise AdoptError(f"--progress-{'from tqdm' if obs['progress']['kind'] == 'tqdm' else 'regex'} reads the "
@@ -415,7 +426,7 @@ def adopt(store, pid: int, *, job=None, external_id=None, external_attempt=None,
               "argv": [] if blind else info["argv"], "cwd": None if blind else cwd, "blind": blind,
               "completion": obs.get("completion"), "progress": obs.get("progress"),
               "log": logs[0] if logs else None, "logs": logs, "output": None if no_log else info["stdout"],
-              "no_log": no_log,
+              "no_log": no_log, **({"sample_every": float(obs["sample_every"])} if obs.get("sample_every") else {}),
               "external_attempt": str(external_attempt) if external_attempt is not None else None,
               "project": project, "observed_at": round(time.time(), 3)}
     if job is None:

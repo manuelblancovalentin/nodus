@@ -474,8 +474,8 @@ _SCALE = {"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
 # tqdm: "desc:  45%|████▌     | 45/100 [00:10<00:12, 4.5it/s]" (counts may be scaled: 1.2k/10k)
 _TQDM = r"(?:([^\r\n|]*?):\s*)?(\d{1,3})%\|[^\r\n|]*\|\s*(\d+(?:\.\d+)?)([kMGT]?)/(\d+(?:\.\d+)?)([kMGT]?)"
 PROGRESS_FIELDS = ("progress", "percent", "done", "total", "step", "message", "steps")
-_OK = {"succeeded", "success", "successful", "ok", "completed", "complete", "done", "finished", "passed"}
-_BAD = {"failed", "failure", "error", "errored", "crashed", "aborted", "killed", "cancelled", "canceled"}
+_OK = {"succeeded", "success", "successful", "ok", "completed", "complete", "done", "finished", "passed", "pass", "passing"}
+_BAD = {"failed", "failure", "fail", "error", "errored", "crashed", "aborted", "killed", "cancelled", "canceled"}
 
 
 def _cpu_rss(pid: int):
@@ -791,6 +791,8 @@ class Watcher:
         self.adir, self.launch = adir, launch
         a = launch["adopt"]
         self.a = a
+        if isinstance(a.get("sample_every"), (int, float)) and a["sample_every"] >= 1:  # adopt --sample-every
+            self.SAMPLE_EVERY = float(a["sample_every"])
         self.pid, self.start = int(a["pid"]), a.get("starttime")
         self.me = os.getpid()
         self.stop_req: str | None = None

@@ -50,7 +50,8 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 ## Records
 
 ```
-jobs/<id>/spec.json          immutable: argv, cwd, project, name, tags, condition, provenance
+jobs/<id>/spec.json          immutable: argv, cwd, project, name, tags, condition, provenance,
+                             also_logs (other files the job writes output to; absent if none)
 jobs/<id>/env.json           0600; only while the job waits to launch (flows: one per flow)
 jobs/<id>/events.jsonl       cancel_requested, cancelled, dependency_failed, skipped, resolved,
                              rerun_requested, rerun_withdrawn
@@ -200,12 +201,18 @@ milestone `done`/`total`/`fraction`/`weight`/`closed`/`message`. A line without 
 current milestone; with none named, that is a single implicit one (named `""`), which is dropped
 when named milestones appear without it having reported anything. Moving to another milestone
 closes the current one, which then counts as complete. Overall = weighted mean (closed = 1).
+A `{"check": NAME, "result": ...}` line is kept apart from the milestones: a list of named checks,
+the latest result per name (passed, failed, skipped, or the driver's own word). Checks never move
+progress; they say what a driver verified, which outlives the job's own exit code. `show --json`
+and `ls --json` carry the folded state as a `progress` record (`milestones.as_json`), the one
+format both scripts and the panel read.
 
 `Reader` keeps the folded state and file offset per path (and restarts on a new inode or a
 shorter file), so following a growing file reads only new bytes; the panel caches finished jobs
 for good. Flows aggregate their tasks: succeeded = 1, others by their own overall progress (0 if
-none), skipped tasks excluded. ETA = elapsed × (1 − f) / f. Nothing is indexed: the files are the
-truth and are read on demand.
+none), skipped tasks excluded. ETA = elapsed × (1 − f) / f, shown only once f ≥ 2 % and the job
+has run a minute (a line through the first moments says little). Nothing is indexed: the files are
+the truth and are read on demand.
 
 ## Admission (ticks)
 

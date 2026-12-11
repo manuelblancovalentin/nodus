@@ -31,8 +31,11 @@ nodus submit -n report --after train -- python report.py
 
 - `--needs gpu=2`: named resources the user defined (`nodus resource` lists them). With devices,
   the job gets free ids in e.g. `CUDA_VISIBLE_DEVICES`; don't set that variable yourself.
-- `-P N` (priority), `--slots N` (weight; 0 never waits), `--time-limit 2h`, `--grace SEC`,
+- `-P N` (priority), `--slots N` (weight; 0 never waits), `--time-limit 2h`, `--grace 1m`,
   `--cwd DIR`, `-t TAG` (repeatable), `-s SCOPE` (namespace inside the project), `--wait`.
+- `--also-log FILE`: a tool that writes its useful output to its own file (Vivado, simulators);
+  read it with `nodus logs JOB --file 1`. It may not exist yet.
+- `submit` warns when the program, script or `--cwd` does not exist yet; `--strict` refuses.
 - Dependencies: `--after JOB`, `--after-any JOB`, `--after-fail JOB` or `--when 'COND'`. For
   conditions and whole graphs, see the `nodus-flows` skill.
 
@@ -51,13 +54,15 @@ Inside a job, report progress so the user sees bars and an ETA:
 nodus progress 3/10
 nodus progress 0.4 --step train -m "epoch 4"
 nodus progress --steps prep train eval            # declare milestones first (optional)
+nodus progress --check case1 --result pass        # a named check: pass, fail, skip
 echo 'train 3/10' >> "${NODUS_PROGRESS:-/dev/null}"
 ```
 
 Python: `nodus.progress(3, 10, step="train")`, `nodus.track(iterable)`. Those and the `echo` line
 do nothing outside nodus, so they are safe in any script. `nodus progress` exits 2 outside a job:
 in a `set -e` script that may run without nodus, write `nodus progress 3/10 || true`.
-`nodus show JOB` prints a job's milestones.
+`nodus show JOB` prints a job's milestones and checks; `show --json` has them under `progress`.
+Report each test case as a check, so a job that failed after its cases passed says so.
 
 **How often:** at most about once a second. `nodus.progress()` and a line appended to
 `$NODUS_PROGRESS` cost microseconds; `nodus progress` costs a few milliseconds (a process start).

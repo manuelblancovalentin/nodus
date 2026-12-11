@@ -38,7 +38,9 @@ A small watcher runs beside the process and reads only `/proc` and files.
 - **Outcomes come from the owning system's record.** `--completion-file done.json` names a JSON
   record its owner writes:
   - `exit_code` / `returncode`;
-  - or `status`: `completed`/`ok`… (succeeded), `failed`/`error`… (failed),
+  - or `status`, in any case: `succeeded`, `success`, `successful`, `ok`, `completed`,
+    `complete`, `done`, `finished`, `passed`, `pass`, `passing` (succeeded); `failed`, `failure`,
+    `fail`, `error`, `errored`, `crashed`, `aborted`, `killed`, `cancelled` (failed);
     `checkpoint`/`preempted`/`capped`… (stopped at a checkpoint), `retry`/`requeued`… (a retry is
     pending);
   - `--completion-map status=result.state,attempt_id=run.attempt` points at other fields. With
@@ -65,7 +67,8 @@ A small watcher runs beside the process and reads only `/proc` and files.
   - ancestry: the parent PID, and whether that parent is itself observed;
   - logical grouping: the job, its attempts and external ids;
   - dependencies: always none.
-- **Accounting is sampled, and marked partial.** CPU and memory come from `/proc` every 2 s.
+- **Accounting is sampled, and marked partial.** CPU and memory come from `/proc` every 2 s
+  (`--sample-every DUR` changes it, from 1 s to 1 h; later attempts keep it).
   Processes shorter than that, and CPU after the last sample, are missed. When a child has its own
   observation, its CPU counts only there, never also in its parent's. A process that could not be
   sampled shows `unavailable`, not zero.
@@ -97,7 +100,8 @@ read `/proc` and the process's files directly: see [confidentiality.md](confiden
 
 ## Cost
 
-One watcher per observation samples the process tree every 2 s. It reads only the tree's own
+One watcher per observation samples the process tree every 2 s (`--sample-every`: slower costs
+less on a run that lasts days, and misses more of short processes' CPU). It reads only the tree's own
 `/proc` entries (through the kernel's `children` files) and rewrites a small `usage.json` without
 flushing it to disk, so its cost does not grow with the number of processes on the machine. See
 [confidentiality.md](confidentiality.md) for blinded work and `tools/bench_watchers.py` to measure

@@ -61,9 +61,9 @@ Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`s
 ```text
 usage: nodus submit [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND] [--after JOB]
                     [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR]
-                    [--grace SEC] [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD]
-                    [--max-parallel MAX_PARALLEL] [-P N] [--slots N] [--needs RES[=N]]
-                    [--within-window] [--wait] [--json] [-q]
+                    [--grace DUR] [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD]
+                    [--also-log FILE] [--strict] [--max-parallel MAX_PARALLEL] [-P N] [--slots N]
+                    [--needs RES[=N]] [--within-window] [--wait] [--json] [-q]
                     ...
 
 submit a command or a flow; prints the job id
@@ -91,11 +91,15 @@ options:
   --after-fail JOB      start only if JOB fails
   --shell               run the command line through /bin/sh -c
   --time-limit DUR      stop the job after DUR (90s, 15m, 2h, 1d)
-  --grace SEC           seconds between SIGTERM and SIGKILL (default 30)
+  --grace DUR           time between SIGTERM and SIGKILL (default 30s; 90, 2m)
   --tier {auto,systemd,detached}
                         isolation tier (default: auto)
   --allow-daemons       do not kill processes the job leaves behind
   --cwd CWD             working directory (default: current)
+  --also-log FILE       another file the job writes its output to (a tool's own log; may not exist
+                        yet); `nodus logs JOB --file 1` reads it. Repeatable
+  --strict              refuse, rather than warn, when the program, script or --cwd does not exist
+                        yet
   --max-parallel MAX_PARALLEL
                         flows: at most N tasks running at once
   -P, --priority N      admission order when slots are limited: higher first (default 0; flows:
@@ -114,9 +118,9 @@ options:
 
 ```text
 usage: nodus run [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND] [--after JOB]
-                 [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR] [--grace SEC]
-                 [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD]
-                 [--max-parallel MAX_PARALLEL] [-P N] [--slots N] [--needs RES[=N]]
+                 [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR] [--grace DUR]
+                 [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD] [--also-log FILE]
+                 [--strict] [--max-parallel MAX_PARALLEL] [-P N] [--slots N] [--needs RES[=N]]
                  [--within-window] [--wait] [--json] [-q]
                  ...
 
@@ -145,11 +149,15 @@ options:
   --after-fail JOB      start only if JOB fails
   --shell               run the command line through /bin/sh -c
   --time-limit DUR      stop the job after DUR (90s, 15m, 2h, 1d)
-  --grace SEC           seconds between SIGTERM and SIGKILL (default 30)
+  --grace DUR           time between SIGTERM and SIGKILL (default 30s; 90, 2m)
   --tier {auto,systemd,detached}
                         isolation tier (default: auto)
   --allow-daemons       do not kill processes the job leaves behind
   --cwd CWD             working directory (default: current)
+  --also-log FILE       another file the job writes its output to (a tool's own log; may not exist
+                        yet); `nodus logs JOB --file 1` reads it. Repeatable
+  --strict              refuse, rather than warn, when the program, script or --cwd does not exist
+                        yet
   --max-parallel MAX_PARALLEL
                         flows: at most N tasks running at once
   -P, --priority N      admission order when slots are limited: higher first (default 0; flows:
@@ -185,69 +193,94 @@ options:
 ## nodus show
 
 ```text
-usage: nodus show [-h] [--json] JOB
+usage: nodus show [-h] [--json] [-p PROJECT] [-s SCOPE] JOB
 
 positional arguments:
-  JOB         id, name, scope/name, flow/task, @project/name
+  JOB                   id, name, scope/name, flow/task, @project/name
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help            show this help message and exit
   --json
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus tree
 
 ```text
-usage: nodus tree [-h] [--no-conditions] JOB
+usage: nodus tree [-h] [--no-conditions] [-p PROJECT] [-s SCOPE] JOB
 
 positional arguments:
-  JOB              id, name, scope/name, flow/task, @project/name
+  JOB                   id, name, scope/name, flow/task, @project/name
 
 options:
-  -h, --help       show this help message and exit
-  --no-conditions  do not print multi-dependency conditions
+  -h, --help            show this help message and exit
+  --no-conditions       do not print multi-dependency conditions
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus logs
 
 ```text
-usage: nodus logs [-h] [-f] [-n N] [--attempt ATTEMPT] JOB
+usage: nodus logs [-h] [-f] [-n N] [--attempt ATTEMPT] [--file N] [--all] [-q] [-p PROJECT]
+                  [-s SCOPE]
+                  JOB
 
 positional arguments:
-  JOB                id, name, scope/name, flow/task, @project/name
+  JOB                   id, name, scope/name, flow/task, @project/name
 
 options:
-  -h, --help         show this help message and exit
+  -h, --help            show this help message and exit
   -f, --follow
-  -n, --lines N      only the last N lines
+  -n, --lines N         only the last N lines
   --attempt ATTEMPT
+  --file N              another log of the job (submit --also-log): its number, name or path
+  --all                 the output, then each other log, with a header for each
+  -q, --quiet           don't mention the job's other logs
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus wait
 
 ```text
-usage: nodus wait [-h] [--timeout TIMEOUT] [--json] [-q] JOB [JOB ...]
+usage: nodus wait [-h] [--timeout DUR] [--json] [-q] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
 
 positional arguments:
   JOB
 
 options:
-  -h, --help         show this help message and exit
-  --timeout TIMEOUT
+  -h, --help            show this help message and exit
+  --timeout DUR         give up after DUR (90, 90s, 15m, 2h; a bare number is seconds)
   --json
   -q, --quiet
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus cancel
 
 ```text
-usage: nodus cancel [-h] JOB [JOB ...]
+usage: nodus cancel [-h] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
 
 positional arguments:
   JOB
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help            show this help message and exit
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus slots
@@ -293,11 +326,13 @@ options:
 ## nodus progress
 
 ```text
-usage: nodus progress [-h] [-s STEP] [-m MESSAGE] [--steps NAME [NAME ...]] [--job JOB] [value]
+usage: nodus progress [-h] [-s STEP] [-m MESSAGE] [--steps NAME [NAME ...]] [--check NAME]
+                      [--result RESULT] [--job JOB]
+                      [value]
 
 Examples, from a job's script: nodus progress 0.42 | nodus progress 3/10 | nodus progress --steps
-prep train eval | nodus progress 5/20 --step train -m 'epoch 5'. Same as appending to
-$NODUS_PROGRESS, e.g. echo 'train 5/20' >> "$NODUS_PROGRESS".
+prep train eval | nodus progress 5/20 --step train -m 'epoch 5' | nodus progress --check case1
+--result pass. Same as appending to $NODUS_PROGRESS, e.g. echo 'train 5/20' >> "$NODUS_PROGRESS".
 
 positional arguments:
   value                 a fraction (0.42), a percentage (42%) or counts (3/10)
@@ -309,6 +344,8 @@ options:
                         a short note shown with the progress
   --steps NAME [NAME ...]
                         declare the milestones up front, in order
+  --check NAME          record a named check (with --result), e.g. a test case
+  --result RESULT       the check's result: pass, fail, skip, or your own word
   --job JOB             report for this job instead of the one we are running in
 ```
 
@@ -318,8 +355,8 @@ options:
 usage: nodus adopt [-h] [--scan [REGEX]] [--all] [--job JOB] [--external-id ID]
                    [--external-attempt ID] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG]
                    [--completion-file FILE] [--completion-map FIELD=PATH,...] [--log FILE]
-                   [--blind] [--no-log] [--progress-from {tqdm}] [--progress-regex RE]
-                   [--progress-file FILE] [--progress-format {json,jsonl}]
+                   [--sample-every DUR] [--blind] [--no-log] [--progress-from {tqdm}]
+                   [--progress-regex RE] [--progress-file FILE] [--progress-format {json,jsonl}]
                    [--progress-map FIELD=PATH,...] [--tier {auto,systemd,detached}] [--dry-run]
                    [--json]
                    [pid]
@@ -359,6 +396,10 @@ options:
                         status=result.state,attempt_id=run.attempt (with attempt_id, a record for
                         another attempt is ignored)
   --log FILE            the file it writes its output to (default: its stdout, if a file)
+  --sample-every DUR    time between samples of the process tree's CPU and memory (default 2s; 1s
+                        to 1h). Slower costs less on a run that lasts days, but CPU a process uses
+                        after its last sample is missed (short-lived children most). Kept for the
+                        job's later attempts
   --blind               record as little as possible: no command, directory, git details or log,
                         and only numbers from a progress source (implies --no-log; needs -p). Not
                         protection from your own account: see docs/confidentiality.md
@@ -436,45 +477,57 @@ options:
 ## nodus unobserve
 
 ```text
-usage: nodus unobserve [-h] JOB [JOB ...]
+usage: nodus unobserve [-h] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
 
 positional arguments:
   JOB
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help            show this help message and exit
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus priority
 
 ```text
-usage: nodus priority [-h] N JOB [JOB ...]
+usage: nodus priority [-h] [-p PROJECT] [-s SCOPE] N JOB [JOB ...]
 
 positional arguments:
   N
   JOB
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help            show this help message and exit
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus archive
 
 ```text
-usage: nodus archive [-h] [--undo] JOB [JOB ...]
+usage: nodus archive [-h] [--undo] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
 
 positional arguments:
   JOB
 
 options:
-  -h, --help  show this help message and exit
-  --undo      unarchive
+  -h, --help            show this help message and exit
+  --undo                unarchive
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus rerun
 
 ```text
-usage: nodus rerun [-h] [--ignore-condition] [--wait] JOB
+usage: nodus rerun [-h] [--ignore-condition] [--wait] [-p PROJECT] [-s SCOPE] JOB
 
 Request a new attempt. It goes through admission like a new job (slots, flow max_parallel,
 resources, priority, its condition) and runs with your current environment (the original one is
@@ -482,18 +535,22 @@ not kept; differences are recorded, see `nodus show`). Refused for unknown jobs 
 first) and when the job's condition can no longer be met.
 
 positional arguments:
-  JOB                 id, name, scope/name, flow/task, @project/name
+  JOB                   id, name, scope/name, flow/task, @project/name
 
 options:
-  -h, --help          show this help message and exit
-  --ignore-condition  run it even though its condition can no longer be met (recorded)
+  -h, --help            show this help message and exit
+  --ignore-condition    run it even though its condition can no longer be met (recorded)
   --wait
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus resolve
 
 ```text
-usage: nodus resolve [-h] --as {failed,succeeded} [--note NOTE] JOB
+usage: nodus resolve [-h] --as {failed,succeeded} [--note NOTE] [-p PROJECT] [-s SCOPE] JOB
 
 positional arguments:
   JOB                   id, name, scope/name, flow/task, @project/name
@@ -502,6 +559,10 @@ options:
   -h, --help            show this help message and exit
   --as {failed,succeeded}
   --note NOTE
+  -p, --project PROJECT
+                        look names up in this project (default: $NODUS_PROJECT, git repo name, or
+                        'default')
+  -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
 ## nodus stats

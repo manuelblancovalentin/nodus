@@ -40,6 +40,12 @@
 
 `nodus progress {{3/10}} --step {{train}}`
 
+- Submit a tool that writes its own log file, then read that file:
+
+`nodus submit -n {{name}} --also-log {{out/tool.log}} -- {{command}}`
+
+`nodus logs {{name}} --file 1`
+
 - Rerun a finished job (it waits for a free slot and its dependencies like a new job):
 
 `nodus rerun {{name}}`

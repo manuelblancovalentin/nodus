@@ -216,8 +216,8 @@ stop the job after
 .I DUR
 (90s, 15m, 2h, 1d).
 .TP
-.BI \-\-grace " SEC"
-seconds between SIGTERM and SIGKILL (default 30).
+.BI \-\-grace " DUR"
+time between SIGTERM and SIGKILL (default 30s; a bare number is seconds).
 .TP
 .BR \-\-tier " {auto,systemd,detached}"
 isolation tier.
@@ -227,6 +227,16 @@ do not kill processes the job leaves behind.
 .TP
 .BI \-\-cwd " DIR"
 working directory.
+.TP
+.BI \-\-also\-log " FILE"
+another file the job writes its output to, such as a tool's own log (repeatable; it may not exist
+yet). Read it with
+.BR "logs \-\-file 1" .
+.TP
+.B \-\-strict
+refuse, rather than warn, when the program, a script given to an interpreter or
+.B \-\-cwd
+does not exist yet. Without it these are warnings: an earlier job may create them.
 .TP
 .BI \-\-max\-parallel " N"
 flows: at most N tasks running at once.
@@ -268,13 +278,65 @@ includes the tasks of flows;
 .B \-\-archived
 includes archived jobs.
 .SS "show [\-\-json] JOB"
-Details, evidence and provenance (git commit, environment names, host) of a job.
+Details, evidence and provenance (git commit, environment names, host) of a job, with its progress
+and named checks.
+.B \-\-json
+has a
+.B progress
+record (null when the job reported none):
+.BR fraction ,
+.B phase
+(the current milestone),
+.BR done ,
+.BR total ,
+.BR message ,
+.BR updated_at ,
+.BR eta_s ,
+.B milestones
+and
+.B checks
+(name, result, at, message).
+.B ls \-\-json
+has the same record for each job.
+.PP
+Every command that takes a job
+.RB ( show ,
+.BR tree ,
+.BR logs ,
+.BR wait ,
+.BR cancel ,
+.BR rerun ,
+.BR resolve ,
+.BR priority ,
+.BR archive ,
+.BR unobserve )
+looks names up in
+.B \-p
+.I PROJECT
+and
+.B \-s
+.I SCOPE
+when given, else in the folder's default project.
+.BR show ,
+.BR tree ,
+.B logs
+and
+.B wait
+also accept a name found nowhere else in the store, and say which job it is; commands that change
+a job never guess.
 .SS "tree [\-\-no\-conditions] JOB"
 Dependency graph of a flow, or of the jobs connected to a job.
-.SS "logs [\-f] [\-n N] [\-\-attempt N] JOB"
+.SS "logs [\-f] [\-n N] [\-\-attempt N] [\-\-file N] [\-\-all] [\-q] JOB"
 Print or follow a job's output.
-.SS "wait [\-\-timeout SEC] [\-\-json] [\-q] JOB..."
-Wait for jobs; exit with the code of the first that did not succeed.
+.B \-\-file
+.I N
+reads another log given with
+.B submit \-\-also\-log
+(by number, name or path; following waits for it to appear);
+.B \-\-all
+prints the output and then each other log, with headers.
+.SS "wait [\-\-timeout DUR] [\-\-json] [\-q] JOB..."
+Wait for jobs; exit with the code of the first that did not succeed. With \-\-timeout, give up after DUR (90, 15m, 2h; a bare number is seconds).
 .SS "cancel JOB..."
 Cancel jobs or flows: SIGTERM to the whole process tree, SIGKILL after the grace period.
 .SS "slots [N|off] [\-p PROJECT] [\-\-json]"
@@ -313,7 +375,7 @@ stops jobs still running when a window closes (exit code 122).
 replaces the windows;
 .B "resource rm NAME"
 removes a definition.
-.SS "progress [VALUE] [\-s STEP] [\-m MESSAGE] [\-\-steps NAME...] [\-\-job JOB]"
+.SS "progress [VALUE] [\-s STEP] [\-m MESSAGE] [\-\-steps NAME...] [\-\-check NAME \-\-result RESULT] [\-\-job JOB]"
 Report progress from inside a job: a fraction
 .RB ( 0.42 ),
 a percentage
@@ -339,7 +401,20 @@ The panel,
 .B ls
 and
 .B show
-display bars and an ETA; a flow's progress counts its tasks.
+display bars and an ETA (once the job is 2% done and has run a minute); a flow's progress counts
+its tasks.
+.B \-\-check
+.I NAME
+.B \-\-result
+.I RESULT
+records a named check, such as a test case:
+.BR pass ,
+.BR fail ,
+.B skip
+or a word of your own (JSON:
+.BR {"check":"case1","result":"pass"} ).
+Checks show beside the job's state, also when the job then fails; the same name again replaces its
+result.
 .SS "priority N JOB..."
 Change the priority of waiting jobs (for a flow: its waiting tasks).
 .SS "archive [\-\-undo] JOB..."
@@ -409,6 +484,11 @@ progress);
 .BR \-p )
 also records no command line, directory or git details, and only numbers from progress.
 Both apply to later attempts. Neither hides anything from the account that runs the process.
+.IP
+.BI \-\-sample\-every " DUR"
+sets the time between samples of the process tree's CPU and memory (default 2s; 1s to 1h). A
+slower interval costs less on a run that lasts days, but misses CPU a process uses after its last
+sample. It applies to later attempts.
 .IP
 .BI \-\-job " JOB"
 adds the PID as the next attempt of an observed job (a run resumed under a new PID, or the same

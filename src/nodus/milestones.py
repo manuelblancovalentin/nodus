@@ -8,6 +8,7 @@ to. nodus only reads it. One line per update, JSON or a short text form::
     {"step": "train", "done": 3, "total": 10, "message": "epoch 3"}
     {"steps": ["prep", "train", "eval"]}     declare the milestones up front (optional)
     {"steps": [{"name": "train", "weight": 5}, "eval"]}
+    {"check": "case1", "result": "pass"}     a named check and its result (pass, fail, skip, or a word)
 
     0.42        42%        3/10        train 3/10        train 42%        (text forms)
 
@@ -34,7 +35,22 @@ ENV = "NODUS_PROGRESS"
 
 
 def new_state() -> dict:
-    return {"milestones": [], "current": None, "updated": None, "lines": 0}
+    return {"milestones": [], "current": None, "updated": None, "lines": 0, "checks": []}
+
+
+_RESULTS = {"pass": "passed", "passed": "passed", "ok": "passed", "success": "passed", "succeeded": "passed",
+            "fail": "failed", "failed": "failed", "failure": "failed", "error": "failed",
+            "skip": "skipped", "skipped": "skipped"}
+
+
+def check_result(word) -> str | None:
+    """A check's result: passed, failed or skipped, or the driver's own word (short); None if not one."""
+    if isinstance(word, bool):
+        return "passed" if word else "failed"
+    if not isinstance(word, str) or not word.strip():
+        return None
+    w = word.strip()
+    return _RESULTS.get(w.lower(), w[:40])
 
 
 def _milestone(st: dict, name: str, declared: bool = False) -> dict:
@@ -82,6 +98,16 @@ def apply(st: dict, ev: dict) -> None:
     """Fold one event into the state."""
     t = ev.get("t") if isinstance(ev.get("t"), (int, float)) else None
     st["lines"] += 1
+    if isinstance(ev.get("check"), str) and ev["check"].strip():
+        name, res = ev["check"].strip()[:120], check_result(ev.get("result"))
+        if res is None:
+            return
+        checks = [c for c in st.setdefault("checks", []) if c["name"] != name]
+        checks.append({"name": name, "result": res, "t": t,
+                       "message": ev["message"][:200] if isinstance(ev.get("message"), str) else None})
+        st["checks"] = checks
+        st["updated"] = t or st["updated"]
+        return
     if isinstance(ev.get("steps"), list):
         for s in ev["steps"]:
             name, weight = (s.get("name"), s.get("weight")) if isinstance(s, dict) else (s, None)
@@ -182,7 +208,7 @@ class Reader:
             if not st["updated"]:
                 st["updated"] = stt.st_mtime
         self._cache[path] = (off, ino, partial, st)
-        return st if st["milestones"] else None
+        return st if st["milestones"] or st.get("checks") else None
 
     def forget_except(self, paths) -> None:
         keep = set(paths)
@@ -201,12 +227,19 @@ def for_job(store, job_id: int, reader: Reader | None = None) -> dict | None:
     return (reader or _reader).read(os.path.join(store.attempt_dir(job_id, atts[-1]), FILE))
 
 
+# A straight line through the first moments of a run says little (start-up, caches, a first step
+# that is not like the others): no estimate before this much is done and this long has passed.
+ETA_MIN_FRACTION = 0.02
+ETA_MIN_ELAPSED_S = 60.0
+
+
 def eta(st: dict | None, frac: float | None, started: float | None, now: float) -> float | None:
-    """Seconds left, linear in overall progress since the job started."""
-    if frac is None or not started or frac <= 0.0 or frac >= 1.0:
+    """Seconds left, linear in overall progress since the job started; None until the job is
+    ETA_MIN_FRACTION done and has run ETA_MIN_ELAPSED_S."""
+    if frac is None or not started or frac < ETA_MIN_FRACTION or frac >= 1.0:
         return None
     elapsed = now - started
-    if elapsed < 2:
+    if elapsed < ETA_MIN_ELAPSED_S:
         return None
     return elapsed * (1 - frac) / frac
 
@@ -344,6 +377,8 @@ def summary(store, job_id: int, state: str | None = None, reader: Reader | None 
         pg["message"] = None
         for m in pg["milestones"]:
             m["message"] = None
+        for c in pg.get("checks", []):
+            c["message"] = None
     return pg
 
 
@@ -353,7 +388,7 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
         return None
     state = state or row["state"]
     if row["kind"] == "flow":
-        ms = []
+        ms, checks, updated = [], [], None
         for r in store.db.execute("SELECT id, key, state FROM jobs WHERE parent=? ORDER BY id", (job_id,)):
             if r["state"] in _EXCLUDED:
                 continue
@@ -362,12 +397,16 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
             f = 1.0 if r["state"] == "succeeded" else (own or 0.0)
             cur = next((m for m in sub["milestones"] if m["name"] == sub["current"]), None) if sub else None
             ms.append({"name": r["key"] or str(r["id"]), "fraction": f, "count": count_text(cur) if cur else "",
+                       "done": cur["done"] if cur else None, "total": cur["total"] if cur else None,
                        "current": r["state"] in ("running", "starting", "stopping"), "closed": False,
                        "short": False, "state": r["state"], "message": cur["message"] if cur else None})
+            checks += [dict(c, name=f"{r['key'] or r['id']}: {c['name']}") for c in (sub or {}).get("checks", [])]
+            if sub and sub["updated"]:
+                updated = max(updated or 0, sub["updated"])
         if not ms:
             return None
         return {"fraction": sum(m["fraction"] for m in ms) / len(ms), "milestones": ms, "message": None,
-                "flow": True}
+                "flow": True, "updated": updated, "checks": checks}
     st = for_job(store, job_id, reader)
     if st is None:
         return None
@@ -375,7 +414,8 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
     for m in st["milestones"]:
         f = fraction(m)
         ms.append({"name": m["name"], "fraction": 1.0 if m["closed"] and f is None else f,
-                   "count": count_text(m), "current": m["name"] == st["current"] and not m["closed"],
+                   "count": count_text(m), "done": m["done"], "total": m["total"],
+                   "current": m["name"] == st["current"] and not m["closed"],
                    "closed": m["closed"], "short": m["closed"] and f is not None and f < 1.0,
                    "state": state if m["name"] == st["current"] else ("succeeded" if m["closed"] else "waiting"),
                    "message": m["message"]})
@@ -384,4 +424,42 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
     if state == "succeeded":
         frac = 1.0
     return {"fraction": frac, "milestones": ms, "message": cur["message"] if cur else None, "flow": False,
-            "updated": st["updated"]}
+            "updated": st["updated"], "checks": [dict(c) for c in st.get("checks", [])]}
+
+
+CHECK_MARK = {"passed": "✓", "failed": "✗", "skipped": "–"}
+
+
+def checks_line(checks: list[dict]) -> str:
+    """'3 passed, 1 failed' (other results by their own word)."""
+    counts: dict[str, int] = {}
+    for c in checks:
+        counts[c["result"]] = counts.get(c["result"], 0) + 1
+    order = ["passed", "failed", "skipped"]
+    return ", ".join(f"{n} {r}" for r, n in sorted(counts.items(), key=lambda x: (order.index(x[0])
+                                                                                 if x[0] in order else 3, x[0])))
+
+
+def as_json(pg: dict | None, state: str | None, started: float | None, now: float) -> dict | None:
+    """The stable progress record of `show --json` and `ls --json` (None: the job reported none)."""
+    if pg is None:
+        return None
+    cur = next((m for m in pg["milestones"] if m["current"]), None)
+    frac = pg["fraction"]
+    from . import states as S
+    left = eta(None, frac, started, now) if state in S.LAUNCHED else None
+    return {
+        "fraction": None if frac is None else round(frac, 4),
+        "phase": (cur["name"] or None) if cur else None,
+        "done": cur["done"] if cur else None,
+        "total": cur["total"] if cur else None,
+        "message": (cur["message"] if cur else None) or pg.get("message"),
+        "updated_at": pg.get("updated"),
+        "eta_s": None if left is None else round(left),
+        "milestones": [{"name": m["name"] or None, "done": m["done"], "total": m["total"],
+                        "fraction": None if m["fraction"] is None else round(m["fraction"], 4),
+                        "closed": m["closed"], "state": m["state"], "message": m["message"]}
+                       for m in pg["milestones"]],
+        "checks": [{"name": c["name"], "result": c["result"], "at": c["t"], "message": c["message"]}
+                   for c in pg.get("checks", [])],
+    }

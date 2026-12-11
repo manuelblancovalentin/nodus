@@ -62,6 +62,7 @@ Contexts can be omitted entirely: `nodus.submit(...)` then uses the default stor
 - `nodus.steps("prep", "train", "eval")` (or with weights, `nodus.steps(prep=1, train=5)`):
   declare milestones up front so the panel shows them all.
 - `for x in nodus.track(items, step="train"):` reports `i/total` every 0.5 s, like tqdm.
+- `nodus.check("case1", passed)`: a named check (True/False or "pass"/"fail"/"skip").
 - All of them return False and do nothing when not running under nodus.
 
 ## Other functions

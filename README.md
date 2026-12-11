@@ -102,6 +102,8 @@ nodus ls                                # jobs, states, elapsed and CPU time
 nodus tree sweep                        # the dependency graph
 nodus show train                        # details, evidence, provenance
 nodus logs -f train                     # follow output
+nodus submit -n build --also-log out/vivado.log -- vivado -mode batch -source run.tcl
+nodus logs build --file 1               # the tool's own log
 nodus cancel train                      # stops the whole process tree, daemons included
 nodus slots 8                           # at most 8 jobs at once; the rest queue by priority
 nodus submit --needs gpu=2 -- python train.py   # gets 2 free GPUs in CUDA_VISIBLE_DEVICES
@@ -361,6 +363,7 @@ nodus progress 0.42                         # a fraction
 nodus progress 3/10                         # counts
 nodus progress --steps prep train eval      # declare milestones up front (optional)
 nodus progress 5/20 --step train -m "epoch 5"
+nodus progress --check case3 --result fail -m "timing"   # a named check and its result
 echo 'train 6/20' >> "${NODUS_PROGRESS:-/dev/null}"   # the same, without nodus in the job
 ```
 
@@ -372,6 +375,7 @@ nodus.progress(1.0, step="load")
 for batch in nodus.track(loader, step="train"):      # like tqdm: reports i/total every 0.5 s
     ...
 nodus.progress(2, 3, step="evaluate", message="val set")
+nodus.check("val_loss_below_0.3", loss < 0.3)        # a named check: True/False, or "pass"/"fail"/"skip"
 ```
 
 - **One model, with or without milestones.** A job that never names a milestone has a single,
@@ -380,7 +384,10 @@ nodus.progress(2, 3, step="evaluate", message="val set")
   stopped short of its total, its bar keeps what it reported and says "moved on".
 - **Overall progress** is the weighted mean of the milestones (weights default to 1; declared
   milestones not started yet count as 0). The ETA is linear in overall progress since the job
-  started.
+  started, and shown once the job is 2 % done and has run a minute.
+- **Named checks** (test cases, tool runs) record a result, not progress: `nodus show` and the
+  panel list them beside the job's state, so "failed, but all five cases passed" is visible
+  without the logs. The same name again replaces its result.
 - **Flows** need nothing: their bar counts their tasks (finished ones as complete, running ones by
   their own progress, skipped ones not at all), and the details show one bar per task.
 - **How often:** report at most about once a second. `nodus progress` costs a few milliseconds of
@@ -388,7 +395,9 @@ nodus.progress(2, 3, step="evaluate", message="val set")
   `$NODUS_PROGRESS` cost microseconds. One-shot views (`ls`, `show`) re-read the whole file, so a
   job that appends many lines a second makes them slower; `nodus.track()` already throttles.
 - **Where it shows:** the panel (a bar per row, and one bar per milestone in the details),
-  `nodus ls` (a `PROGRESS` column when any job reports) and `nodus show`. From outside a job,
+  `nodus ls` (a `PROGRESS` column when any job reports) and `nodus show`. `show --json` and
+  `ls --json` carry a `progress` record for scripts: `fraction`, `phase`, `done`, `total`,
+  `message`, `updated_at`, `eta_s`, `milestones` and `checks`. From outside a job,
   `nodus progress 0.5 --job JOB` reports for that job.
 - **The file format:** one JSON object per line (`{"step": "train", "done": 3, "total": 10,
   "message": "...", "weight": 2}`, `{"progress": 0.42}`, `{"steps": [...]}`), or the text forms

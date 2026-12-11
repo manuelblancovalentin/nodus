@@ -13,18 +13,19 @@ memory, output), even after you disconnect. Check it is installed with `nodus --
 ## Core loop
 
 ```bash
-nodus submit -n train --json -- python train.py --epochs 50   # {"id": 7, "state": "starting"}
+nodus submit -n train --json -- python train.py --epochs 50   # {"id": 7, "ref": "@myrepo/train", "state": "starting"}
 nodus wait --json train          # blocks; stdout is JSON, exit code is the job's (see below)
-nodus logs -n 50 train           # last 50 lines of output (stdout and stderr together)
+nodus logs -n 50 train           # last 50 lines of output
 ```
 
 - **Always name jobs** (`-n`). Every command accepts the name (the latest job with that name in
   the current project) instead of the id.
 - **Put `--` before the command.** For shell syntax (pipes, `&&`, redirections) pass
   `--shell -- 'cmd1 | cmd2'`.
-- **The project** defaults to `$NODUS_PROJECT`, then the git repository's name. Pass `-p` when
-  running outside the repository the job belongs to.
-- **Do not poll in a loop** with `sleep`; use `nodus wait` (`--timeout SEC` to bound it) and
+- **The project** defaults to `$NODUS_PROJECT`, then the git repository's name. Outside that
+  repository, pass `-p` (and `-s`) to any command, or use the full reference `submit` prints
+  (`@project/scope/name`).
+- **Do not poll in a loop** with `sleep`; use `nodus wait` (`--timeout 2h` to bound it) and
   `nodus ls -s active`.
 - `nodus run -- cmd` submits and waits in one step, exiting with the job's exit code.
 
@@ -33,9 +34,9 @@ nodus logs -n 50 train           # last 50 lines of output (stdout and stderr to
 | Command | Use |
 |---|---|
 | `nodus ls --json [-p PROJECT] [-s active\|failed\|...]` | list jobs (array of objects: `id`, `name`, `state`, `exit_code`, `cpu_s`, `wall_s`, ...) |
-| `nodus show --json JOB` | everything: spec, status, evidence, provenance (git commit, environment names) |
+| `nodus show --json JOB` | everything: spec, status, `progress` (`phase`, `done`, `total`, `checks`), evidence, provenance |
 | `nodus wait --json JOB...` | `{"<id>": {"state": ..., "exit_code": ..., "evidence": [...]}}` |
-| `nodus logs [-n N] [-f] JOB` | output; `-f` follows (don't use `-f` unattended: it never ends while the job runs) |
+| `nodus logs [-n N] [-f] JOB` | output; `--file 1`: a tool's own log (`submit --also-log`); never `-f` unattended |
 | `nodus tree JOB` | the dependency graph around a job or flow |
 
 Human messages go to stderr; stdout carries only the JSON.

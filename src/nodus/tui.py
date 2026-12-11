@@ -939,7 +939,7 @@ class NodusApp(App):
 
     def _details_progress(self, jid: int, st: dict, line, out: Text) -> None:
         pg = MS.summary(self.store, jid, st["state"], self.progress)
-        if not pg:
+        if not pg or not (pg["milestones"] or pg["fraction"] is not None or pg.get("checks")):
             return
         now = time.time()
         width = max(24, self.query_one("#details").size.width - 2)
@@ -972,6 +972,20 @@ class NodusApp(App):
                     t.append(f" {m['count']}", style="dim")
                 if m["short"]:
                     t.append(" moved on", style="dim italic")
+                out.append_text(t)
+                out.append("\n")
+        if pg.get("checks"):
+            line("Checks", Text(MS.checks_line(pg["checks"])))
+            style = {"passed": MS.STYLE["succeeded"], "failed": MS.STYLE.get("failed", "red"),
+                     "skipped": "dim"}
+            for c in pg["checks"]:
+                t = Text("  ")
+                t.append(MS.CHECK_MARK.get(c["result"], "?") + " ", style=style.get(c["result"], "yellow"))
+                t.append(c["name"])
+                if c["result"] not in MS.CHECK_MARK:
+                    t.append(f" {c['result']}", style="dim")
+                if c.get("message"):
+                    t.append(f"  {c['message']}", style="dim italic")
                 out.append_text(t)
                 out.append("\n")
 

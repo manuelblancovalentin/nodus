@@ -56,7 +56,7 @@ HIDDEN = "(hidden: progress-only)"
 # fields that can carry a result or name one: hidden by progress-only in every view
 REDACTED_KEYS = frozenset({"argv", "display", "cmd", "cwd", "git", "env", "env_names", "env_changed", "executable",
                            "evidence", "completion", "error", "log", "logs", "output", "stdout", "stderr", "path",
-                           "message", "requested_by", "root", "dir"})
+                           "message", "requested_by", "root", "dir", "also_logs"})
 
 
 def redact(obj):
