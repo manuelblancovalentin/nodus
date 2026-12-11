@@ -14,6 +14,22 @@ from . import launch as L
 from .util import fs_type, is_network_fs
 
 
+
+def pidfd_support() -> str | None:
+    """None when pidfds work here; otherwise why not, naming the real cause."""
+    import errno
+
+    if not hasattr(os, "pidfd_open"):
+        return (f"this Python ({sys.executable}, {platform.python_version()}) was built without "
+                "os.pidfd_open, as some standalone builds are; another build would have it")
+    try:
+        os.close(os.pidfd_open(os.getpid()))
+    except OSError as e:
+        if e.errno == errno.ENOSYS:
+            return f"the kernel ({platform.release()}) has no pidfd_open (it needs Linux 5.3 or later)"
+        return f"pidfd_open is refused here ({errno.errorcode.get(e.errno, e.errno)}: a sandbox or seccomp policy)"
+    return None
+
 def _run(*cmd: str) -> str | None:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
@@ -108,7 +124,8 @@ def facts(store) -> dict:
         "delegated_controllers": deleg,
         "linger": linger,
         "kill_user_processes": _logind_kill_user_processes(),
-        "pidfd": hasattr(os, "pidfd_open"),
+        "pidfd": pidfd_support() is None,
+        "pidfd_missing": pidfd_support(),
         "subreaper": True,
         "boot_id": proc.boot_id(),
         "store": {"home": store.home, "home_fs": fs_type(store.home), "index_dir": store.index_dir,
@@ -179,8 +196,9 @@ def report(f: dict) -> tuple[list[str], int]:
         if missing and f["tier"] == L.TIER_SYSTEMD:
             add(warn, f"controllers not delegated to your user manager: {', '.join(sorted(missing))} "
                       "(limits on those resources will not work; accounting of CPU still does)")
-    if not f["pidfd"]:
-        add(warn, "no pidfd support (Python < 3.9 or old kernel): PID-reuse protection uses start times only")
+    if not f["pidfd"]:  # nodus works without it: not a warning
+        add(info, f"no pidfd: {f['pidfd_missing']}. nodus works without it: signals are checked against "
+                  "start times, and watchers poll for a process's exit instead of being woken")
     s = f["store"]
     add(info, f"store {s['home']} ({s['home_fs']}), index {s['index_dir']} ({s['index_fs']})")
     add(info, f"store schema {s['schema']} (this nodus reads up to {s['schema_supported']}), "

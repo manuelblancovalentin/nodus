@@ -104,3 +104,32 @@ def test_doctor_reports_installation_legacy_data_and_active_jobs(home, tmp_path)
     assert f"the first `nodus` on PATH is {other}" in r.stdout and "Don't upgrade" in r.stdout
     assert (fake_home / ".nodus" / "nodus.db").read_bytes() == b"legacy"
     api.cancel([j], Store(home))
+
+
+@pytest.mark.parametrize("case,expect", [
+    ("missing", "was built without os.pidfd_open"),
+    ("enosys", "needs Linux 5.3 or later"),
+    ("eperm", "a sandbox or seccomp policy"),
+])
+def test_doctor_names_the_real_pidfd_cause_and_does_not_fail_for_it(store, monkeypatch, case, expect):
+    """B12: an interpreter without os.pidfd_open is not 'Python < 3.9', and nodus works without it."""
+    import errno
+
+    from nodus import doctor
+
+    if case == "missing":
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    else:
+        code = errno.ENOSYS if case == "enosys" else errno.EPERM
+
+        def refuse(pid, flags=0):
+            raise OSError(code, os.strerror(code))
+        monkeypatch.setattr(os, "pidfd_open", refuse, raising=False)
+    why = doctor.pidfd_support()
+    assert expect in why and "3.9" not in why
+    f = doctor.facts(store)
+    assert f["pidfd"] is False and f["pidfd_missing"] == why
+    lines, worst = doctor.report(f)
+    line = next(x for x in lines if "no pidfd" in x)
+    assert "WARN" not in line
+    assert worst == doctor.report(dict(f, pidfd=True, pidfd_missing=None))[1]  # does not change the exit code
