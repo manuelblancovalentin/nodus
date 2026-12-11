@@ -1,0 +1,2 @@
+{"id": "skill-nodus-python-import", "cat": "skills", "q": "How do I submit nodus jobs from Python?", "facts": ["import nodus", "nodus.submit", "JobManager"], "pages": ["skills/nodus-python"]}
+{"id": "skill-nodus-python-and", "cat": "skills", "q": "Why does `and` between two nodus jobs raise an error?", "facts": ["TypeError", "&"], "pages": ["skills/nodus-python"]}

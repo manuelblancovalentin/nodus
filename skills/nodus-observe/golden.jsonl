@@ -1,0 +1,2 @@
+{"id": "skill-nodus-observe-adopt", "cat": "skills", "q": "How do I follow a process that nodus did not start?", "facts": ["nodus adopt", "--dry-run", "read-only"], "pages": ["skills/nodus-observe"]}
+{"id": "skill-nodus-observe-unknown", "cat": "skills", "q": "Why does an observed nodus job end as unknown?", "facts": ["unknown", "--completion-file"], "pages": ["skills/nodus-observe"]}

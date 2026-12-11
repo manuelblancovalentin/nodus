@@ -1,0 +1,3 @@
+{"id": "skill-nodus-jobs-submit", "cat": "skills", "q": "How do I run a long command in the background on kona without nohup or tmux?", "facts": ["nodus submit", "nodus wait", "nodus logs"], "pages": ["skills/nodus-jobs"]}
+{"id": "skill-nodus-jobs-stop", "cat": "skills", "q": "How do I stop a nodus job and everything it started?", "facts": ["nodus cancel", "whole process tree"], "pages": ["skills/nodus-jobs"]}
+{"id": "skill-nodus-jobs-rerun-env", "cat": "skills", "q": "Which environment does nodus rerun use?", "facts": ["nodus rerun", "current environment"], "pages": ["skills/nodus-jobs"]}

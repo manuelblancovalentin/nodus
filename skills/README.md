@@ -28,5 +28,22 @@ mkdir -p ~/.claude/skills && cp -r "$(nodus paths skills)"/nodus-* ~/.claude/ski
 
 Or for a single project, copy them into that project's `.claude/skills/` instead.
 
+## Tests
+
+Each skill has two test files beside its `SKILL.md`, contributed by the Kona deployment:
+- `smoke.sh` runs the skill's own commands with the real nodus in a scratch store and checks the
+  results (exit codes, states, logs). It needs bash and no privileges, writes nothing outside a
+  temporary folder, and takes a few seconds. To check an installed version:
+
+  ```bash
+  NODUS_BIN="$(command -v nodus)" bash "$(nodus paths skills)/nodus-jobs/smoke.sh"
+  ```
+
+- `golden.jsonl` holds the questions an agent should be able to answer from the skill, with the
+  facts each answer needs. `tests/test_skills.py` checks that the skill still states every fact,
+  and runs every `smoke.sh` on both isolation tiers.
+
+Agents load only `SKILL.md`, so copying a whole skill folder brings the tests along harmlessly.
+
 Agents changing nodus itself get [`.claude/skills/nodus-dev`](../.claude/skills/nodus-dev/SKILL.md)
 automatically when they work in this repository.

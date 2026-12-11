@@ -1,0 +1,3 @@
+{"id": "skill-nodus-diagnose-stuck", "cat": "skills", "q": "My nodus job stays waiting. How do I find out why?", "facts": ["nodus show", "queued"], "pages": ["skills/nodus-diagnose"]}
+{"id": "skill-nodus-diagnose-lost", "cat": "skills", "q": "What does the state lost mean for a nodus job?", "facts": ["lost", "exit record", "nodus resolve"], "pages": ["skills/nodus-diagnose"]}
+{"id": "skill-nodus-diagnose-unknown", "cat": "skills", "q": "Why can't I rerun an unknown nodus job?", "facts": ["unknown", "nodus resolve"], "pages": ["skills/nodus-diagnose"]}

@@ -60,7 +60,10 @@ names nodus and each dependency with one wheel, its PyPI URL and its SHA-256 has
    ```
 
    This checks a signature, recorded in a public transparency log, binding the file's hash to a
-   run of `.github/workflows/release.yml` in that repository.
+   run of `.github/workflows/release.yml` in that repository. `gh attestation` needs a recent
+   GitHub CLI; the `gh` packaged by some distributions (Ubuntu 24.04's, for one) is too old for
+   it. Without it, checks 2 to 4 still hold, and building the lock yourself with `pip lock` for
+   the same version and Python is a further check: it should give the same packages and hashes.
 2. **It is the file the release lists**: compare `sha256sum pylock.nodus-0-2-0a3-py312.toml` with
    the release notes and `PYLOCK-SHA256SUMS`.
 3. **It installs the released nodus**: its `nodus` entry's hash equals the wheel's line in the

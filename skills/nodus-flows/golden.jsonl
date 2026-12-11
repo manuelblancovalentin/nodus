@@ -1,0 +1,3 @@
+{"id": "skill-nodus-flows-after", "cat": "skills", "q": "How do I start a job only after another one succeeded, with nodus?", "facts": ["--after", "ok(J)"], "pages": ["skills/nodus-flows"]}
+{"id": "skill-nodus-flows-matrix", "cat": "skills", "q": "How do I run a parameter sweep with at most four jobs at once in nodus?", "facts": ["max_parallel = 4", "matrix"], "pages": ["skills/nodus-flows"]}
+{"id": "skill-nodus-flows-night", "cat": "skills", "q": "How do I make a nodus job wait until 2 am?", "facts": ["after(\"02:00\")"], "pages": ["skills/nodus-flows"]}
