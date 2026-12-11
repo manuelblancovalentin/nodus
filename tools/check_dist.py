@@ -129,7 +129,11 @@ def inspect_artifacts(whl: str, sdist: str, tools_py: str, version: str) -> dict
     di = f"nodus-{version}.dist-info"
     need = ["nodus/__init__.py", "nodus/_shim.py", "nodus/cli.py", "nodus/tui.py", "nodus/py.typed",
             f"{di}/METADATA", f"{di}/entry_points.txt", f"{di}/licenses/LICENSE",
-            f"nodus-{version}.data/data/share/man/man1/nodus.1"]
+            f"nodus-{version}.data/data/share/man/man1/nodus.1", "_nodus_entry.py",
+            f"nodus-{version}.data/data/share/nodus/tldr/nodus.md",
+            f"nodus-{version}.data/data/share/nodus/skills/README.md"] + [
+            f"nodus-{version}.data/data/share/nodus/skills/{k}/SKILL.md"
+            for k in sorted(os.listdir(os.path.join(ROOT, "skills"))) if os.path.isdir(os.path.join(ROOT, "skills", k))]
     missing = [n for n in need if n not in names]
     junk = [n for n in names if re.search(r"(__pycache__|\.pyc$|^tests/|\.claude|\.github)", n)]
     record("wheel contents", not missing and not junk, f"missing={missing} junk={junk}; {len(names)} files")
@@ -155,8 +159,8 @@ def inspect_artifacts(whl: str, sdist: str, tools_py: str, version: str) -> dict
     if "Operating System :: POSIX :: Linux" not in fields.get("Classifier", []):
         problems.append("no Linux classifier")
     ep = z.read(f"{di}/entry_points.txt").decode()
-    if "nodus = nodus.cli:main" not in ep:
-        problems.append("console script nodus = nodus.cli:main missing")
+    if "nodus = _nodus_entry:main" not in ep:
+        problems.append("console script nodus = _nodus_entry:main missing (it isolates nodus' own interpreter)")
     if "Linux" not in meta.split("\n\n", 1)[1][:4000]:
         problems.append("the long description does not say Linux early on")
     record("wheel metadata", not problems, "; ".join(problems) or
@@ -370,6 +374,50 @@ def environment_inheritance(exe: str, work: str, other_py: str) -> None:
            f"tool python {tool_py}; job python {got.get('exe')} ({got.get('version')}); {got or log[-300:] + r.stderr}")
 
 
+def isolation_and_paths(whl: str, work: str, base_py: str, version: str) -> None:
+    """The command ignores a conflicting nodus/textual on PYTHONPATH or in the current directory,
+    with the plainest launcher (pip's, no interpreter flag) and with pip --user; jobs still get the
+    caller's PYTHONPATH; `nodus paths` finds the shared files wherever share/ is."""
+    shadow = os.path.join(work, "shadow")
+    for d in (os.path.join(shadow, "nodus"), os.path.join(shadow, "textual")):
+        os.makedirs(d, exist_ok=True)
+    with open(os.path.join(shadow, "nodus", "__init__.py"), "w") as f:
+        f.write("__version__ = 'shadow'\n")
+    with open(os.path.join(shadow, "nodus", "cli.py"), "w") as f:
+        f.write("def main(argv=None):\n    print('HIJACKED')\n    return 9\n")
+    with open(os.path.join(shadow, "textual", "__init__.py"), "w") as f:
+        f.write("raise ImportError('HIJACKED textual')\n")
+    targets = []
+    d = os.path.join(work, "iso-venv")
+    venv(d, base_py, whl, env=clean_env())
+    targets.append(("venv (pip launcher)", os.path.join(d, "bin", "nodus"), {}))
+    ub = os.path.join(work, "iso-userbase")
+    r = run([base_py, "-m", "pip", "install", "--user", "--break-system-packages", "--no-warn-script-location", whl],
+            env=clean_env(PYTHONUSERBASE=ub, PYTHONNOUSERSITE=""), timeout=1200)  # a private user base, not ~/.local
+    if r.returncode == 0:
+        targets.append(("pip --user", os.path.join(ub, "bin", "nodus"), {"PYTHONUSERBASE": ub, "PYTHONNOUSERSITE": ""}))
+    else:
+        record("isolation: pip --user", None, "pip --user refused here: " + r.stderr[-200:])
+    for label, exe, extra in targets:
+        env = clean_env(PYTHONPATH=shadow, NODUS_HOME=os.path.join(work, "store-iso"), **extra)
+        v = run([exe, "--version"], env=env).stdout.strip()
+        vc = run([exe, "--version"], env=clean_env(**extra), cwd=shadow).stdout.strip()
+        p = json.loads(run([exe, "paths", "--json"], env=env).stdout or "{}")
+        files = [p.get("man"), p.get("tldr")] + [os.path.join(p.get("skills") or "", k, "SKILL.md")
+                                                  for k in p.get("skill_names") or []]
+        ok_paths = len(p.get("skill_names") or []) >= 4 and all(f and os.path.isfile(f) for f in files)
+        j = run([exe, "run", "-p", "iso", "--", "sh", "-c", 'echo "PP=$PYTHONPATH"'], env=env)
+        out = run([exe, "ls", "-a", "-p", "iso", "--json"], env=env).stdout
+        jid = json.loads(out)[-1]["id"] if out.strip().startswith("[") and json.loads(out) else None
+        log = run([exe, "logs", str(jid)], env=env).stdout if jid else ""
+        record("isolation: a conflicting nodus/textual on PYTHONPATH or in the cwd is ignored",
+               v == vc == f"nodus {version}", f"{v!r} / {vc!r}", install=label)
+        record("isolation: jobs still get the caller's PYTHONPATH", j.returncode == 0 and f"PP={shadow}" in log,
+               log.strip()[-200:], install=label)
+        record("nodus paths: man page, tldr page and skills are installed and found", ok_paths,
+               json.dumps({k: p.get(k) for k in ("man", "tldr", "skills", "skill_names")}), install=label)
+
+
 # --------------------------------------------------------------------------- 4/5. legacy and upgrades
 
 
@@ -499,6 +547,7 @@ def main() -> int:
     other = next((p for p in pythons[1:] if py_version(p) != py_version(pythons[0])), pythons[0])
     if exe:
         environment_inheritance(exe, work, other)
+    isolation_and_paths(whl, work, pythons[0], version)
     if a.legacy_wheel:
         legacy_checks(os.path.abspath(a.legacy_wheel), whl, exe, work, pythons[0], version)
     else:

@@ -34,6 +34,7 @@ RAW = "https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/"
 PAGES = [
     ("overview", "Overview", ["docs/overview.md"]),
     ("install", "Install, upgrade, roll back", ["docs/install.md"]),
+    ("deploy", "Managed multi-user servers", ["docs/deploy.md"]),
     ("quickstart", "Quick start", ["docs/quickstart.md"]),
     ("dashboard", "The monitor panel", ["README.md#The monitor panel"]),
     ("jobs", "Jobs, names and dependencies", ["README.md#Referring to jobs", "README.md#Conditions: jobs that start on logic",

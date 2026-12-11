@@ -16,6 +16,16 @@ Stdlib only. Every subcommand either succeeds, or prints why and exits 1; none u
     smoke      FILE [--python PY]           install one artifact into a fresh venv and use it
     find-rehearsal --commit SHA [--repo R]  the successful rehearsal run for SHA (needs `gh`)
     notes      [--version V]                the changelog section, for release notes
+    lock       OUTDIR --version V [--python PY] [--find-links DIR] [--sums FILE]
+                                            pylock.nodus-<V>-py3NN.toml for PY's Python: nodus and
+                                            its dependencies, one wheel each, with SHA-256 hashes
+    lock-verify LOCK... [--version V] [--sums FILE] [--pypi] [--local]
+                                            a lock's structure and labels; nodus's hash matches the
+                                            release; with --pypi, every wheel and hash is what
+                                            PyPI serves (an administrator's independent check)
+    lock-smoke LOCK --pipx PIPX --python PY install from the lock with pipx as an administrator
+                                            would (--global, --suffix, pin), and refuse a lock
+                                            with one wrong hash
 
 GITHUB_OUTPUT gets key=value results when it is set.
 """
@@ -354,6 +364,196 @@ def notes(version: str | None) -> None:
     print(body)
 
 
+# ------------------------------------------------------------------ dependency locks (PEP 751)
+#
+# `pip lock` resolves for the interpreter that runs it: it has no option to lock for another
+# Python version or platform. So each supported Python gets its own lock, labelled in its name and,
+# enforced by installers, in `requires-python`. nodus and its dependencies are pure-Python wheels
+# (py3-none-any), so one lock serves every Linux architecture.
+
+LOCK_MIN_PIP = (25, 1)
+WHEELS_HOST = "https://files.pythonhosted.org/packages/"
+
+
+def lock_name(version: str, py: str) -> str:
+    return f"pylock.{NAME}-{version.replace('.', '-')}-py{py.replace('.', '')}.toml"
+
+
+def _toml():
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10: the copy pip carries
+        from pip._vendor import tomli as tomllib
+    return tomllib
+
+
+def _sums(path: str | None) -> dict[str, str]:
+    if not path:
+        return {}
+    out = {}
+    for line in open(path).read().splitlines():
+        if line.strip():
+            h, name = line.split(None, 1)
+            out[name.lstrip("*")] = h
+    return out
+
+
+def make_lock(outdir: str, version: str, python: str, find_links: str | None, sums: str | None) -> str:
+    """Lock nodus==VERSION for *python*. With *find_links* (a rehearsal, before any index has the
+    candidate), nodus comes from that directory and its URL is a local file."""
+    r = subprocess.run([python, "-c", "import sys, pip; print('%d.%d' % sys.version_info[:2], pip.__version__)"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Refused(f"{python}: cannot run pip: {r.stderr.strip()}")
+    py, pipv = r.stdout.split()
+    if tuple(int(x) for x in re.findall(r"\d+", pipv)[:2]) < LOCK_MIN_PIP:
+        raise Refused(f"pip {pipv} has no `pip lock`; need {'.'.join(map(str, LOCK_MIN_PIP))} or newer")
+    os.makedirs(outdir, exist_ok=True)
+    path = os.path.join(outdir, lock_name(version, py))
+    args = [python, "-m", "pip", "lock", "--quiet", "--disable-pip-version-check", "--only-binary", ":all:",
+            "--index-url", "https://pypi.org/simple/", "-o", path]
+    if find_links:
+        args += ["--find-links", os.path.abspath(find_links)]
+    r = subprocess.run([*args, f"{NAME}=={version}"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Refused(f"pip lock failed:\n{r.stdout}\n{r.stderr}")
+    text = open(path).read()
+    head = 'created-by = "pip"\n'
+    if not text.startswith('lock-version = "1.0"\n') or head not in text:
+        raise Refused(f"{path}: not the pip lock format this check knows")
+    label = (f"# nodus {version} and its dependencies, one wheel each with its SHA-256 hash, for CPython {py} "
+             f"on Linux.\n# Made by `pip lock` ({pipv}); see docs/install.md, \"Managed servers\".\n")
+    text = label + text.replace(head, head + f'requires-python = "=={py}.*"\n'
+                                f'environments = ["python_version == \'{py}\' and sys_platform == \'linux\'"]\n', 1)
+    with open(path, "w") as f:
+        f.write(text)
+    check_lock(path, version, sums, local=bool(find_links))
+    out(lock=path, lock_sha256=sha256(path))
+    return path
+
+
+def check_lock(path: str, version: str | None, sums: str | None, local: bool = False) -> dict:
+    """The lock pins nodus *version* and its whole closure as hashed wheels, and is labelled for one
+    Python on Linux. Returns {name: (version, wheel file name, url, sha256)}."""
+    try:
+        data = _toml().load(open(path, "rb"))
+    except Exception as e:  # noqa: BLE001
+        raise Refused(f"{path}: not valid TOML ({e})") from None
+    base = os.path.basename(path)
+    m = re.fullmatch(r"pylock\.nodus-([0-9a-z-]+)-py3(\d+)\.toml", base)
+    if not m:
+        raise Refused(f"{base}: expected a name like {lock_name('X.Y.Z', '3.12')}")
+    py = f"3.{m.group(2)}"
+    if data.get("lock-version") != "1.0":
+        raise Refused(f"{base}: lock-version {data.get('lock-version')!r}, expected '1.0'")
+    if data.get("requires-python") != f"=={py}.*":
+        raise Refused(f"{base}: requires-python is {data.get('requires-python')!r}, expected '=={py}.*'")
+    pkgs = {}
+    for p in data.get("packages", []):
+        name = p.get("name")
+        extra = {"sdist", "archive", "directory", "vcs"} & set(p)
+        if extra:
+            raise Refused(f"{base}: {name} comes as {', '.join(sorted(extra))}; only wheels are allowed")
+        wheels = p.get("wheels") or []
+        if len(wheels) != 1:
+            raise Refused(f"{base}: {name} has {len(wheels)} wheels, expected exactly 1")
+        w = wheels[0]
+        h = (w.get("hashes") or {}).get("sha256", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", h):
+            raise Refused(f"{base}: {name} has no SHA-256 hash")
+        url = w.get("url") or ""
+        if not url.startswith(WHEELS_HOST) and not (local and name == NAME and url.startswith("file://")):
+            raise Refused(f"{base}: {name} comes from {url or w.get('path')!r}, not {WHEELS_HOST}")
+        if not w.get("name", "").endswith("-none-any.whl"):
+            raise Refused(f"{base}: {w.get('name')} is not a pure-Python wheel; the lock would be platform-specific")
+        if name in pkgs:
+            raise Refused(f"{base}: {name} appears twice")
+        pkgs[name] = (p.get("version"), w["name"], url, h)
+    if NAME not in pkgs:
+        raise Refused(f"{base}: does not contain {NAME}")
+    if version and (pkgs[NAME][0] != version or m.group(1) != version.replace(".", "-")):
+        raise Refused(f"{base}: pins {NAME} {pkgs[NAME][0]}, expected {version}")
+    want = _sums(sums)
+    if want:
+        wheel = pkgs[NAME][1]
+        if want.get(wheel) != pkgs[NAME][3]:
+            raise Refused(f"{base}: {wheel} has hash {pkgs[NAME][3]}, the release records {want.get(wheel)}")
+    return pkgs
+
+
+def verify_lock_on_pypi(path: str, pkgs: dict) -> None:
+    """Every wheel in the lock is a file PyPI serves for that version, with that URL and hash."""
+    for name, (ver, wheel, url, h) in sorted(pkgs.items()):
+        try:
+            with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{ver}/json", timeout=60) as r:
+                files = {u["filename"]: u for u in json.load(r)["urls"]}
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise Refused(f"{name} {ver}: PyPI could not be asked ({e})") from None
+        f = files.get(wheel)
+        if f is None:
+            raise Refused(f"{os.path.basename(path)}: PyPI has no {wheel} for {name} {ver}")
+        if f["digests"]["sha256"] != h or f["url"] != url:
+            raise Refused(f"{os.path.basename(path)}: {wheel} differs from what PyPI serves "
+                          f"(sha256 {f['digests']['sha256']}, url {f['url']})")
+        if f.get("yanked"):
+            print(f"  warning: {wheel} is yanked on PyPI")
+    print(f"  ok  {os.path.basename(path)}: {len(pkgs)} wheels, each exactly as PyPI serves it")
+
+
+def lock_smoke(lock: str, pipx: str, python: str) -> None:
+    """As an administrator would: pipx install --global --suffix --lock, pin; then the same with one
+    dependency's hash changed, which must install nothing."""
+    pkgs = check_lock(lock, None, None, local=True)
+    version = pkgs[NAME][0]
+    suffix = f"-{version}"
+    with tempfile.TemporaryDirectory(prefix="nodus-lock-") as d:
+        env = dict(os.environ, PIPX_GLOBAL_HOME=os.path.join(d, "opt"), PIPX_GLOBAL_BIN_DIR=os.path.join(d, "bin"),
+                   PIPX_GLOBAL_MAN_DIR=os.path.join(d, "man"), PIPX_HOME=os.path.join(d, "home"),
+                   PIPX_BIN_DIR=os.path.join(d, "ubin"), PIPX_MAN_DIR=os.path.join(d, "uman"), HOME=d)
+        env.pop("PYTHONPATH", None)
+
+        def px(*args):
+            return subprocess.run([pipx, *args], env=env, capture_output=True, text=True, timeout=600)
+        r = px("install", "--global", "--python", python, f"--suffix={suffix}", "--lock", lock, f"{NAME}=={version}")
+        if r.returncode != 0:
+            raise Refused(f"pipx install --lock failed:\n{r.stdout}\n{r.stderr}")
+        app = os.path.join(d, "bin", f"{NAME}{suffix}")
+        got = subprocess.run([app, "--version"], env=env, capture_output=True, text=True).stdout.strip()
+        if got != f"{NAME} {version}":
+            raise Refused(f"{app} --version printed {got!r}")
+        r = px("pin", "--global", f"{NAME}{suffix}")
+        if r.returncode != 0:
+            raise Refused(f"pipx pin failed: {r.stderr}")
+        venvs = os.listdir(os.path.join(d, "opt", "venvs"))
+        if len(venvs) != 1:
+            raise Refused(f"expected one environment, found {venvs}")
+        venv = os.path.join(d, "opt", "venvs", venvs[0])
+        frozen = subprocess.run([os.path.join(venv, "bin", "python"), "-m", "pip", "list", "--format=json"],
+                                capture_output=True, text=True)
+        if frozen.returncode == 0:  # a uv-made environment has no pip; pipx then checked it itself
+            have = {x["name"].lower().replace("_", "-"): x["version"] for x in json.loads(frozen.stdout)}
+            for name, (ver, *_rest) in pkgs.items():
+                if have.get(name) != ver:
+                    raise Refused(f"{name}: installed {have.get(name)}, the lock says {ver}")
+        paths = json.loads(subprocess.run([app, "paths", "--json"], env=env, capture_output=True, text=True).stdout)
+        for k in ("man", "tldr", "skills"):
+            if not paths.get(k) or not os.path.exists(paths[k]):
+                raise Refused(f"the installed copy has no {k}: {paths.get(k)}")
+        # one wrong hash: nothing may be installed
+        bad = os.path.join(d, os.path.basename(lock))
+        dep = next(n for n in sorted(pkgs) if n != NAME)
+        text = open(lock).read().replace(pkgs[dep][3], "0" * 64)
+        with open(bad, "w") as f:
+            f.write(text)
+        r = px("install", "--global", "--python", python, "--suffix=-bad", "--lock", bad, f"{NAME}=={version}")
+        if r.returncode == 0:
+            raise Refused(f"a lock with a wrong hash for {dep} was installed")
+        if len(os.listdir(os.path.join(d, "opt", "venvs"))) != 1:
+            raise Refused("the refused install left an environment behind")
+    print(f"  ok  {os.path.basename(lock)}: pipx --global --suffix --lock --pin works, {app.rsplit('/', 1)[1]} runs "
+          f"{version}, man/tldr/skills present; a wrong hash for {dep} installs nothing")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -381,6 +581,22 @@ def main(argv=None) -> int:
     p.add_argument("--repo")
     p = sub.add_parser("notes")
     p.add_argument("--version")
+    p = sub.add_parser("lock")
+    p.add_argument("outdir")
+    p.add_argument("--version", required=True)
+    p.add_argument("--python", default=sys.executable, help="the interpreter to lock for (runs its pip)")
+    p.add_argument("--find-links", help="rehearsal: take nodus from this directory")
+    p.add_argument("--sums", help="SHA256SUMS of the release: nodus's hash must match")
+    p = sub.add_parser("lock-verify")
+    p.add_argument("locks", nargs="+")
+    p.add_argument("--version")
+    p.add_argument("--sums")
+    p.add_argument("--pypi", action="store_true", help="also check every wheel against what PyPI serves")
+    p.add_argument("--local", action="store_true", help="accept nodus from a local file (a rehearsal lock)")
+    p = sub.add_parser("lock-smoke")
+    p.add_argument("lock")
+    p.add_argument("--pipx", required=True)
+    p.add_argument("--python", required=True, help="the interpreter pipx builds the environment with")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "source":
@@ -397,6 +613,18 @@ def main(argv=None) -> int:
             smoke(os.path.abspath(a.artifact), a.python)
         elif a.cmd == "find-rehearsal":
             find_rehearsal(a.commit, a.repo)
+        elif a.cmd == "lock":
+            make_lock(a.outdir, a.version, a.python, a.find_links, a.sums)
+        elif a.cmd == "lock-verify":
+            for lk in a.locks:
+                pkgs = check_lock(lk, a.version, a.sums, local=a.local)
+                py = "3." + re.search(r"-py3(\d+)\.toml$", lk).group(1)
+                print(f"  ok  {os.path.basename(lk)}: {NAME} {pkgs[NAME][0]} and {len(pkgs) - 1} dependencies, "
+                      f"all hashed wheels, for Python {py}")
+                if a.pypi:
+                    verify_lock_on_pypi(lk, pkgs)
+        elif a.cmd == "lock-smoke":
+            lock_smoke(os.path.abspath(a.lock), a.pipx, a.python)
         else:
             notes(a.version)
     except Refused as e:

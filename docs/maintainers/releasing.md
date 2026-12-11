@@ -14,13 +14,15 @@ The repository and indexes are already configured:
 ## How a release flows
 
 ```
-main ─► Run workflow "Release" on main ─► build once ─► checks ─► clean installs 3.10–3.14
-          (rehearsal run)                  │
+main ─► Run workflow "Release" on main ─► build once ─► checks ─► clean installs 3.10–3.14,
+          (rehearsal run)                  │                          and a lock of the candidate
+                                           │                          installed with pipx --lock
                                            └─► approve `testpypi` ─► upload ─► TestPyPI serves
                                                                                the same hashes
 push tag vX on that commit ─► find the rehearsal run ─► download its artifacts ─► same hashes,
           (production run)    same as TestPyPI ─► approve `pypi` ─► upload ─► PyPI serves the
-                              same hashes ─► install from PyPI ─► DRAFT GitHub release
+                              same hashes ─► install from PyPI ─► locks from PyPI, one per
+                              Python, checked and installed ─► attest ─► DRAFT GitHub release
 publish the draft by hand ─► Zenodo deposit ─► add the DOI (new commit; the tag is never moved)
 ```
 
@@ -31,6 +33,16 @@ downloads the rehearsal run's artifacts (kept 90 days) and refuses unless:
 - TestPyPI serves exactly those files.
 
 What PyPI gets is therefore byte-for-byte what was rehearsed.
+
+**Dependency locks.** The release page also gets `pylock.nodus-<version>-py3NN.toml` for each
+supported Python, and `PYLOCK-SHA256SUMS` ([deploy.md](../deploy.md#the-lock-files)). They are
+made only after PyPI serves the release, by `pip lock "nodus==<version>"` under each Python:
+before that no index has the files, and a lock of a local wheel records no index URL. The
+`locks` job checks each against PyPI (`release_check.py lock-verify --pypi`), installs from it
+with pipx 1.20 as an administrator would and checks that one wrong hash installs nothing
+(`lock-smoke`); `locks-attest` then signs their provenance, and the draft carries them. The
+rehearsal runs the same lock procedure with the candidate wheel (`--find-links dist`), so a
+problem shows before anything is uploaded. Locks are release assets, never PyPI files.
 
 ## Checklist
 
@@ -97,8 +109,10 @@ checks and installs the candidate, then stops.
 
 ### 5. GitHub Release and Zenodo (permanent)
 
-- [ ] Review the draft: title, notes (taken from the changelog), the attached wheel, sdist and
-      `SHA256SUMS`, and the "pre-release" flag (set automatically for a/b/rc).
+- [ ] Review the draft: title, notes (taken from the changelog, plus the SHA-256 of every file),
+      the attached wheel, sdist, `SHA256SUMS`, the five `pylock.*.toml` and `PYLOCK-SHA256SUMS`,
+      and the "pre-release" flag (set automatically for a/b/rc).
+- [ ] `gh attestation verify <one lock> --repo manuelblancovalentin/nodus` passes.
 - [ ] Check `CITATION.cff` on the tagged commit (authors, title, version). Zenodo builds the
       deposit metadata from it.
 - [ ] Publish the draft. Zenodo archives it within minutes.

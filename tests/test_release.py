@@ -47,9 +47,12 @@ def test_permissions_are_minimal_and_job_scoped():
     assert load("ci.yml")["permissions"] == {"contents": "read"}
     for name, job in wf["jobs"].items():
         perms = job["permissions"]  # every job states its own
-        if "id-token" in perms:
+        if name == "locks-attest":  # signs the locks' provenance; uploads nothing
+            assert perms == {"id-token": "write", "attestations": "write"} and "environment" not in job
+        elif "id-token" in perms:
             assert perms == {"id-token": "write"}, name
             assert job["environment"]["name"] in ("pypi", "testpypi"), name
+        assert "attestations" not in perms or name == "locks-attest", name
         assert perms.get("contents", "read") == "read" or name == "github-release", name
         assert "packages" not in perms and "pull-requests" not in perms, name
 
@@ -61,6 +64,10 @@ def test_upload_jobs_run_no_repository_code():
             continue
         uses = [s.get("uses", "").split("@")[0] for s in job["steps"]]
         assert "actions/checkout" not in uses and "actions/setup-python" not in uses, name
+        if name == "locks-attest":
+            assert uses == ["actions/download-artifact", "actions/attest-build-provenance"], uses
+            assert not any("run" in s for s in job["steps"])
+            continue
         assert uses[-1] == "pypa/gh-action-pypi-publish", name
         runs = [s["run"] for s in job["steps"] if "run" in s]
         assert runs == ["sha256sum --check --strict SHA256SUMS && rm SHA256SUMS candidate.json"], name
@@ -83,6 +90,10 @@ def test_environments_match_their_refs_and_production_never_builds():
     assert reaches("testpypi-publish", "build") and not reaches("testpypi-publish", "promote")
     assert reaches("pypi-publish", "promote") and not reaches("pypi-publish", "build")
     assert reaches("github-release", "pypi-verify")
+    # the published locks come from what PyPI serves, after the upload, and are attested first
+    assert reaches("locks", "pypi-verify") and reaches("github-release", "locks-attest")
+    assert "--find-links" not in str(jobs["locks"]["steps"]) and "--pypi" in str(jobs["locks"]["steps"])
+    assert "--find-links dist" in str(jobs["install"]["steps"])  # the rehearsal locks the candidate
     text = open(os.path.join(ROOT, ".github", "workflows", "release.yml")).read()
     prod = text[text.index("  promote:"):]
     assert "python -m build" not in prod and "find-rehearsal" in prod and "run-id:" in prod
@@ -226,7 +237,7 @@ def test_index_state_resumes_or_refuses(tree, rc, tmp_path, monkeypatch):
 def test_release_notes_come_from_the_changelog(rc):
     v = rc.source_version()
     head, body = rc.changelog_section(v)
-    assert head.split()[0] == v and "Passive observation" in body
+    assert head.split()[0] == v and "\n### " in body and "\n## " not in body  # this version's section only
 
 
 def test_citation_metadata():
@@ -270,3 +281,61 @@ def test_prerelease_badge_must_name_the_version(rc):
         rc.check_pypi_badge(good, "0.2.0", prerelease=False)
     rc.check_pypi_badge(good.replace("0.2.0a2", "0.2.0rc1").replace("alpha", "release%20candidate"),
                         "0.2.0rc1", prerelease=True)
+
+
+# --------------------------------------------------------------------------- dependency locks
+
+
+LOCK = """lock-version = "1.0"
+created-by = "pip"
+requires-python = "==3.12.*"
+environments = ["python_version == '3.12' and sys_platform == 'linux'"]
+
+[[packages]]
+name = "nodus"
+version = "1.2.3"
+
+[[packages.wheels]]
+name = "nodus-1.2.3-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/aa/bb/cc/nodus-1.2.3-py3-none-any.whl"
+
+[packages.wheels.hashes]
+sha256 = "%s"
+
+[[packages]]
+name = "rich"
+version = "15.0.0"
+
+[[packages.wheels]]
+name = "rich-15.0.0-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/dd/ee/ff/rich-15.0.0-py3-none-any.whl"
+
+[packages.wheels.hashes]
+sha256 = "%s"
+"""
+
+
+def test_lock_checks(tmp_path, rc):
+    good = LOCK % ("a" * 64, "b" * 64)
+    path = tmp_path / "pylock.nodus-1-2-3-py312.toml"
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{'a' * 64}  nodus-1.2.3-py3-none-any.whl\n{'c' * 64}  nodus-1.2.3.tar.gz\n")
+    path.write_text(good)
+    pkgs = rc.check_lock(str(path), "1.2.3", str(sums))
+    assert set(pkgs) == {"nodus", "rich"} and rc.lock_name("1.2.3", "3.12") == path.name
+
+    def refused(text, name=path.name, version="1.2.3", match=""):
+        p = tmp_path / name
+        p.write_text(text)
+        with pytest.raises(rc.Refused, match=match):
+            rc.check_lock(str(p), version, str(sums))
+        p.unlink()
+    refused(good, version="1.2.4", match="expected 1.2.4")
+    refused(LOCK % ("d" * 64, "b" * 64), match="the release records")       # not the released wheel
+    refused(good.replace("==3.12.*", "==3.11.*"), match="requires-python")    # label disagrees with name
+    refused(good.replace('sha256 = "' + "b" * 64 + '"', 'md5 = "x"'), match="no SHA-256")
+    refused(good.replace("https://files.pythonhosted.org/packages/dd", "https://example.org/dd"), match="not https")
+    refused(good.replace("rich-15.0.0-py3-none-any", "rich-15.0.0-cp312-cp312-linux_x86_64"),
+            match="not a pure-Python wheel")
+    refused(good.replace('[[packages.wheels]]\nname = "rich', '[packages.sdist]\nname = "rich'), match="sdist")
+    refused(good, name="pylock.toml", match="expected a name like")
