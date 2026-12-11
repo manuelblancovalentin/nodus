@@ -764,8 +764,11 @@ class NodusApp(App):
     # ------------------------------------------------------------------ log
     def refresh_log(self) -> None:
         jid = self._selected_job()
-        log = self.query_one("#logview", RichLog)
-        bar = self.query_one("#logpath", Static)
+        try:
+            log = self.query_one("#logview", RichLog)
+            bar = self.query_one("#logpath", Static)
+        except NoMatches:  # the timer fired while the screen is being torn down
+            return
         if self.no_logs:  # nothing below this line may run: it opens the job's output
             if self.log_job != "hidden":
                 log.clear()
