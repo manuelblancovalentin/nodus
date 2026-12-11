@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/nodus/0.2.0a2/"><img src="https://img.shields.io/badge/PyPI-0.2.0a2%20%28alpha%29-blue" alt="PyPI 0.2.0a2 (alpha)"/></a>
+  <a href="https://pypi.org/project/nodus/0.2.0a3/"><img src="https://img.shields.io/badge/PyPI-0.2.0a3%20%28alpha%29-blue" alt="PyPI 0.2.0a3 (alpha)"/></a>
   <a href="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml"><img src="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"/>
@@ -36,7 +36,7 @@ and keeps a durable record you can query at any later moment:
   **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
   *flow*.
 
-> **Status: alpha (0.2.0a2), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: alpha (0.2.0a3), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 **Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
@@ -52,20 +52,27 @@ and keeps a durable record you can query at any later moment:
 Linux, Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
 
 ```bash
-pipx install "nodus==0.2.0a2"      # the nodus command, in its own environment (recommended)
-uv tool install "nodus==0.2.0a2"   # the same, with uv
-pip install "nodus==0.2.0a2"       # to `import nodus` from a project's virtual environment
-nodus --version                    # nodus 0.2.0a2
+pipx install "nodus==0.2.0a3"      # the nodus command, in its own environment (recommended)
+uv tool install "nodus==0.2.0a3"   # the same, with uv
+pip install "nodus==0.2.0a3"       # to `import nodus` from a project's virtual environment
+nodus --version                    # nodus 0.2.0a3
 nodus doctor                       # isolation tier, linger, store
 ```
 
-> **Always name the version.** 0.2.0a2 is a pre-release, so an unpinned `pip install nodus` (or
+> **Always name the version.** 0.2.0a3 is a pre-release, so an unpinned `pip install nodus` (or
 > `pipx`/`uv tool install nodus`) selects **0.1.1, the legacy code** this rewrite replaces (see
 > [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
 > An exact `==` pin needs no `--pre` flag.
 
 To try unreleased work instead, install a commit from `main` by its full hash:
 `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"`.
+
+**For every user of a machine:** `sudo pipx install --global "nodus==0.2.0a3"` (pipx 1.5 or
+newer). Users share the read-only install, and each keeps a private store. Managed servers can
+install versions side by side, with every dependency locked by hash, and switch the default
+deliberately ([docs/deploy.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/deploy.md)).
+See [docs/install.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#three-installation-profiles)
+for the three profiles.
 
 Jobs run with the environment and the `python` of the shell that submits them, not with nodus'
 own interpreter, so a pipx install works with any conda env or venv.
@@ -84,6 +91,8 @@ version next to the old one. [docs/install.md](https://github.com/manuelblancova
 </p>
 
 ```bash
+nodus doctor                                            # your isolation tier; do jobs survive logout?
+loginctl enable-linger                                  # if doctor says linger is off (on a server)
 nodus submit -n prep -- python prep.py                  # name your jobs...
 nodus submit -n train --after prep -- python train.py   # ...and refer to them by name
 nodus submit --when 'ok(train) || failed(prep)' -- python report.py
@@ -330,14 +339,16 @@ zcu104                  1       0       1  closed; opens 14:00             windo
 
 A job reports its own progress by appending lines to the file in `$NODUS_PROGRESS`, which every
 attempt gets. nodus only reads it; nothing is sent anywhere, and outside nodus the helpers do
-nothing, so the same script runs either way.
+nothing, so the same script runs either way. Written by hand from a shell, use
+`"${NODUS_PROGRESS:-/dev/null}"`: outside nodus the variable is unset, and a bare
+`>> "$NODUS_PROGRESS"` would fail (and stop a `set -e` script).
 
 ```bash
 nodus progress 0.42                         # a fraction
 nodus progress 3/10                         # counts
 nodus progress --steps prep train eval      # declare milestones up front (optional)
 nodus progress 5/20 --step train -m "epoch 5"
-echo 'train 6/20' >> "$NODUS_PROGRESS"      # the same, without nodus installed in the job
+echo 'train 6/20' >> "${NODUS_PROGRESS:-/dev/null}"   # the same, without nodus in the job
 ```
 
 ```python
@@ -467,7 +478,7 @@ nodus picks one of two **isolation tiers** (`nodus doctor` tells you which):
 | Each job runs in | its own `systemd-run --user` unit | a detached supervisor |
 | Containment | the cgroup: nothing escapes, not even `setsid` daemons | everything re-parented to the shim while it lives |
 | CPU accounting | exact, from the cgroup | children that were waited for (rusage) |
-| Survives logout | with linger enabled | unless `KillUserProcesses=yes` |
+| Survives logout | only with linger enabled (`loginctl enable-linger`) | with linger, or `KillUserProcesses=no` |
 
 Files are the source of truth. Each job lives in `~/.local/state/nodus/jobs/<id>/`:
 - `spec.json`;
@@ -566,7 +577,7 @@ lazily loaded.
 
 - the website, [www.blancovalentin.me/nodus](https://www.blancovalentin.me/nodus/), with the
   documentation of each release;
-- [installing, upgrading and rolling back](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md), and a [quick start](https://github.com/manuelblancovalentin/nodus/blob/main/docs/quickstart.md);
+- [installing, upgrading and rolling back](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md), [deploying on a managed multi-user server](https://github.com/manuelblancovalentin/nodus/blob/main/docs/deploy.md), and a [quick start](https://github.com/manuelblancovalentin/nodus/blob/main/docs/quickstart.md);
 - [states, failures, recovery and reruns](https://github.com/manuelblancovalentin/nodus/blob/main/docs/states.md), [observation](https://github.com/manuelblancovalentin/nodus/blob/main/docs/observation.md), [notifications](https://github.com/manuelblancovalentin/nodus/blob/main/docs/notifications.md) and [troubleshooting](https://github.com/manuelblancovalentin/nodus/blob/main/docs/troubleshooting.md);
 - the [CLI](https://github.com/manuelblancovalentin/nodus/blob/main/docs/reference/cli.md) and [Python API](https://github.com/manuelblancovalentin/nodus/blob/main/docs/reference/python.md) references, generated from the code;
 - [how nodus compares](https://github.com/manuelblancovalentin/nodus/blob/main/docs/comparison.md) and [versions and compatibility](https://github.com/manuelblancovalentin/nodus/blob/main/docs/compatibility.md);

@@ -87,14 +87,15 @@ blinded experiments, `--no-logs` (never opens job output) or `--progress-only`.
 
 ## Work started outside nodus
 
-`nodus adopt PID` *observes* a process nodus did not start, as a job (see `nodus adopt --help`).
-It is strictly read-only: nodus never signals, schedules or changes it, `cancel`, `rerun` and
-`priority` refuse it, and no job can depend on it. A vanished process only ends the observation
-(`unknown`); outcomes come from its owner's record (`--completion-file FILE`). `nodus observations`
-lists observed jobs. Read its progress with `--progress-from tqdm`, `--progress-regex`, or
-`--progress-file state.json --progress-map done=epoch,total=epochs`. `nodus adopt NEW_PID --job
-JOB` (or the project's `--external-id`) adds a resumed run. `nodus unobserve JOB` stops watching. Always `--dry-run` first, and adopt
-only processes the user asked you to.
+To follow a process nodus did not start, use the `nodus-observe` skill (`nodus adopt`). Observed
+jobs are read-only: never cancel, signal or depend on them.
+
+## On a shared server
+
+- A job gets the environment of the shell that submits it. Submit from the activated environment
+  (venv, conda, modules), or let the job's command activate it itself. A rerun uses the
+  environment of whoever reruns it, and nodus warns when it differs.
+- Before promising that a job survives logout, check `nodus doctor` for linger.
 
 ## Useful submit options
 
@@ -109,7 +110,8 @@ the project), `--wait`, and dependencies: `--after JOB`, `--after-any JOB`, `--a
 Inside a job, report progress so the user sees bars and an ETA: `nodus progress 3/10`,
 `nodus progress 0.4 --step train -m "epoch 4"`, `nodus progress --steps prep train eval` (declare
 milestones first), or append the same text to `$NODUS_PROGRESS` (`echo 'train 3/10' >>
-"$NODUS_PROGRESS"`). Python: `nodus.progress(3, 10, step="train")`, `nodus.track(iterable)`. These
+"${NODUS_PROGRESS:-/dev/null}"`: the default keeps the line harmless outside nodus, where the
+variable is unset). Python: `nodus.progress(3, 10, step="train")`, `nodus.track(iterable)`. These
 do nothing outside nodus, so adding them to scripts you write is safe. `nodus show JOB` prints a
 job's milestones.
 

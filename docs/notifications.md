@@ -1,6 +1,6 @@
 # Local notifications
 
-nodus 0.2.0a2 records **local** notifications: events written as files in the store. It sends
+nodus 0.2 records **local** notifications: events written as files in the store. It sends
 nothing anywhere: no email, chat or webhooks. Triggers that run jobs on events are not
 implemented either. Both are described as future work at the end of this page.
 

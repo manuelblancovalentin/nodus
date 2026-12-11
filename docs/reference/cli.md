@@ -1,4 +1,4 @@
-# CLI reference (nodus 0.2.0a2)
+# CLI reference (nodus 0.2.0a3)
 
 Generated from the code by `tools/gen_reference.py`; do not edit by hand. `man nodus` and
 `nodus COMMAND --help` give the same information.
@@ -35,6 +35,7 @@ positional arguments:
     rerun          start a new attempt of a finished job (it waits for admission like a new job)
     resolve        record what really happened to a lost/unknown job
     stats          usage: jobs, CPU-hours and wall-hours
+    paths          where this installation keeps its man page, tldr page, agent skills and store
     doctor         check this machine and report the isolation tier
     watch          live monitor panel (also: plain `nodus` in a terminal)
     tick           run one admission pass (normally automatic)
@@ -53,7 +54,7 @@ options:
 Run `nodus <command> -h` for details. Docs: https://github.com/manuelblancovalentin/nodus
 ```
 
-Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`show`](#nodus-show), [`tree`](#nodus-tree), [`logs`](#nodus-logs), [`wait`](#nodus-wait), [`cancel`](#nodus-cancel), [`slots`](#nodus-slots), [`resource`](#nodus-resource), [`progress`](#nodus-progress), [`adopt`](#nodus-adopt), [`observations`](#nodus-observations), [`blinded`](#nodus-blinded), [`notify`](#nodus-notify), [`unobserve`](#nodus-unobserve), [`priority`](#nodus-priority), [`archive`](#nodus-archive), [`rerun`](#nodus-rerun), [`resolve`](#nodus-resolve), [`stats`](#nodus-stats), [`doctor`](#nodus-doctor), [`watch`](#nodus-watch), [`tick`](#nodus-tick), [`reindex`](#nodus-reindex).
+Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`show`](#nodus-show), [`tree`](#nodus-tree), [`logs`](#nodus-logs), [`wait`](#nodus-wait), [`cancel`](#nodus-cancel), [`slots`](#nodus-slots), [`resource`](#nodus-resource), [`progress`](#nodus-progress), [`adopt`](#nodus-adopt), [`observations`](#nodus-observations), [`blinded`](#nodus-blinded), [`notify`](#nodus-notify), [`unobserve`](#nodus-unobserve), [`priority`](#nodus-priority), [`archive`](#nodus-archive), [`rerun`](#nodus-rerun), [`resolve`](#nodus-resolve), [`stats`](#nodus-stats), [`paths`](#nodus-paths), [`doctor`](#nodus-doctor), [`watch`](#nodus-watch), [`tick`](#nodus-tick), [`reindex`](#nodus-reindex).
 
 ## nodus submit
 
@@ -507,6 +508,26 @@ options:
   -p, --project PROJECT
   --since DUR           only jobs submitted in the last DUR (e.g. 7d)
   --json
+```
+
+## nodus paths
+
+```text
+usage: nodus paths [-h] [--json] [{python,package,man,tldr,skills,store}]
+
+Print where this installation's files are: the interpreter, the package, the man page, the tldr page, the agent skills, and the store. Changes nothing.
+
+positional arguments:
+  {python,package,man,tldr,skills,store}
+                        print only this path (for scripts)
+
+options:
+  -h, --help            show this help message and exit
+  --json
+
+Examples:
+  man -l "$(nodus paths man)"
+  cp -r "$(nodus paths skills)"/nodus-jobs ~/.claude/skills/
 ```
 
 ## nodus doctor

@@ -28,6 +28,8 @@ nodus CLI / Python API ──► store (files + SQLite index) ◄── reconcil
 
 | Module | Role |
 |---|---|
+| `_nodus_entry.py` (top level, outside the package) | The `nodus` command's entry point. Before importing nodus it re-runs the interpreter isolated (`-I`), restoring only the user site-packages when that is where nodus lives, so a `PYTHONPATH` entry, the current directory or an activated environment cannot replace nodus' own code or dependencies, whatever tool wrote the launcher. `os.environ` is untouched, so jobs still inherit the caller's environment. |
+| `_paths.py` | `nodus paths`: finds the man page, tldr page and agent skills through the distribution's install record, wherever `share/` is. |
 | `_shim.py` | The supervisor. Stdlib only and run with `python -I`. It is a child subreaper, starts the job in its own session, handles signal forwarding and escalation and time limits, kills leftovers, and writes the records. It also holds the `/proc` helpers. |
 | `launch.py` | Writes `intent.json`, `launch.json` and `env.json` (0600), then starts the shim. Tier A uses a `systemd-run --user` unit; Tier B uses a detached process, wrapped in its own scope when launched from inside a service. |
 | `reconcile.py` | Turns one attempt's records plus OS evidence into a `Verdict` (state + evidence). It has no side effects. |
@@ -88,11 +90,15 @@ A job stopped by SIGTERM from outside nodus (e.g. a shutdown) is `failed` with t
 (`nodus resolve ID --as succeeded --note …`). This adds an overlay event; the recorded state and its
 evidence are kept.
 
-A flow's state aggregates its tasks:
-- `running` if any task is launched; otherwise `waiting` if any is waiting;
-- `cancelled` if the flow was cancelled;
-- `failed` if any task is `failed`, `timed_out`, `failed_to_start` or `lost`;
-- otherwise `succeeded`. Skipped and dependency-failed tasks are consequences, not causes.
+A flow's state aggregates its tasks (the first rule that applies; `states.flow_state`):
+- `running` if any task is launched; otherwise `waiting` if any is waiting; otherwise `unknown`
+  if any is unknown;
+- `cancelled` if the flow was cancelled and some task did not succeed;
+- `failed` if any task is `failed`, `timed_out`, `failed_to_start`, `lost` or `dependency_failed`
+  (a task that could not run because something it needed did not succeed leaves the flow's work
+  unfinished);
+- `cancelled` if a task was cancelled on its own;
+- otherwise `succeeded`: every task succeeded or was `skipped` (a branch not taken).
 
 ## Tier A unit properties
 
@@ -177,7 +183,9 @@ latter as `cancelled` with termination `stopped_by_policy` (exit code 122).
 
 `schedule_tick` records pending instants in `<store>/timers.json` (with the boot id), so repeated
 admission passes don't create a timer or sleeper per pass. A scheduled tick for a store that no
-longer exists does nothing.
+longer exists does nothing. One timer serves every job waiting for the same instant, so cancelling
+a job leaves the timer in place (`systemctl --user list-timers 'nodus-*'` shows it): it fires once,
+runs an ordinary tick that finds nothing new to admit, and is unloaded (`--collect`).
 
 ## Progress and milestones
 

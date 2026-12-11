@@ -49,7 +49,7 @@ python docs/demo/record.py   # writes docs/imgs/demo-cli.gif, demo-watch.gif and
 nodus submit --when 'done(train) && after("22:00")' -- python cleanup.py
 
 # a job that reports progress without depending on nodus being installed in its environment
-nodus submit -n count -- sh -c 'for i in $(seq 1 10); do echo "$i/10" >> "$NODUS_PROGRESS"; sleep 1; done'
+nodus submit -n count -- sh -c 'for i in $(seq 1 10); do echo "$i/10" >> "${NODUS_PROGRESS:-/dev/null}"; sleep 1; done'
 
 # give each training run one of four GPUs
 nodus resource add gpu --devices 0,1,2,3 --env CUDA_VISIBLE_DEVICES

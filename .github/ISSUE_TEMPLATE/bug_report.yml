@@ -12,7 +12,7 @@ body:
     attributes:
       label: nodus version
       description: Output of `nodus --version`.
-      placeholder: nodus 0.2.0a2
+      placeholder: nodus 0.2.0a3
     validations:
       required: true
   - type: textarea

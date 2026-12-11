@@ -1,4 +1,4 @@
-.TH NODUS 1 "December 2026" "nodus 0.2.0a2" "User Commands"
+.TH NODUS 1 "December 2026" "nodus 0.2.0a3" "User Commands"
 .SH NAME
 nodus \- project\-oriented job manager and process monitor for shared Linux servers
 .SH SYNOPSIS
@@ -451,6 +451,10 @@ Jobs, attempts, CPU\-hours and wall\-hours: over every attempt, and for each job
 Flows are counted through their tasks, never twice.
 .SS "doctor [\-\-json]"
 Check this machine and report the isolation tier.
+.SS "paths [python|package|man|tldr|skills|store] [\-\-json]"
+Print where this installation keeps its files: the interpreter, the package, this man page, the
+tldr page, the agent skills, and the user's store. With a name, print only that path (for
+scripts). Changes nothing.
 .SS "watch [\-p PROJECT] [\-n SEC] [\-a]"
 The live monitor panel.
 A tree of projects, scopes, flows and jobs with live CPU%, memory and runtime; job details with
@@ -596,6 +600,15 @@ with
 and
 .BR output.log .
 Files are the source of truth; the index can always be rebuilt.
+.TP
+.I <prefix>/share/nodus/
+the tldr page
+.RB ( tldr/nodus.md )
+and the agent skills
+.RB ( skills/ <name> /SKILL.md )
+installed with the package, next to this man page;
+.B nodus paths
+prints where they are.
 .SH EXAMPLES
 .nf
 nodus submit \-n prep \-\- python prep.py

@@ -14,7 +14,7 @@ Start with `nodus doctor`. It reports:
 |---|---|---|
 | `nodus: command not found` after `pip install nodus` | you installed the legacy 0.1.1, which has no `nodus` command | install a 0.2 version explicitly: see the release phases in [install.md](install.md) |
 | `nodus --version` shows an older 0.2 | another installation is first on PATH | `type -a nodus`, then `nodus doctor` |
-| Jobs die when you log out | no linger, and the login manager kills user processes | `nodus doctor` says what to ask an administrator for (`loginctl enable-linger`) |
+| Jobs die when you log out | linger is off. In tier A (the usual case) your user manager stops after your last session, with every job in it; `KillUserProcesses=no` does not prevent that | `nodus doctor` says which tier and whether linger is on. Run `loginctl enable-linger`; if it is refused, ask an administrator |
 | A job stays `waiting` | its condition isn't met, or it is queued for a slot or resource | `nodus show JOB` gives the condition, each part marked met or not, and the reason it is queued |
 | A job is `lost` | the machine rebooted, or its supervisor was killed, and no exit record exists | check its outputs, then `nodus resolve JOB --as succeeded\|failed --note "..."`, or rerun it |
 | A job is `running_unsupervised` | its supervisor died but the job lives on | let it finish, or `nodus cancel JOB`, which stops it safely |

@@ -3,11 +3,17 @@
 Install nodus first ([install.md](install.md)). Every command below runs as written, and the test
 suite runs this page (`tests/test_docs.py`) against a throw-away store.
 
-**1. Check your machine.** `doctor` says which isolation tier you get and why.
+**1. Check your machine.** `doctor` says which isolation tier you get and why, and whether your
+jobs survive when you log out.
 
 ```bash
 nodus doctor
 ```
+
+On a server, read its *linger* line before you rely on a job outliving your SSH session. With
+linger off, systemd stops your user manager after your last session ends, and every tier A job
+with it. Turn it on with `loginctl enable-linger`. Most systems let you do that for yourself; if
+it is refused, ask an administrator.
 
 **2. Run a job, then one that waits for it.** nodus detaches them, so don't add `&` or `nohup`.
 

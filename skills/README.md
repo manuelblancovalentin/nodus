@@ -10,6 +10,7 @@ graphs, and report job failures honestly.
 | [`nodus-flows`](nodus-flows/SKILL.md) | conditions, flows (TOML/JSON on stdin), matrix sweeps, scopes |
 | [`nodus-python`](nodus-python/SKILL.md) | the Python API: `JobManager`/`Project`/`Scope`, `Job`, `& \| ^ ~` conditions |
 | [`nodus-diagnose`](nodus-diagnose/SKILL.md) | why a job failed, is stuck, or ended `lost`/`unknown` |
+| [`nodus-observe`](nodus-observe/SKILL.md) | watching a process nodus did not start, read-only: adopt, progress, outcomes |
 
 ## Install
 
@@ -17,6 +18,12 @@ For every project on this machine (Claude Code):
 
 ```bash
 mkdir -p ~/.claude/skills && cp -r skills/nodus-* ~/.claude/skills/
+```
+
+From 0.2.0a3 the skills are also installed with the package, so no checkout is needed:
+
+```bash
+mkdir -p ~/.claude/skills && cp -r "$(nodus paths skills)"/nodus-* ~/.claude/skills/
 ```
 
 Or for a single project, copy them into that project's `.claude/skills/` instead.

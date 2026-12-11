@@ -9,13 +9,13 @@ This page covers:
 > **An unpinned install gives you the legacy 0.1.1.** While nodus 0.2 is only available as a
 > pre-release (alpha, beta, RC), `pip install nodus`, `pipx install nodus` and `uv tool install
 > nodus` all select the unrelated legacy 0.1.1 (see [Legacy nodus 0.1.x](#legacy-nodus-01x)).
-> Always name the version: `pipx install "nodus==0.2.0a2"`.
+> Always name the version: `pipx install "nodus==0.2.0a3"`.
 
 ## Which command to use
 
 | You want | How you install 0.2 |
 |---|---|
-| **The current release** (0.2.0a2, a pre-release on PyPI) | `pipx install "nodus==0.2.0a2"`, `uv tool install "nodus==0.2.0a2"`, or `pip install "nodus==0.2.0a2"`. An exact `==` pin of a pre-release needs no `--pre` flag. Avoid `pip install --pre nodus` in shared instructions: it follows whatever pre-release is newest. |
+| **The current release** (0.2.0a3, a pre-release on PyPI) | `pipx install "nodus==0.2.0a3"`, `uv tool install "nodus==0.2.0a3"`, or `pip install "nodus==0.2.0a3"`. An exact `==` pin of a pre-release needs no `--pre` flag. Avoid `pip install --pre nodus` in shared instructions: it follows whatever pre-release is newest. |
 | **Unreleased work** from `main` | from GitHub, pinned to a full 40-character commit hash, never a branch name: `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"` |
 | **A TestPyPI rehearsal** (maintainer check only) | `python -m venv /tmp/t && /tmp/t/bin/pip install --index-url https://test.pypi.org/simple/ --no-deps nodus==<version>`, then `/tmp/t/bin/pip install textual` (plus `tomli` on 3.10) from PyPI. `--no-deps` keeps any dependency from coming from TestPyPI, where anyone can upload. |
 | **The stable 0.2.0** (future) | `pipx install nodus` will select it. Environments that need the legacy 0.1.1 must pin `nodus==0.1.1` before then. |
@@ -33,10 +33,14 @@ Each ends with the same check: `nodus --version` prints the version you named, a
 - **Optional, for isolation tier A:** a systemd user manager and cgroup v2. Each job then runs in
   its own user unit, with exact CPU and memory accounting. Without them, nodus uses tier B (a
   detached supervisor). `nodus doctor` says which tier you get and why.
-- **Optional, for jobs that outlive your login:** *linger* (`loginctl enable-linger`), or a
-  `KillUserProcesses=no` login manager. nodus never changes these, or any other machine setting.
-  It does not edit shell startup files and installs no services or timers. `doctor` reports the
-  settings and what to ask an administrator for.
+- **For jobs that outlive your login: linger.** On a machine with a systemd user manager (tier A,
+  the usual case), each job is a unit of your user manager, which systemd stops, with every job in
+  it, when your last session ends, unless linger is on. `KillUserProcesses=no` does not change that:
+  it only spares processes left in a login session, which is what tier B jobs are. Check with
+  `nodus doctor`, and turn linger on with `loginctl enable-linger`: systemd's default policy lets
+  each user do it for themselves; if it is refused, ask an administrator. nodus never changes
+  this, or any other machine setting. It does not edit shell startup files and installs no
+  services or timers.
 
 Python versions checked by CI on every change (unit and integration tests), and by the release
 distribution check (`tools/check_dist.py`, installing the built wheel and sdist): 3.10 to 3.14.
@@ -45,17 +49,30 @@ distribution check (`tools/check_dist.py`, installing the built wheel and sdist)
 
 | You want | Install with |
 |---|---|
-| the `nodus` command (recommended) | `pipx install "nodus==0.2.0a2"` |
-| the same, if you use uv | `uv tool install "nodus==0.2.0a2"` |
-| `import nodus` in your own scripts | `pip install "nodus==0.2.0a2"` inside that project's virtual environment |
+| the `nodus` command (recommended) | `pipx install "nodus==0.2.0a3"` |
+| the same, if you use uv | `uv tool install "nodus==0.2.0a3"` |
+| `import nodus` in your own scripts | `pip install "nodus==0.2.0a3"` inside that project's virtual environment |
 
 Then check:
 
 ```bash
-nodus --version     # nodus 0.2.0a2
+nodus --version     # nodus 0.2.0a3
 nodus doctor        # tier, linger, store, schema, which `nodus` is first on PATH
 type -a nodus       # every nodus on PATH, in order
 ```
+
+### Three installation profiles
+
+| Profile | For | Install | Upgrade, or roll back |
+|---|---|---|---|
+| **1. Personal** | one user, their own account | `pipx install "nodus==0.2.0a3"` | `pipx install --force "nodus==<version>"` |
+| **2. Global** | every user of a machine, one version at a time | `sudo pipx install --global "nodus==0.2.0a3"` ([below](#profile-2-one-global-installation)) | `sudo pipx install --global --force "nodus==<version>"` |
+| **3. Managed** | servers with an administrator: versions side by side, dependencies locked by hash, pinned, and switched on deliberately | `pipx install --global --suffix --lock`, `pipx pin`, then a link ([deploy.md](deploy.md)) | install the new version beside the old one, switch the link; rolling back is switching it back |
+
+All three use only pipx (and, for profile 3, `ln` and `mv`). nodus has no self-updating command:
+upgrades and rollbacks are package-manager operations, so they stay visible to whoever manages the
+machine. Each profile's upgrade is safe with work in progress under the conditions of
+[Upgrading](#upgrading).
 
 - **pipx** and **uv tool** each give nodus a private environment. Your scientific environments
   (conda, venvs) keep their own package versions, and the `nodus` command works from any of them.
@@ -93,7 +110,7 @@ until the next `nodus` command. So:
 - **On a shared server you don't administer, prefer one directory per version:**
 
   ```bash
-  V=0.2.0a2
+  V=0.2.0a3
   python3 -m venv ~/opt/nodus/$V
   ~/opt/nodus/$V/bin/pip install "nodus==$V"
   ln -sfn ~/opt/nodus/$V/bin/nodus ~/.local/bin/nodus   # the version you use; switch it to upgrade or roll back
@@ -103,35 +120,146 @@ until the next `nodus` command. So:
 
 ## For every user of a machine
 
-An administrator can install nodus once for all users. The software is shared and read-only, and
-every user keeps their own private store (`~/.local/state/nodus`, mode 0700), jobs, history and
-notifications. There is no shared database and no daemon, and each user's jobs run as that user.
+An administrator can install nodus once for all users. The software is shared and read-only. Each
+user keeps their own private store (`~/.local/state/nodus`, mode 0700), with their own jobs,
+observations, notifications and history. There is no shared database and no daemon, and each
+user's jobs run as that user. Users need no pip, pipx or sudo.
 
-`tools/install_system_wide.sh` (run as root; review it first) does this, and nothing else:
-- installs a published version into its own venv, `/opt/nodus/<version>/`, after checking the
-  wheel's SHA-256 against the release's `SHA256SUMS`;
-- never modifies or removes an installed version, so running jobs keep theirs;
-- exposes only the command, `/usr/local/bin/nodus-<version>`, and with `activate`, the default
-  `/usr/local/bin/nodus` and its man page. The venv's own `bin/`, which holds `python` and `pip`,
-  never goes on anyone's PATH.
+### Profile 2: one global installation
+
+pipx 1.5 or newer installs an application for all users with `--global`:
 
 ```bash
-sudo tools/install_system_wide.sh install 0.2.0a2 /usr/bin/python3.12 <wheel sha256> --dry-run   # review
-sudo tools/install_system_wide.sh install 0.2.0a2 /usr/bin/python3.12 <wheel sha256>
-sudo tools/install_system_wide.sh activate 0.2.0a2   # the default `nodus`; also how to roll back
-tools/install_system_wide.sh status                  # versions, and processes still using each
+pipx --version                                  # 1.5 or newer (older pipx has no --global)
+sudo pipx install --global "nodus==0.2.0a3"
+nodus --version                                 # as any user: nodus 0.2.0a3
 ```
 
-To upgrade, install the new version next to the old one, test it as `nodus-<new>`, then
-`activate` it. Remove an old version only once `status` shows no process using it. The script
-changes no shell startup file, login policy or linger setting: whether jobs survive logout is a
-per-user setting that `nodus doctor` reports.
+This creates:
+- the environment `/opt/pipx/venvs/nodus/`, owned by root;
+- the command `/usr/local/bin/nodus`, a link to that environment's `bin/nodus`;
+- the man page `/usr/local/share/man/man1/nodus.1`.
+
+Only the command is linked. The environment's `python` and `pip` stay off everyone's PATH.
+
+**Check these first:**
+- **The interpreter.** pipx builds the environment with its own Python. That must be 3.10 or
+  newer; otherwise name one: `sudo pipx install --global --python /usr/bin/python3.12 "nodus==0.2.0a3"`.
+- **`sudo` must find a system pipx** (a distribution package, for example). A pipx in your own
+  `~/.local/bin` isn't on root's PATH, and shouldn't be used for this.
+- **Root's umask.** If it is stricter than 022, the environment is unreadable for other users.
+  Use `sudo sh -c 'umask 022; pipx install --global "nodus==0.2.0a3"'`, then confirm that
+  `find /opt/pipx/venvs/nodus ! -perm -o+r` prints nothing.
+- **A personal nodus earlier on a user's PATH** (`~/.local/bin/nodus`) wins over the global one.
+  `nodus doctor` warns about it, and `type -a nodus` lists both.
+
+**With pipx older than 1.5** (Ubuntu 24.04 ships 1.4.3), which has no `--global`, give pipx the
+same locations through its environment variables:
+
+```bash
+sudo env PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin PIPX_MAN_DIR=/usr/local/share/man \
+  pipx install "nodus==0.2.0a3"
+```
+
+Every later pipx command for this installation (`upgrade`, `install --force`, `uninstall`,
+`list`) needs the same three variables. Without them, pipx acts on root's own `~/.local` instead.
+`sudo env ...` sets them for that command only, whatever `sudo`'s environment policy. The result
+is the same layout as `--global`; upgrade it to pipx 1.5 or newer when the distribution does.
+
+**Verifying the published file (optional).** A pinned install doesn't check the wheel's hash.
+To install exactly the file the release lists in `SHA256SUMS`:
+
+```bash
+python3 -m pip download --no-deps --only-binary :all: -d /tmp/nodus-dl "nodus==0.2.0a3"
+sha256sum /tmp/nodus-dl/nodus-0.2.0a3-py3-none-any.whl   # compare with the release's SHA256SUMS
+sudo pipx install --global /tmp/nodus-dl/nodus-0.2.0a3-py3-none-any.whl
+```
+
+Dependencies (Textual; `tomli` on 3.10) still come from PyPI at install time.
+
+**Upgrading and rolling back.** Name the version:
+
+```bash
+sudo pipx install --global --force "nodus==<version>"
+```
+
+Use the same command with the older version to roll back.
+
+`pipx upgrade --global nodus` doesn't help with pre-releases. It drops the version pin and
+selects only final releases, so it never moves from one alpha to the next. It doesn't downgrade
+to the legacy 0.1.1 either.
+
+A `--force` reinstall replaces the environment in place, under any jobs that are running:
+- Their supervisors already loaded their code, so they finish and record their outcome normally.
+  Checked on both tiers by reinstalling under running jobs: one job's exit 3 was recorded as
+  `failed`, the other job `succeeded`, and a job submitted afterwards ran.
+- A `nodus` command started during the few seconds of the reinstall can fail. Running it again
+  then works.
+- If a release changes the store schema (its notes say so), users' stores need the steps in
+  [Upgrading](#upgrading). In that case use the side-by-side layout below, so each user moves when
+  their jobs allow.
+
+**Removal:** `sudo pipx uninstall --global nodus`. Users' stores are left as they are.
+
+### Profile 3: managed, versioned, locked installations
+
+For servers where an administrator decides when a version becomes everyone's default
+([deploy.md](deploy.md) is the full guide). With pipx 1.20 or newer:
+
+```bash
+sudo pipx install --global --python /usr/bin/python3.12 --suffix=-0.2.0a3 \
+    --lock pylock.nodus-0-2-0a3-py312.toml "nodus==0.2.0a3"
+sudo pipx pin --global nodus-0.2.0a3
+# make it the default: an atomic link switch (deploy.md)
+```
+
+- **Each version has its own environment** (`/opt/pipx/venvs/nodus-0-2-0a3`) and command
+  (`nodus-0.2.0a3`). Running work keeps the version that started it.
+- **The lock** (from 0.2.0a3, a file on the release page, one per Python version) fixes nodus and
+  every dependency to one wheel and its SHA-256 hash. A wrong hash installs nothing.
+  [deploy.md](deploy.md#the-lock-files) says how to check that the lock itself is genuine.
+- **The pin** keeps `pipx upgrade-all` and `pipx reinstall-all` away from it. It doesn't prevent
+  `pipx uninstall`.
+- **`nodus`, for everyone, is a link you switch**, from one version's environment to another's.
+
+The repository's `tools/install_system_wide.sh` (0.2.0a2) is retired: pipx now covers what it did,
+and locks the dependencies, which the script did not.
+
+None of the profiles changes shell startup files, login policy or linger. Whether jobs survive
+logout is a per-user setting that `nodus doctor` reports.
+
+### Man page, tldr page and agent skills
+
+The package installs three kinds of reference files next to the command (from 0.2.0a3), under its
+environment's `share/` directory:
+- the man page, `share/man/man1/nodus.1`;
+- the tldr page, `share/nodus/tldr/nodus.md`;
+- the agent skills, `share/nodus/skills/<name>/SKILL.md`.
+
+pipx links the man page into its man directory, so `man nodus` works. For everything else,
+`nodus paths` prints where this installation put it. It works for any installer, and for a
+global installation as for a personal one:
+
+```bash
+nodus paths                                          # interpreter, package, man, tldr, skills, store
+man -l "$(nodus paths man)"                          # when `man nodus` finds nothing
+cp -r "$(nodus paths skills)"/nodus-jobs ~/.claude/skills/   # give an agent a skill
+```
 
 ## Upgrading
 
-**Don't upgrade in place while jobs are running or waiting.** Waiting jobs count too: whichever
-nodus runs the next admission pass is the one that starts them. `nodus doctor` lists active
-jobs. The safe sequence:
+Several installations can act on one store at the same time during an upgrade:
+- running jobs and observations keep the installation that started them;
+- waiting jobs are started by whichever version runs the next admission pass.
+
+[compatibility.md](compatibility.md#several-versions-sharing-one-store) says what is promised.
+In short:
+- **Within the same store schema**, an upgrade with work in progress is supported, as long as
+  the old installation stays in place until its jobs end.
+- **When a release changes the schema** (its changelog says so), follow the sequence below. It
+  is also the safest choice whenever in doubt.
+
+`nodus doctor` lists active jobs. The safe sequence:
 
 1. **Wait until nothing is active.** `nodus doctor` should not report "active jobs", and
    `nodus ls` should show no running or waiting jobs. Otherwise cancel or let them finish.
@@ -144,8 +272,8 @@ jobs. The safe sequence:
    The store holds job records, logs and the SQLite index. The index can be rebuilt
    (`nodus reindex`), but backing up the whole directory is simplest. Logs can be large: check
    with `du -sh ~/.local/state/nodus`.
-3. **Install the new version.** Use a new directory (see above) or `pipx install --force` with the
-   new commit.
+3. **Install the new version.** Use a new directory (see above) or
+   `pipx install --force "nodus==<new version>"`.
 4. **Check compatibility**:
    - `nodus --version`;
    - `nodus doctor`: its "store schema" line shows the store's schema and the newest schema this
@@ -158,8 +286,8 @@ It names the version that wrote it. It never guesses. Every 0.2 alpha so far use
 ## Rolling back
 
 1. Make sure nothing is active (as above).
-2. Switch back to the previous installation: point the link at the old version, or reinstall the
-   old commit with `pipx install --force`.
+2. Switch back to the previous installation: point the link at the old version, or reinstall it
+   with `pipx install --force "nodus==<old version>"`.
 3. If the newer version changed the store schema (`nodus doctor` said so after the upgrade), the
    older nodus refuses that store. Restore the backup you made before upgrading:
 

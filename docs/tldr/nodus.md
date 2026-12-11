@@ -52,6 +52,10 @@
 
 `nodus adopt {{pid}} -n {{name}} --completion-file {{done.json}} --progress-from tqdm`
 
+- Show where this installation keeps its man page, tldr page and agent skills:
+
+`nodus paths`
+
 - Open the live monitor panel:
 
 `nodus`

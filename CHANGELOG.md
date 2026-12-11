@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.2.0a3
+
+Correctness, packaging and deployment fixes for installing nodus for every user of a server. No new
+scheduling features. The store and job formats are unchanged (schema 1): 0.2.0a2 and 0.2.0a3 can
+share a store, and rolling back to 0.2.0a2 needs no restore.
+
+### Fixes
+
+- **Panel: closing could act on a store it no longer showed.** Its two refresh timers could fire
+  while the screen was being torn down: a refresh then failed on a widget already removed, and,
+  worse, a confirmation answered as the panel closed could still cancel a job. The panel now stops
+  its timers before it closes, and every refresh, handler and dialog callback does nothing once
+  closing has begun. No exception is silenced: a widget missing while the panel runs is still an
+  error.
+- **Tier A: a job that failed to start left a failed unit behind**, and `systemctl --user` reported
+  the user manager `degraded` until `reset-failed`. Job units and wake-up timers are now unloaded
+  when they end (`--collect`).
+- **Panel: a flow's task count included jobs that only depend on it** (`sweep (7 tasks)` for 6),
+  and detail labels ran into their values (`succeeded7`).
+- **`adopt --scan` suggested an option that no longer exists** (`--success-if`). It now suggests
+  `--completion-file`.
+
+### Running the right code
+
+- **The `nodus` command now runs isolated from the caller's Python settings** (`python -I`): a
+  `PYTHONPATH` holding another nodus (an old checkout, the legacy 0.1.x) or another `rich` or
+  `textual` can no longer replace the installed code. Before, only launchers that ignore the
+  environment protected it (pipx usually writes one; pip and uv do not).
+  Jobs still get the caller's whole environment, `PYTHONPATH` included. A `pip install --user`
+  copy keeps working.
+- **A version never starts a job written with a newer job schema.** The job waits, with a reason,
+  for a version that understands it. This makes future format changes safe while several versions
+  share a store ([compatibility.md](docs/compatibility.md#several-versions-sharing-one-store)).
+- **`rerun` warns when the active software environment differs from the submission's**
+  (`VIRTUAL_ENV`, `CONDA_PREFIX`, environment modules' `LOADEDMODULES`): a rerun runs in the shell
+  of whoever asks, and could otherwise succeed with other tools. `LOADEDMODULES` is now recorded at
+  submission, with the other allow-listed variables.
+
+### Packaging and deployment
+
+- **The wheel includes the tldr page and the agent skills**, next to the man page
+  (`share/nodus/tldr/`, `share/nodus/skills/`). `nodus paths` prints where an installation put
+  them, and its interpreter, package and store.
+- **A fifth agent skill, `nodus-observe`**, for watching processes nodus did not start; the
+  `nodus-jobs` skill is shorter and says how to work on a shared server.
+- **Dependency locks.** Each release from this one attaches `pylock.nodus-<version>-py3NN.toml`,
+  one per supported Python: nodus and every dependency as one wheel with its SHA-256 hash, made
+  from what PyPI serves, checked against PyPI, installed with pipx 1.20 in the release workflow,
+  and attested.
+- **Three documented installation profiles**: personal pipx, one global pipx installation, and
+  managed servers with versions side by side, installed from the lock, pinned, and made the
+  default by an atomic link switch ([deploy.md](docs/deploy.md)), each with its upgrade and
+  rollback. `tools/install_system_wide.sh` is removed: pipx covers what it did and also locks the
+  dependencies.
+
+### Documentation
+
+- **Linger**: on systemd machines only linger keeps jobs running after logout;
+  `KillUserProcesses=no` does not. Users can usually enable it themselves (`loginctl
+  enable-linger`). `doctor`, the quick start, install and troubleshooting guides now say so.
+- **Several versions sharing one store**: what is guaranteed for running and waiting jobs,
+  observations, notifications and rollback ([compatibility.md](docs/compatibility.md)).
+- Shell progress lines use `"${NODUS_PROGRESS:-/dev/null}"`, harmless outside nodus. The design
+  notes' flow-state rules now match the code (a dependency-failed task fails the flow). A
+  cancelled job's wake-up timer is documented as harmless.
+
 ## 0.2.0a2
 
 The first public alpha of the rewrite.
