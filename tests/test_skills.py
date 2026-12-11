@@ -35,7 +35,7 @@ def _commands(text):
 
 def test_every_skill_is_listed_and_shipped():
     readme = open(os.path.join(ROOT, "skills", "README.md")).read()
-    assert len(SKILLS) == 5
+    assert len(SKILLS) == 6
     for s in SKILLS:
         assert f"[`{s}`]({s}/SKILL.md)" in readme, s
         for f in ("smoke.sh", "golden.jsonl"):
@@ -66,6 +66,13 @@ def test_skill_frontmatter_and_commands(skill):
         checked += 1
     if skill != "nodus-python":  # the Python API skill shows Python, not commands
         assert checked >= 3, (skill, checked)
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_skill_fits_in_an_agents_budget(skill):
+    """Kona's collection limits a skill to about 800 words: an agent loads the whole file."""
+    words = len(open(os.path.join(ROOT, "skills", skill, "SKILL.md")).read().split())
+    assert words <= 800, (skill, words)
 
 
 # Kona's tests, kept beside each skill: `smoke.sh` runs the skill's own commands with the real

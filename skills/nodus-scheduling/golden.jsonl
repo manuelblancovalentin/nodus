@@ -1,0 +1,4 @@
+{"id": "skill-nodus-scheduling-queued", "cat": "skills", "q": "Why does my nodus job say queued instead of running?", "facts": ["queued", "nodus slots", "nodus show JOB"], "pages": ["skills/nodus-scheduling"]}
+{"id": "skill-nodus-scheduling-gpu", "cat": "skills", "q": "How do I ask nodus for two GPUs for a job?", "facts": ["--needs gpu=2", "CUDA_VISIBLE_DEVICES"], "pages": ["skills/nodus-scheduling"]}
+{"id": "skill-nodus-scheduling-progress", "cat": "skills", "q": "How should a job report progress to nodus, and how often?", "facts": ["nodus progress", "$NODUS_PROGRESS", "once a second"], "pages": ["skills/nodus-scheduling"]}
+{"id": "skill-nodus-scheduling-blinded", "cat": "skills", "q": "How can I watch nodus jobs without seeing their results?", "facts": ["--progress-only", "nodus blinded"], "pages": ["skills/nodus-scheduling"]}

@@ -350,8 +350,9 @@ zcu104                  1       0       1  closed; opens 14:00             windo
 ## Progress and milestones
 
 A job reports its own progress by appending lines to the file in `$NODUS_PROGRESS`, which every
-attempt gets. nodus only reads it; nothing is sent anywhere, and outside nodus the helpers do
-nothing, so the same script runs either way. Written by hand from a shell, use
+attempt gets. nodus only reads it; nothing is sent anywhere, and outside nodus the Python
+helpers do nothing, so the same script runs either way. `nodus progress` exits 2 outside a job
+(use `|| true` in a `set -e` script that may run without nodus). Written by hand from a shell, use
 `"${NODUS_PROGRESS:-/dev/null}"`: outside nodus the variable is unset, and a bare
 `>> "$NODUS_PROGRESS"` would fail (and stop a `set -e` script).
 

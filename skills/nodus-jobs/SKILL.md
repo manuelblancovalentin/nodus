@@ -5,10 +5,10 @@ description: Run long or background commands on a Linux machine as supervised no
 
 # Running background jobs with nodus
 
-nodus runs each command under its own supervisor, records what happened (exit code, CPU, memory,
-output) and keeps it after you disconnect. Use it instead of `nohup cmd &`, `screen` or `tmux` for
-anything long. Check it is installed with `nodus --version`; `nodus doctor` reports the isolation
-tier (`systemd` is best: nothing the job spawns can escape `nodus cancel`).
+nodus runs each command under its own supervisor and records what happened (exit code, CPU,
+memory, output), even after you disconnect. Check it is installed with `nodus --version`;
+`nodus doctor` reports the isolation tier (`systemd` is best: nothing the job spawns escapes
+`nodus cancel`).
 
 ## Core loop
 
@@ -18,16 +18,15 @@ nodus wait --json train          # blocks; stdout is JSON, exit code is the job'
 nodus logs -n 50 train           # last 50 lines of output (stdout and stderr together)
 ```
 
-- **Always name jobs** (`-n`). Every command accepts the name instead of the id. Names refer to the
-  latest job with that name in the current project.
-- **Put `--` before the command.** A command given as several words runs directly; to use shell
-  syntax (pipes, `&&`, redirections) pass `--shell -- 'cmd1 | cmd2'`.
+- **Always name jobs** (`-n`). Every command accepts the name (the latest job with that name in
+  the current project) instead of the id.
+- **Put `--` before the command.** For shell syntax (pipes, `&&`, redirections) pass
+  `--shell -- 'cmd1 | cmd2'`.
 - **The project** defaults to `$NODUS_PROJECT`, then the git repository's name. Pass `-p` when
   running outside the repository the job belongs to.
-- **Do not poll in a loop** with `sleep`; use `nodus wait` (with `--timeout SEC` if you must not
-  block for long) and check `nodus ls -s active` for progress.
-- **For a short command you want to wait for anyway**, `nodus run -- cmd` submits and waits in one
-  step and exits with the job's exit code.
+- **Do not poll in a loop** with `sleep`; use `nodus wait` (`--timeout SEC` to bound it) and
+  `nodus ls -s active`.
+- `nodus run -- cmd` submits and waits in one step, exiting with the job's exit code.
 
 ## Reading results
 
@@ -39,7 +38,7 @@ nodus logs -n 50 train           # last 50 lines of output (stdout and stderr to
 | `nodus logs [-n N] [-f] JOB` | output; `-f` follows (don't use `-f` unattended: it never ends while the job runs) |
 | `nodus tree JOB` | the dependency graph around a job or flow |
 
-Human messages (`job train#7 succeeded`) go to stderr; stdout carries only the JSON.
+Human messages go to stderr; stdout carries only the JSON.
 
 ### States
 
@@ -58,15 +57,12 @@ The job's own code for succeeded/failed (128+N if killed by signal N); otherwise
 usage error, such as an unknown job name. `wait --timeout` also exits 124 when it times out, so use
 `--json` to tell the two apart.
 
-## Slots and queueing
+## Waiting for slots
 
-If the user has set limits (`nodus slots` shows them), a ready job may wait for a free slot: `ls`
-shows it as `queued` (the state is still `waiting`), and `nodus show JOB` says why, e.g.
-`waiting for 1 slot in the store pool (14/14 in use)`. That is normal, not an error. Raise a job's
-priority with `nodus priority N JOB`. Jobs that need a resource also wait for capacity and for its
-time window (`board window closed; opens 14:00`). Don't change the user's slot limits or resource
-definitions (`nodus slots`, `nodus resource add/rm`) unless they ask; they affect every job in the
-store.
+A ready job may wait for a slot or resource the user limited: `ls` shows it as `queued` (`held`
+when only a newer nodus may start it), and `nodus show JOB` says why. That is normal, not an
+error. Slots, priorities, resources, submit options, progress reporting and blinded viewing are
+in the `nodus-scheduling` skill.
 
 ## Stopping and retrying
 
@@ -78,45 +74,15 @@ nodus archive train         # hide a finished job from ls (nothing is deleted)
 
 Only cancel jobs you or the user started. Cancelling a flow cancels its tasks.
 
-A rerun runs with *your* current environment (the original is not kept); `nodus show` records
-how it differs. `unknown` jobs cannot be rerun: resolve them first. Reruns of `dependency_failed`
+A rerun runs with *your* current environment; `nodus show` records how it differs. `unknown` jobs cannot be rerun: resolve them first. Reruns of `dependency_failed`
 or `skipped` jobs are refused while their condition is still false (rerun the dependency first).
 
-To look without affecting anything (no admission, no actions): `nodus --read-only ...`. For
-blinded experiments, `--no-logs` (never opens job output) or `--progress-only` (also hides
-commands, directories, evidence and messages). Report progress at most about once a second:
-`nodus.progress()` or a line appended to `$NODUS_PROGRESS` costs microseconds, `nodus progress`
-a few milliseconds.
+To look without affecting anything: `nodus --read-only ...`.
 
 ## Work started outside nodus
 
 To follow a process nodus did not start, use the `nodus-observe` skill (`nodus adopt`). Observed
 jobs are read-only: never cancel, signal or depend on them.
-
-## On a shared server
-
-- A job gets the environment of the shell that submits it. Submit from the activated environment
-  (venv, conda, modules), or let the job's command activate it itself. A rerun uses the
-  environment of whoever reruns it, and nodus warns when it differs.
-- Before promising that a job survives logout, check `nodus doctor` for linger.
-
-## Useful submit options
-
-`--needs gpu=2` (named resources the user defined: `nodus resource` lists them; with devices, the
-job gets free ids in e.g. `CUDA_VISIBLE_DEVICES`, so don't set that variable yourself), `-P N` (priority: higher starts first when slots are limited), `--slots N` (weight; 0 never
-waits), `--time-limit 2h`, `--grace SEC`, `--cwd DIR`, `-t TAG` (repeatable), `-s SCOPE` (namespace inside
-the project), `--wait`, and dependencies: `--after JOB`, `--after-any JOB`, `--after-fail JOB` or
-`--when 'COND'`. For conditions and whole graphs, see the `nodus-flows` skill.
-
-## Progress
-
-Inside a job, report progress so the user sees bars and an ETA: `nodus progress 3/10`,
-`nodus progress 0.4 --step train -m "epoch 4"`, `nodus progress --steps prep train eval` (declare
-milestones first), or append the same text to `$NODUS_PROGRESS` (`echo 'train 3/10' >>
-"${NODUS_PROGRESS:-/dev/null}"`: the default keeps the line harmless outside nodus, where the
-variable is unset). Python: `nodus.progress(3, 10, step="train")`, `nodus.track(iterable)`. These
-do nothing outside nodus, so adding them to scripts you write is safe. `nodus show JOB` prints a
-job's milestones.
 
 ## Don'ts
 

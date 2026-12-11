@@ -6,10 +6,11 @@ graphs, and report job failures honestly.
 
 | Skill | For |
 |---|---|
-| [`nodus-jobs`](nodus-jobs/SKILL.md) | submitting, waiting, logs, cancel; JSON output, states and exit codes |
+| [`nodus-jobs`](nodus-jobs/SKILL.md) | submitting, waiting, logs, cancel, rerun; JSON output, states and exit codes |
 | [`nodus-flows`](nodus-flows/SKILL.md) | conditions, flows (TOML/JSON on stdin), matrix sweeps, scopes |
 | [`nodus-python`](nodus-python/SKILL.md) | the Python API: `JobManager`/`Project`/`Scope`, `Job`, `& \| ^ ~` conditions |
 | [`nodus-diagnose`](nodus-diagnose/SKILL.md) | why a job failed, is stuck, or ended `lost`/`unknown` |
+| [`nodus-scheduling`](nodus-scheduling/SKILL.md) | slots, priorities, queued and held jobs, resources, submit options, environment, progress, blinded viewing |
 | [`nodus-observe`](nodus-observe/SKILL.md) | watching a process nodus did not start, read-only: adopt, progress, outcomes |
 
 ## Install
