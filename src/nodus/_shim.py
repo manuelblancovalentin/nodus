@@ -666,11 +666,20 @@ _CHECKPOINT = {"checkpoint", "checkpointed", "preempted", "capped", "suspended",
 _RETRY = {"retry", "retrying", "requeued", "requeue", "pending_retry"}
 
 
-def completion_record(cfg: dict | None, started_at: float, attempt_id: str | None = None) -> dict | None:
+LATE_COMPLETION_S = 600.0  # a record written later than this after the process ended is another run's
+CLOCK_SLACK_S = 2.0  # file times vs. the process's start (same host; NFS needs synchronized clocks)
+
+
+def completion_record(cfg: dict | None, started_at: float, attempt_id: str | None = None,
+                      ended_at: float | None = None) -> dict | None:
     """Read the owning system's completion record (JSON) for this attempt. Its outcome is one of
     ``completed`` (exit code 0 or a success status), ``failed``, ``checkpoint`` (stopped to be
     resumed), ``retry`` (its owner will run it again), or None when the record says nothing usable.
-    A record older than the process, or naming another attempt, is not this attempt's."""
+
+    Whose record it is: with an ``attempt_id`` mapping, the id in the record decides, whatever the
+    file times (``freshness``: ``attempt id``). Otherwise the file times do: a record older than
+    the process is an earlier run's, and, once the process has ended (*ended_at*), one written
+    more than LATE_COMPLETION_S after the end is taken to be a later run's."""
     if not cfg:
         return None
     path, mapping = cfg["path"], cfg.get("map") or {}
@@ -679,9 +688,6 @@ def completion_record(cfg: dict | None, started_at: float, attempt_id: str | Non
         st = os.stat(path)
     except OSError:
         out["why"] = "not found"
-        return out
-    if st.st_mtime < started_at - 2:
-        out["why"] = "older than the process (left by an earlier run)"
         return out
     try:
         with open(path) as f:
@@ -697,6 +703,19 @@ def completion_record(cfg: dict | None, started_at: float, attempt_id: str | Non
         if str(got) != str(attempt_id):
             out["why"] = f"it is for attempt {got!r}, not {attempt_id!r}"
             return out
+        out["freshness"] = "attempt id"
+    else:
+        if st.st_mtime < started_at - CLOCK_SLACK_S:
+            out["why"] = "older than the process (left by an earlier run)"
+            return out
+        late = st.st_mtime - ended_at if ended_at is not None else 0.0
+        if late > LATE_COMPLETION_S:
+            out["why"] = (f"written {late:.0f} s after the process ended, later than the {LATE_COMPLETION_S:.0f} s "
+                          "accepted: taken to be another run's (an attempt_id mapping identifies records exactly)")
+            return out
+        out["freshness"] = "file time"
+        if late > CLOCK_SLACK_S:
+            out["late_s"] = round(late, 1)
     code = dig(rec, mapping["exit_code"]) if "exit_code" in mapping else next(
         (rec.get(k) for k in ("exit_code", "returncode", "exitcode", "rc") if k in rec), None)
     status = dig(rec, mapping.get("status", "status"))
@@ -979,7 +998,7 @@ class Watcher:
         if source:
             source.scan()
         time.sleep(0.5)  # let a completion record written at exit land
-        comp = completion_record(a.get("completion"), started_at, a.get("external_attempt"))
+        comp = completion_record(a.get("completion"), started_at, a.get("external_attempt"), ended_at)
         usage = self.usage()
         self._write_usage(final=True)
         write_json_atomic(os.path.join(self.adir, "exit.json"), {

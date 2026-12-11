@@ -76,6 +76,8 @@ def _observed(ex: dict) -> Verdict:
     how = (f"exit code {comp['exit_code']}" if comp.get("exit_code") is not None and not comp.get("status")
            else f"status {comp.get('status')!r}")
     out = comp.get("outcome")
+    if out and comp.get("late_s"):
+        base += f" (its owner's record was written {comp['late_s']:.0f} s later)"
     if out == "completed":
         return Verdict(S.SUCCEEDED, [f"{base}; its owner's completion record {comp['path']} says {how}"], "completed", ex)
     if out == "failed":

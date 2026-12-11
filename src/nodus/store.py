@@ -567,12 +567,28 @@ class Store:
         if spec.get("observed") and v.termination == "observation_ended" and v.exit is not None:
             # the owner's record may land after the process is gone (a child still finishing, the
             # owner's bookkeeping): read it again until it establishes an outcome
-            la = (read_json(os.path.join(self.attempt_dir(job_id, n), "launch.json")) or {}).get("adopt") or {}
-            if la.get("completion"):
-                from ._shim import completion_record
+            # read it again until it establishes an outcome, for LATE_COMPLETION_S after the end. An
+            # outcome found late is pinned (completion.json), so a later run rewriting the same path
+            # cannot change it.
+            adir = self.attempt_dir(job_id, n)
+            pinned = read_json(os.path.join(adir, "completion.json"))
+            la = (read_json(os.path.join(adir, "launch.json")) or {}).get("adopt") or {}
+            if pinned and pinned.get("outcome"):
+                v = reconcile._observed(dict(v.exit, completion=pinned))
+            elif la.get("completion"):
+                from ._shim import completion_record, write_json_atomic
 
-                comp = completion_record(la["completion"], v.exit.get("started_at") or 0, la.get("external_attempt"))
+                comp = completion_record(la["completion"], v.exit.get("started_at") or 0, la.get("external_attempt"),
+                                         v.exit.get("ended_at"))
                 if comp and comp.get("outcome"):
+                    from . import policy
+
+                    if not policy.read_only():
+                        try:
+                            write_json_atomic(os.path.join(adir, "completion.json"), dict(comp, pinned_at=time.time()))
+                        except OSError:
+                            pass  # not ours to write (another user's store): still shown, not pinned
+                if comp is not None:  # with or without an outcome: what the record says now
                     v = reconcile._observed(dict(v.exit, completion=comp))
         if spec.get("observed") and any(e["type"] == "unobserved" and e.get("attempt") == n for e in events) \
                 and v.state in S.LAUNCHED:

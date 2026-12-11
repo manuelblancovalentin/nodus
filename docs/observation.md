@@ -44,9 +44,19 @@ A small watcher runs beside the process and reads only `/proc` and files.
   - `--completion-map status=result.state,attempt_id=run.attempt` points at other fields. With
     `attempt_id`, a record for another attempt is ignored.
 
-  A record older than the process is ignored. A record that lands after the process is gone (a
-  child still finishing) still settles the job. A checkpoint stop or pending retry leaves the
-  job `unknown` until a later attempt's record says otherwise.
+  **Whose record is it?** With an `attempt_id` mapping (and `--external-attempt`), the id in the
+  record decides, whatever the file times: the reliable choice when runs reuse the same path.
+  Without one, nodus goes by the file's modification time:
+  - a record older than the process (by more than 2 s) is an earlier run's;
+  - a record that lands after the process is gone (a child still finishing, the owner's
+    bookkeeping) still settles the job, for up to **10 minutes** after the end. The outcome is
+    then kept (`completion.json` in the attempt), so a later run rewriting the path cannot change
+    it, and the evidence says how late the record was;
+  - a record written later than that is taken to be another run's, and the job stays `unknown`.
+
+  File times come from the machine that writes the file: on NFS, keep clocks synchronized (NTP),
+  or use an `attempt_id` mapping. A checkpoint stop or pending retry leaves the job `unknown`
+  until a later attempt's record says otherwise.
 - **Logical jobs and attempts.** Each observed PID is an attempt of a logical job. A run resumed
   under a new PID becomes the next attempt with `nodus adopt NEW_PID --job JOB`, or with the
   project's own stable `--external-id` (and `--external-attempt` for its attempt id; a duplicate is

@@ -34,7 +34,9 @@ nodus unobserve @vision/train                       # stop watching; the process
 
 - **Completion record:** a JSON file its owner writes, with `exit_code`/`returncode` or a `status`
   (`completed`, `failed`, `checkpoint`, `retry`...). `--completion-map status=result.state` points
-  at other fields. A record older than the process is ignored.
+  at other fields. A record older than the process, or written more than 10 minutes after it ended,
+  is taken to be another run's; when runs reuse one path, map the record's attempt id
+  (`--completion-map attempt_id=FIELD` with `--external-attempt ID`), which ignores file times.
 - **Progress from what it already writes:** `--progress-from tqdm` (bars in its log),
   `--progress-regex 'epoch (?P<done>\d+)/(?P<total>\d+)'`, or `--progress-file state.json`
   (`.jsonl`: events) with `--progress-map done=epoch,total=epochs`.

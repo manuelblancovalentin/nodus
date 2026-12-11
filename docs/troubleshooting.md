@@ -19,6 +19,7 @@ Start with `nodus doctor`. It reports:
 | A job is `lost` | the machine rebooted, or its supervisor was killed, and no exit record exists | check its outputs, then `nodus resolve JOB --as succeeded\|failed --note "..."`, or rerun it |
 | A job is `running_unsupervised` | its supervisor died but the job lives on | let it finish, or `nodus cancel JOB`, which stops it safely |
 | A job is `unknown` | nodus can't establish what happened (an observed process ended without a completion record, say) | check the outputs, then `nodus resolve`. `unknown` jobs can't be rerun until resolved |
+| An observed job stays `unknown` though its record exists | the record is older than the process, or was written more than 10 minutes after it ended, so nodus took it to be another run's (`nodus show JOB` says which). On NFS, a clock difference between machines can cause either | synchronize clocks (NTP), or map the record's own attempt id: `--completion-map attempt_id=FIELD` with `--external-attempt ID`. Then `nodus resolve` this one |
 | `rerun` is refused | its condition can no longer hold, the job is `unknown`, or it is observed | the message says which. Rerun the dependency first, or use `--ignore-condition` |
 | `adopt` is refused | the PID isn't yours, is a zombie, is already observed or run by nodus, or ended | the message says which. `nodus adopt --scan` lists candidates |
 | `--after` an observed job is refused | observed jobs are never dependencies | submit the follow-up once the outcome is known |

@@ -120,6 +120,74 @@ def test_completion_records(store, spawn, gate, tmp_path, record, expected, why)
     assert why in " ".join(st["evidence"])
 
 
+def _ended_at(store, jid):
+    return json.load(open(os.path.join(store.attempt_dir(jid, 1), "exit.json")))["ended_at"]
+
+
+def test_a_late_record_counts_within_the_window_and_is_pinned(store, spawn, gate, tmp_path):
+    """B2: a record landing after the process ended is accepted for LATE_COMPLETION_S, then the
+    outcome is kept, so another run rewriting the same path cannot change it."""
+    done = tmp_path / "done.json"
+    pid, _ = spawn(gate.cmd("t"))
+    gate.ready("t")
+    jid = adopt(store, pid, project="ad", completion=check_completion(str(done), None))
+    gate.release("t")
+    assert ended(store, jid)["state"] == S.UNKNOWN
+    end = _ended_at(store, jid)
+    done.write_text('{"exit_code": 0}')
+    os.utime(done, (end + 60, end + 60))
+    st = store.refresh(jid)
+    assert st["state"] == S.SUCCEEDED and "written 60 s later" in " ".join(st["evidence"])
+    assert os.path.exists(os.path.join(store.attempt_dir(jid, 1), "completion.json"))
+    done.write_text('{"exit_code": 3}')  # the next run, same path, still inside the window
+    os.utime(done, (end + 90, end + 90))
+    assert store.refresh(jid)["state"] == S.SUCCEEDED
+
+
+def test_a_record_written_long_after_the_end_is_another_runs(store, spawn, gate, tmp_path):
+    done = tmp_path / "done.json"
+    pid, _ = spawn(gate.cmd("t"))
+    gate.ready("t")
+    jid = adopt(store, pid, project="ad", completion=check_completion(str(done), None))
+    gate.release("t")
+    ended(store, jid)
+    end = _ended_at(store, jid)
+    done.write_text('{"exit_code": 0}')
+    os.utime(done, (end + proc.LATE_COMPLETION_S + 60, end + proc.LATE_COMPLETION_S + 60))
+    st = store.refresh(jid)
+    assert st["state"] == S.UNKNOWN and "taken to be another run's" in " ".join(st["evidence"])
+    assert not os.path.exists(os.path.join(store.attempt_dir(jid, 1), "completion.json"))
+
+
+def test_read_only_views_do_not_pin(store, spawn, gate, tmp_path, monkeypatch):
+    done = tmp_path / "done.json"
+    pid, _ = spawn(gate.cmd("t"))
+    gate.ready("t")
+    jid = adopt(store, pid, project="ad", completion=check_completion(str(done), None))
+    gate.release("t")
+    ended(store, jid)
+    done.write_text('{"exit_code": 0}')
+    monkeypatch.setenv("NODUS_READ_ONLY", "1")
+    assert store.refresh(jid)["state"] == S.SUCCEEDED
+    assert not os.path.exists(os.path.join(store.attempt_dir(jid, 1), "completion.json"))
+
+
+def test_an_attempt_id_match_is_fresh_whatever_the_file_times(store, spawn, gate, tmp_path):
+    """B4: with an attempt_id mapping the record's own id decides, not the clock (NFS skew)."""
+    done = tmp_path / "done.json"
+    pid, _ = spawn(f"{gate.cmd('t')}; echo '{{\"rc\": 0, \"run\": \"a7\"}}' > done.json; "
+                   "touch -d '2001-01-01' done.json")
+    gate.ready("t")
+    jid = adopt(store, pid, project="ad", external_id="e9", external_attempt="a7",
+                completion=check_completion(str(done), "exit_code=rc,attempt_id=run"))
+    gate.release("t")
+    assert ended(store, jid)["state"] == S.SUCCEEDED
+    assert proc.completion_record({"path": str(done), "map": {"exit_code": "rc", "attempt_id": "run"}},
+                                  time.time(), "a8")["why"] == "it is for attempt 'a7', not 'a8'"
+    stale = proc.completion_record({"path": str(done), "map": {}}, time.time())
+    assert "older than the process" in stale["why"]  # without the mapping, the time decides
+
+
 # --------------------------------------------------------------------------- identity and attempts
 
 
