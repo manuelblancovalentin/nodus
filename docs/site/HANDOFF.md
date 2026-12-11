@@ -12,7 +12,8 @@ gives you its facts, and the documentation pages to link from it.
   daemon. Every job supervised, accounted for and remembered.
 - **For:** researchers and engineers who run long jobs (sweeps, training, simulations, EDA flows)
   on a Linux machine they share but don't administer.
-- **Status:** alpha. 0.2.0a2 is the first public alpha of a complete rewrite. It is not
+- **Status:** alpha. 0.2.0a3 is the second public alpha of a complete rewrite (0.2.0a2 was the
+  first). It is not
   compatible with the legacy 0.1.x package of the same name.
 - **Licence:** MIT.
 - **Platforms:** Linux only, with Python 3.10–3.14.
@@ -29,9 +30,9 @@ covered by tests. **Don't present the following as available:**
 ## How to get the content: a versioned bundle
 
 ```bash
-git clone --depth 1 --branch v0.2.0a2 https://github.com/manuelblancovalentin/nodus
+git clone --depth 1 --branch v0.2.0a3 https://github.com/manuelblancovalentin/nodus
 cd nodus
-python3 tools/export_docs.py --out /path/to/site/_nodus_docs/0.2.0a2 --base /nodus/docs/0.2.0a2
+python3 tools/export_docs.py --out /path/to/site/_nodus_docs/0.2.0a3 --base /nodus/docs/0.2.0a3
 ```
 
 It needs only Python 3.10+ and nothing installed. The bundle has:
@@ -119,6 +120,7 @@ apply the same rule to anything it adds.
 Citation metadata is `CITATION.cff` in the repository (see the `citation` page). Each published
 GitHub release is archived by Zenodo:
 - concept DOI, for all versions: `10.5281/zenodo.25075852`;
+- 0.2.0a3: `10.5281/zenodo.25079155`;
 - 0.2.0a2: `10.5281/zenodo.25075853`.
 
 Use the badge from the README (`https://zenodo.org/badge/DOI/10.5281/zenodo.25075852.svg`). Take
