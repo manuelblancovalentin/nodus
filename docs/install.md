@@ -6,10 +6,24 @@ This page covers:
 - how to upgrade without disturbing running work, and how to undo an upgrade;
 - how to tell this nodus (0.2) from the unrelated legacy 0.1.x.
 
-> **Today (0.2.0a2):** nodus 0.2 is **not on PyPI yet**. `pip install nodus` installs the legacy
-> 0.1.1 (see [Legacy nodus 0.1.x](#legacy-nodus-01x)). Install from GitHub, pinned to a commit, as
-> shown below. Once 0.2 is published, the same commands work with `nodus==<version>` in place of
-> the Git URL.
+> **An unpinned install gives you the legacy 0.1.1.** While nodus 0.2 is only available as a
+> pre-release (alpha, beta, RC), `pip install nodus`, `pipx install nodus` and `uv tool install
+> nodus` all select the unrelated legacy 0.1.1 (see [Legacy nodus 0.1.x](#legacy-nodus-01x)).
+> Always name the version.
+
+## Release phases: which command to use
+
+Check which phase applies on [PyPI](https://pypi.org/project/nodus/#history) before installing.
+
+| Phase | How you install 0.2 |
+|---|---|
+| **1. Not on PyPI yet** (0.2.0a2 before its upload) | from GitHub, pinned to a commit: the table below |
+| **2. TestPyPI rehearsal** (maintainer check only) | `python -m venv /tmp/t && /tmp/t/bin/pip install --index-url https://test.pypi.org/simple/ --no-deps nodus==0.2.0a2`, then `/tmp/t/bin/pip install textual` (plus `tomli` on 3.10) from PyPI. `--no-deps` keeps any dependency from coming from TestPyPI, where anyone can upload. |
+| **3. Pre-release on PyPI** (0.2.0a2 onward) | `pipx install "nodus==0.2.0a2"`, `uv tool install "nodus==0.2.0a2"`, or `pip install "nodus==0.2.0a2"`. An exact `==` pin of a pre-release needs no `--pre` flag. Avoid `pip install --pre nodus` in shared instructions: it follows whatever pre-release is newest. |
+| **4. Stable 0.2.0 on PyPI** (future) | `pipx install nodus` selects 0.2.0. Environments that need the legacy 0.1.1 must pin `nodus==0.1.1` before then. |
+
+Every phase ends with the same check: `nodus --version` prints the version you named, and
+`nodus doctor` reports your tier and store.
 
 ## Requirements
 
@@ -26,12 +40,12 @@ This page covers:
   It does not edit shell startup files and installs no services or timers. `doctor` reports the
   settings and what to ask an administrator for.
 
-Python versions:
-- checked by CI on every change (unit and integration tests): 3.10, 3.11, 3.12 and 3.13;
-- additionally checked by the release distribution check (`tools/check_dist.py`, installing the
-  built wheel and sdist): 3.14.
+Python versions checked by CI on every change (unit and integration tests), and by the release
+distribution check (`tools/check_dist.py`, installing the built wheel and sdist): 3.10 to 3.14.
 
 ## Choosing how to install
+
+In phase 1 (in phase 3, replace the Git URL with `nodus==<version>`):
 
 | You want | Install with |
 |---|---|
@@ -171,5 +185,6 @@ store are both kept.
 The release check (`tools/check_dist.py --legacy-wheel`) runs these three paths against a
 disposable legacy installation and data directory.
 
-**Once 0.2 is on PyPI**, `pip install -U nodus` in an environment that relies on 0.1.x will
-replace it. Pin `nodus==0.1.1` there beforehand.
+**Once a stable 0.2 is on PyPI** (phase 4), `pip install -U nodus` in an environment that relies
+on 0.1.x will replace it. An exact pre-release pin (phase 3) or `pip install -U --pre nodus` does
+so already. Pin `nodus==0.1.1` there beforehand.

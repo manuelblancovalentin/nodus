@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: >-
+  If you use nodus in your research, please cite it using these metadata. Each released version
+  is archived on Zenodo; cite the version you used.
+type: software
+title: "nodus: a daemonless job runner and process observer for Linux"
+abstract: >-
+  nodus queues jobs on a single Linux machine, follows their process trees, and records what
+  each attempt cost, with a terminal dashboard and a Python API. It runs without a daemon or root
+  privileges, reports a job's outcome only from evidence, and can passively observe processes it
+  did not start.
+authors:
+  - given-names: Manuel
+    family-names: Blanco Valentin
+license: MIT
+version: 0.2.0a2
+repository-code: "https://github.com/manuelblancovalentin/nodus"
+url: "https://www.blancovalentin.me/nodus/"
+keywords:
+  - job scheduler
+  - process monitoring
+  - linux
+  - research software
+  - scientific computing
+  - terminal user interface

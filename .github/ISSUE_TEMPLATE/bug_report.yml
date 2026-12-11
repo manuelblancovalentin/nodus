@@ -1,0 +1,70 @@
+name: Bug report
+description: nodus did something wrong, or reported a state it should not have.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problems go to [SECURITY.md](https://github.com/manuelblancovalentin/nodus/blob/main/SECURITY.md), not here.**
+        Please remove private paths, hostnames, project names and data from what you paste. A synthetic reproduction is ideal.
+  - type: input
+    id: version
+    attributes:
+      label: nodus version
+      description: Output of `nodus --version`.
+      placeholder: nodus 0.2.0a2
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: nodus doctor
+      description: Output of `nodus doctor` (tier, Python, store schema).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The commands you ran, ideally with a synthetic job such as `nodus submit -- sh -c 'sleep 5; exit 3'`.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: show
+    attributes:
+      label: nodus show JOB
+      description: For a job in the wrong state, the output of `nodus show JOB` (its evidence lines matter most).
+      render: text
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - submitting and running jobs
+        - dependencies, flows, conditions
+        - states and evidence (lost, unknown, ...)
+        - observing processes (adopt)
+        - blinded view or notifications
+        - the panel (TUI)
+        - Python API
+        - installation and upgrades
+        - other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I am using nodus 0.2 (the `nodus` command), not the legacy 0.1.x package.
+          required: true
+        - label: I removed private information from this report.
+          required: true

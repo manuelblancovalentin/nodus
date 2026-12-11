@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest a change in behaviour. For open-ended ideas, Discussions are a better start.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like nodus to do
+      description: Commands or Python calls you imagine, and what they would show.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Other tools or workarounds, and why they fall short.
+  - type: checkboxes
+    id: fit
+    attributes:
+      label: Fit
+      description: nodus stays daemonless, needs no root, and reports outcomes only from evidence.
+      options:
+        - label: This works without a daemon, root, or guessing a job's outcome.

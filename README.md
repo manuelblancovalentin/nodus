@@ -34,7 +34,7 @@ and keeps a durable record you can query at any later moment:
   **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
   *flow*.
 
-> **Status: alpha (0.2.0a3), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: alpha (0.2.0a2), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 **Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
@@ -47,9 +47,13 @@ and keeps a durable record you can query at any later moment:
 
 ## Install
 
-> **Not on PyPI yet.** `pip install nodus` currently installs **0.1.1, the legacy code** this
-> rewrite replaces (different commands, different store; see [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
-> Until 0.2 is released there, install from GitHub, pinned to a commit.
+> **Always name the version.** An unpinned `pip install nodus` (or `pipx`/`uv tool install
+> nodus`) selects **0.1.1, the legacy code** this rewrite replaces, while 0.2 is a pre-release
+> (see [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
+> Check [PyPI](https://pypi.org/project/nodus/#history): once 0.2.0a2 is there, install it with
+> `pipx install "nodus==0.2.0a2"`. Until then, install from GitHub, pinned to a commit, as below.
+> [docs/install.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#release-phases-which-command-to-use)
+> lists the commands for each release phase.
 
 Linux, Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
 
@@ -397,96 +401,27 @@ through their tasks, never twice.
 
 ## Observing processes nodus did not start
 
-Work started outside nodus (a `nohup python train.py &` from last week, or another tool's
-runner) can be **observed**. It shows up as a job in `ls`, `show` and the panel, with its progress
-and resource use.
+Work started outside nodus (a `nohup python train.py &` from last week) can be **observed**: it
+shows up next to your jobs with its progress and resource use, and nodus never acts on it.
 
 ```bash
 nodus adopt --scan                      # your background processes nodus does not know
 nodus adopt 4242 -n train -p vision --completion-file runs/a/done.json --progress-from tqdm
-nodus observations                      # list: identity, liveness, attempts, outcome
-nodus show @vision/train                # inspect: ancestry, attempts, accounting
+nodus observations                      # list them
 nodus unobserve @vision/train           # forget the watch; the process is not touched
 ```
 
-The Python API has the same operations: `nodus.adopt()`, `nodus.observations()`,
-`Job.observation`, `nodus.unobserve()`.
+- **Passive.** nodus never signals, cancels, restarts, retries or limits an observed process.
+  Nothing can depend on it, and registering it starts nothing.
+- **Outcomes need evidence.** A process ending only ends the observation (`unknown`). Completion,
+  failure or a checkpoint stop come from the owning system's completion record.
+- **Resumed runs** under a new PID are new attempts of the same job, by `--job` or by the
+  project's own `--external-id`.
 
-**Observation is kept apart from execution.** For an observed process and its descendants, nodus
-never signals, cancels, suspends, restarts, retries, renices, reparents or limits anything.
-
-- `cancel` refuses it, from any caller: one job, a bulk or project-wide cancel, the panel, Python.
-- `rerun` and `priority` refuse it too.
-- It claims no slots and no named resources.
-- No job can depend on it: `--after`, `--when`, flow files and Python conditions refuse it.
-- Registering starts nothing: no admission of queued jobs, and neither does the end of an
-  observation.
-- `unobserve` only removes the watch.
-
-A small watcher runs beside the process and reads only `/proc` and files.
-
-- **Identity.** host, boot id, PID and start time, and only your own processes. The watcher holds
-  a pidfd where the kernel supports one. A reused PID is never mistaken for the process, a zombie
-  or a process you cannot inspect is refused, and after a reboot the observation ends `unknown`.
-- **A vanished process ends only the observation.** nodus cannot see the exit code of a process
-  it did not start, and a process ending, even with exit 0, does not show that the work succeeded:
-  a parent can exit 0 while its child fails. Without evidence the job ends `unknown`, and you can
-  record the outcome with `nodus resolve`.
-- **Outcomes come from the owning system's record.** `--completion-file done.json` names a JSON
-  record its owner writes:
-  - `exit_code` / `returncode`;
-  - or `status`: `completed`/`ok`… (succeeded), `failed`/`error`… (failed),
-    `checkpoint`/`preempted`/`capped`… (stopped at a checkpoint), `retry`/`requeued`… (a retry is
-    pending);
-  - `--completion-map status=result.state,attempt_id=run.attempt` points at other fields. With
-    `attempt_id`, a record for another attempt is ignored.
-
-  A record older than the process is ignored. A record that lands after the process is gone (a
-  child still finishing) still settles the job. A checkpoint stop or pending retry leaves the
-  job `unknown` until a later attempt's record says otherwise.
-- **Logical jobs and attempts.** Each observed PID is an attempt of a logical job. A run resumed
-  under a new PID becomes the next attempt with `nodus adopt NEW_PID --job JOB`, or with the
-  project's own stable `--external-id` (and `--external-attempt` for its attempt id; a duplicate is
-  refused). nodus never infers a replacement from a command line.
-- **Three distinct relationships.** `show` and `observations` keep them apart:
-  - ancestry: the parent PID, and whether that parent is itself observed;
-  - logical grouping: the job, its attempts and external ids;
-  - dependencies: always none.
-- **Accounting is sampled, and marked partial.** CPU and memory come from `/proc` every 2 s.
-  Processes shorter than that, and CPU after the last sample, are missed. When a child has its own
-  observation, its CPU counts only there, never also in its parent's. A process that could not be
-  sampled shows `unavailable`, not zero.
-- **Progress from what it already writes**, without changing it:
-  - `--progress-from tqdm`: tqdm bars in its log;
-  - `--progress-regex 'epoch (?P<done>\d+)/(?P<total>\d+)'`: lines in its log;
-  - `--progress-file state.json`: a JSON snapshot it rewrites;
-  - `--progress-file events.jsonl`: append-only JSON events.
-
-  With `--progress-map done=state.epoch,total=cfg.epochs,step=phase` you map its field names
-  (dotted paths) to nodus' own: `progress`, `percent`, `done`, `total`, `step`, `message`,
-  `steps`. The log is its stdout when that is a file, or `--log FILE`.
-
-`--dry-run` shows what would be recorded. Registration and `unobserve` are refused in read-only
-and progress-only modes.
-
-### Local notifications
-
-Off unless you turn them on for a store. Nothing is sent anywhere: events are files in the store.
-
-```bash
-nodus notify on                         # from now on (earlier endings are not announced)
-nodus notify                            # unacknowledged events
-nodus notify ack 3f9c2a                 # explicit acknowledgement (an id or unique prefix)
-nodus notify on --blinded trial         # this project's events carry only an opaque id
-```
-
-`observation.ended` says an observed process is gone. Only `job.completed`, `job.failed`,
-`job.checkpoint` and `job.retry`, taken from the owner's record, say how observed work ended.
-Jobs nodus runs give `job.succeeded`, `job.failed` and so on.
-
-Each event's id is derived from the fact it records, and its file is created exclusively. Retries,
-concurrent writers and restarts therefore record each fact once. An acknowledged event is never
-recorded again.
+[docs/observation.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/observation.md)
+gives the full semantics, and
+[docs/notifications.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/notifications.md)
+covers the opt-in local notifications (`nodus notify`).
 
 ## Read-only and blinded monitoring
 
@@ -515,26 +450,10 @@ nodus --progress-only watch      # both, and progress messages hidden: bars, cou
 
 ### The blinded view
 
-For a blinded project, `progress-only` is not enough. `nodus blinded` (or `nodus.blinded_view()`)
-is an **allowlist** instead. It shows only:
-
-- an opaque id;
-- neutral liveness: `not started`, `alive` or `not alive`;
-- timestamps;
-- numeric progress counters;
-- resource use.
-
-```bash
-nodus blinded -p trial            # or --json
-```
-
-It never shows names, commands, arguments, environments, paths, tags, states, exit codes,
-evidence, progress messages, step names, logs or outcomes. `not alive` does not say how anything
-ended.
-
-It reads only four kinds of file: `public.json`, `shim.json`, `usage.json`, and the numbers in
-`progress.jsonl`. It never opens the index, job output or outcome records. It changes nothing: no
-admission, no launch, no progress write, no acknowledgement, and no write of any kind.
+For a blinded audience, use `nodus blinded -p PROJECT` instead. It is an allowlist view: opaque
+ids, `not started`/`alive`/`not alive`, timestamps, numeric progress and resource use. It reads
+only allowlisted files and changes nothing. See
+[docs/observation.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/observation.md#the-blinded-view).
 
 ## How it works (short version)
 
@@ -633,27 +552,43 @@ lazily loaded.
    - slot pools and priorities;
    - named resources (GPUs, licences, boards) with device allocation and time windows;
    - progress and milestones reported by jobs, with bars and ETAs;
-   - observing processes started outside nodus (`adopt`), strictly read-only;
+   - observing processes started outside nodus (`adopt`), strictly passive and kept apart from
+     execution;
+   - an allowlist view for blinded projects (`blinded`);
+   - local notifications, opt-in, recorded in the store only (`notify`);
    - CLI: `submit`, `run`, `ls`, `show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `archive`,
      `slots`, `priority`, `resource`, `progress`, `resolve`, `stats`, `doctor`, `adopt`,
-     `unobserve`;
+     `observations`, `unobserve`, `blinded`, `notify`;
    - the live monitor panel (`nodus watch`).
 2. **Next:**
    - shared resources across users (a cooperative calendar and lease files);
    - budgets;
-   - events and notifications (completion, failure, stalls, deadlines), passive by default.
+   - delivering notifications beyond the store, and triggers that submit jobs on events (designed,
+     not implemented).
 3. **Then:**
    - Slurm and SSH backends.
 
 ## More documentation
 
-- [installing, upgrading and rolling back](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md);
+- [installing, upgrading and rolling back](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md), and a [quick start](https://github.com/manuelblancovalentin/nodus/blob/main/docs/quickstart.md);
+- [states, failures, recovery and reruns](https://github.com/manuelblancovalentin/nodus/blob/main/docs/states.md), [observation](https://github.com/manuelblancovalentin/nodus/blob/main/docs/observation.md), [notifications](https://github.com/manuelblancovalentin/nodus/blob/main/docs/notifications.md) and [troubleshooting](https://github.com/manuelblancovalentin/nodus/blob/main/docs/troubleshooting.md);
+- the [CLI](https://github.com/manuelblancovalentin/nodus/blob/main/docs/reference/cli.md) and [Python API](https://github.com/manuelblancovalentin/nodus/blob/main/docs/reference/python.md) references, generated from the code;
+- [how nodus compares](https://github.com/manuelblancovalentin/nodus/blob/main/docs/comparison.md) and [versions and compatibility](https://github.com/manuelblancovalentin/nodus/blob/main/docs/compatibility.md);
 - `man nodus` (installed with the package, or `man -l man/nodus.1` from a checkout);
 - a [tldr page](https://github.com/manuelblancovalentin/nodus/blob/main/docs/tldr/nodus.md);
 - [agent skills](https://github.com/manuelblancovalentin/nodus/blob/main/skills/README.md) that teach coding agents to run, chain and debug nodus jobs;
 - [design notes](https://github.com/manuelblancovalentin/nodus/blob/main/docs/design.md);
 - the demos above are recorded with [docs/demo/record.py](https://github.com/manuelblancovalentin/nodus/blob/main/docs/demo/record.py) (real shell, real
   panel), so they can be regenerated after UI changes.
+
+## Community
+
+- Questions and ideas: [Discussions](https://github.com/manuelblancovalentin/nodus/discussions).
+- Bugs and requests: [issues](https://github.com/manuelblancovalentin/nodus/issues).
+- Contributing: [CONTRIBUTING.md](https://github.com/manuelblancovalentin/nodus/blob/main/CONTRIBUTING.md) and the [Code of Conduct](https://github.com/manuelblancovalentin/nodus/blob/main/CODE_OF_CONDUCT.md).
+- Security reports: [SECURITY.md](https://github.com/manuelblancovalentin/nodus/blob/main/SECURITY.md).
+- Citing nodus: [CITATION.cff](https://github.com/manuelblancovalentin/nodus/blob/main/CITATION.cff).
+- If nodus is useful to you, you can [sponsor its development](https://github.com/sponsors/manuelblancovalentin).
 
 ## License
 

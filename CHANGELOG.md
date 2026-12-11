@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.2.0a3 (unreleased)
+## 0.2.0a2
 
-### Observation kept apart from execution (breaking for `adopt`)
+The first public alpha of the rewrite.
+
+### Passive observation: kept apart from execution (changes `adopt` from 0.2.0a1)
 
 - **No execution links.** Observed jobs can no longer be dependencies. `--after`, `--when`, flow
   files and Python conditions refuse them, and so does the store whatever the caller.
@@ -35,11 +37,28 @@
   exclusive-create deduplication, explicit acknowledgement, neutral events for blinded projects.
   Nothing is sent anywhere.
 
-## 0.2.0a2 (unreleased)
+### Project and release infrastructure
+
+- **Releases:** `.github/workflows/release.yml`, with PyPI Trusted Publishing.
+  - A manual TestPyPI rehearsal from `main` builds and checks the candidate once.
+  - A `v*` tag promotes those exact files to PyPI, after approval, and creates a draft GitHub
+    release.
+  - `tools/release_check.py` validates versions, history, hashes and the index state. It refuses
+    reusing a version.
+  - Runbook: `docs/maintainers/releasing.md`.
+- **Citation:** `CITATION.cff`, the single metadata source for Zenodo.
+- **Community files:** `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, issue forms, a pull
+  request template and `FUNDING.yml`.
+- **Documentation:**
+  - new pages: overview, quick start (executed by the tests), states and recovery, observation,
+    notifications, examples, comparison, troubleshooting, compatibility policy, citation;
+  - generated CLI and Python references (`tools/gen_reference.py`);
+  - a versioned website bundle (`tools/export_docs.py`, see `docs/site/HANDOFF.md`).
+- CI pins its actions to commit SHAs, with read-only permissions.
 
 ### Packaging and installation
 
-- Version 0.2.0a2, set only in `nodus/__init__.py`. The packaging reads it from there, and a test
+- The version is set only in `nodus/__init__.py`. The packaging reads it from there, and a test
   checks that the man page, README and changelog agree with it.
 - **Linux only, enforced.** On another system every command and the Python API refuse with
   `UnsupportedPlatformError` before any store is created or changed. `--version`, `--help` and

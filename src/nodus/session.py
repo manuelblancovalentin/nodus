@@ -159,6 +159,7 @@ class JobManager(_Context):
         return self._in(cancel, js)
 
     def close(self) -> None:
+        """Close this manager's store (its index connection)."""
         self.store.close()
 
 
@@ -255,18 +256,22 @@ def _node(x):
 
 
 def ok(x) -> Cond:
+    """Condition: *x* (a job, reference or id) succeeded."""
     return Cond(C.JobAtom("ok", _ref(x)))
 
 
 def failed(x) -> Cond:
+    """Condition: *x* ended without success (failed, cancelled, lost...)."""
     return Cond(C.JobAtom("failed", _ref(x)))
 
 
 def done(x) -> Cond:
+    """Condition: *x* ended, whatever the outcome."""
     return Cond(C.JobAtom("done", _ref(x)))
 
 
 def started(x) -> Cond:
+    """Condition: *x* has started (its first attempt was launched)."""
     return Cond(C.JobAtom("started", _ref(x)))
 
 
@@ -284,22 +289,27 @@ def after(t) -> Cond:
 
 
 def before(t) -> Cond:
+    """True until time *t*: 'HH:MM' (next occurrence), 'YYYY-MM-DD HH:MM', datetime, or epoch."""
     return Cond(C.TimeAtom("before", _when(t)))
 
 
 def NOT(x) -> Cond:  # noqa: N802 - mirrors the user's vocabulary
+    """Condition: *x* is false (once it is known)."""
     return Cond(C.Not(_node(x)))
 
 
 def AND(*xs) -> Cond:  # noqa: N802
+    """Condition: all of *xs* are true."""
     return Cond(C.And(tuple(_node(x) for x in xs)) if len(xs) > 1 else _node(xs[0]))
 
 
 def OR(*xs) -> Cond:  # noqa: N802
+    """Condition: at least one of *xs* is true."""
     return Cond(C.Or(tuple(_node(x) for x in xs)) if len(xs) > 1 else _node(xs[0]))
 
 
 def XOR(*xs) -> Cond:  # noqa: N802
+    """Condition: exactly one of *xs* is true."""
     return Cond(C.Xor(tuple(_node(x) for x in xs)) if len(xs) > 1 else _node(xs[0]))
 
 
@@ -318,6 +328,7 @@ class Job(int):
 
     @property
     def id(self) -> int:
+        """The job's numeric id in its store."""
         return int(self)
 
     # str()/f-strings give the bare id, so f"ok({job})" and shell commands keep working
@@ -328,10 +339,10 @@ class Job(int):
         return format(int(self), spec)
 
     # ---- conditions: a Job in a condition means ok(job)
-    ok = property(lambda self: ok(self))
-    failed = property(lambda self: failed(self))
-    done = property(lambda self: done(self))
-    started = property(lambda self: started(self))
+    ok = property(lambda self: ok(self), doc="Condition: this job succeeded (for when=).")
+    failed = property(lambda self: failed(self), doc="Condition: this job ended without success.")
+    done = property(lambda self: done(self), doc="Condition: this job ended.")
+    started = property(lambda self: started(self), doc="Condition: this job started.")
 
     def __and__(self, other):
         return ok(self) & other
@@ -361,10 +372,12 @@ class Job(int):
     # ---- inspection and control
     @property
     def spec(self) -> dict:
+        """The job's recorded specification (command, directory, conditions, limits...)."""
         return self.store.spec(int(self))
 
     @property
     def name(self) -> str | None:
+        """The job's name, if it has one."""
         return self.spec.get("name")
 
     def status(self) -> dict:
@@ -372,10 +385,12 @@ class Job(int):
 
     @property
     def state(self) -> str:
+        """The job's current state, re-evaluated from its records."""
         return self.status()["state"]
 
     @property
     def priority(self) -> int:
+        """The job's admission priority (higher starts first)."""
         return self.store.priority(int(self))
 
     def set_priority(self, n: int) -> str:
@@ -428,10 +443,12 @@ class Job(int):
 
     @property
     def log_path(self) -> str | None:
+        """The latest attempt's output file, if the job has run."""
         atts = self.store.attempts(int(self))
         return os.path.join(self.store.attempt_dir(int(self), atts[-1]), "output.log") if atts else None
 
     def logs(self) -> str:
+        """The latest attempt's output (refused under NODUS_NO_LOGS)."""
         from . import policy
 
         policy.guard_logs()
@@ -542,12 +559,14 @@ def blinded_view(project: str | None = None, home: str | None = None) -> list[di
 
 
 def notifications(unacknowledged: bool = True) -> list[dict]:
+    """Local notifications recorded in this store, oldest first (`nodus notify`). Read-only."""
     from . import api
 
     return api.notifications(current().store, unacknowledged=unacknowledged)
 
 
 def acknowledge(event_ids) -> list[tuple[str, str]]:
+    """Acknowledge notifications by id or unique prefix (`nodus notify ack`). Idempotent."""
     from . import api
 
     ids = event_ids if isinstance(event_ids, (list, tuple)) else [event_ids]
@@ -634,6 +653,7 @@ def wait(js, timeout: float | None = None) -> dict[int, dict]:
 
 
 def cancel(js) -> list[tuple[int, str]]:
+    """Cancel jobs (ids, references or Job objects); observed jobs are refused. Returns (id, outcome) pairs."""
     from . import api
 
     js = [js] if isinstance(js, (int, str)) else list(js)
@@ -642,6 +662,7 @@ def cancel(js) -> list[tuple[int, str]]:
 
 
 def status(j) -> dict:
+    """A job's full status: state, evidence, attempt, times, usage."""
     store = _store_for([j])
     return store.refresh(_ids([j], store)[0])
 
@@ -685,6 +706,7 @@ def add_resource(name: str, capacity: int | None = None, *, devices=None, env: s
 
 
 def remove_resource(name: str) -> None:
+    """Remove a named resource definition (`nodus resource rm`)."""
     from . import registry as R
 
     R.remove(current().store, name)

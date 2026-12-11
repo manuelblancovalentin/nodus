@@ -42,7 +42,7 @@ dependencies = [
 [project.optional-dependencies]
 tui = []  # kept so old instructions (`pip install nodus[tui]`) still work
 test = ["pytest>=7"]
-dev = ["pytest>=7", "ruff>=0.5"]
+dev = ["pytest>=7", "ruff>=0.5", "pyyaml"]  # pyyaml: tests/test_release.py reads the workflows
 demo = ["pyte", "pillow", "fonttools"]  # docs/demo/record.py (also needs ffmpeg)
 
 [project.urls]
