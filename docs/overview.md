@@ -16,7 +16,7 @@ reported only from evidence.
 It is not a cluster scheduler, not a workflow language, and not an experiment tracker. It works
 on one machine, as one user.
 
-## What it does (0.2.0a3)
+## What it does (0.2.0a4)
 
 Every item here is covered by the automated test suite. The *Tests* column names the files.
 

@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| The newest 0.2 pre-release (currently 0.2.0a3) | yes: fixes go into the next release |
+| The newest 0.2 pre-release (currently 0.2.0a4) | yes: fixes go into the next release |
 | Older 0.2 pre-releases | no: upgrade to the newest |
 | Legacy 0.1.x | no: an unrelated earlier program, no longer maintained |
 

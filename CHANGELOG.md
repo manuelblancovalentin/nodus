@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.2.0a4
+
+Confidentiality and the cost of observation, from a field trial beside a blinded scientific
+campaign, plus a reworked panel. The store and job formats are unchanged (schema 1): 0.2.0a3 and
+0.2.0a4 can share a store, and rolling back to 0.2.0a3 needs no restore (0.2.0a3 ignores the new
+`no_log` and `blind` keys, `completion.json` and managed jobs' `usage.json`).
+
+### Changed behaviour
+
+- **`--progress-only` hides more.** It hid only progress messages; it now also hides commands and
+  their arguments, working directories, git details, environments, evidence lines and log and
+  completion paths, in every view (CLI text and JSON, notifications, the panel), as
+  `(hidden: progress-only)`. Scripts that parse `--progress-only ... --json` see that value in
+  those fields. Names, tags, states, exit codes, timings, progress numbers and usage are shown as
+  before.
+- **A ready job held back for a newer nodus is shown as `held`**, not `queued` (which means
+  waiting for a slot or resource). Its state is still `waiting`.
+- **`nodus doctor` no longer exits 1 when pidfds are missing**: nodus works without them.
+
+### Confidentiality
+
+- **`nodus adopt --no-log`**: nodus never looks for, links or reads an observed process's stdout
+  and stderr, and does not store their path. Log-reading progress (`--progress-from tqdm`,
+  `--progress-regex`) is refused with it; `--progress-file` works. It applies to the job's later
+  attempts. Before, the only way was an empty `--log` file, which still recorded the original
+  stdout path.
+- **`nodus adopt --blind`** minimizes what is recorded: no command line, working directory, git
+  details or log, only numbers from a progress file (no step names or messages), and no
+  completion path in notifications. It needs an explicit project.
+- **New page, `docs/confidentiality.md`**: the threat model (nodus hides nothing from the account
+  that runs the work, or from other users able to read `/proc`) and exactly what read-only,
+  no-logs, progress-only, blind observation and `nodus blinded` cover. Tests put synthetic markers
+  in every channel and search the whole store and every view for them.
+
+### Fixes
+
+- **A completion record written long after an observed process ended could settle it.** An ended
+  observation kept re-reading its record path, so a later run writing the same path decided the
+  old attempt's outcome. A late record is now accepted for 10 minutes after the end; the outcome
+  is then kept (`completion.json` in the attempt), so a later rewrite cannot change it, and the
+  evidence says how late it was. Records written later are taken to be another run's, and `show`
+  says so.
+- **With an `attempt_id` mapping, the record's own id decides** whatever the file times, so clock
+  differences on NFS no longer lose or accept the wrong record. The docs recommend NTP otherwise.
+- **`nodus blinded` showed CPU as unavailable for every ended managed job.** Their accounting was
+  only in the outcome record, which the blinded view never opens. The supervisor now also writes
+  the CPU time and peak memory, as numbers only, to `usage.json`.
+- **`nodus doctor` blamed "Python < 3.9 or old kernel" for missing pidfds**, on an interpreter
+  simply built without `os.pidfd_open`. It now names the cause: the interpreter's build, a kernel
+  older than 5.3, or a sandbox.
+- **`show --json` now says why a ready job is not starting** (`status.waiting`, `status.queue`), as
+  the text `show` does.
+
+### Cost
+
+- **Observation no longer scans all of `/proc` every 2 s.** Each watcher read every process on
+  the machine to find the observed tree, so its cost grew with the machine's process count: about
+  2% of a core per observation with 3,600 processes, 2–3 cores for 100 observations. It now
+  follows the kernel's `children` files from the observed process (falling back to the full scan
+  where they are missing), re-reads the list of other observations only when it changes, wakes
+  four times less often, and stops flushing its usage snapshot to disk every sample (the final
+  one is still flushed). Measured: under 0.01% of a core per single-process observation and about
+  0.05% for a 21-process tree, whatever the machine's size; disk writes from 59 KB/s to 3 KB/s
+  per observation on btrfs.
+- **`nodus progress VALUE [--step S] [-m M]` inside a job is about 3× cheaper** (12 ms instead of
+  37 ms): a standard-library path writes the same line without importing nodus. Other forms run
+  the full command as before. For frequent reports, `nodus.progress()` or a line appended to
+  `$NODUS_PROGRESS` cost microseconds (README, "Progress and milestones").
+- `tools/bench_watchers.py` and `tools/bench_progress.py` measure both on a server.
+
+### Panel
+
+- **Resizable panes**: drag the bar under the jobs table or the one between Details and the job
+  tabs (or `K`/`J`, `H`/`L`; `=` restores the defaults).
+- **A flat list** (`v`): one row per job, named by its full reference (`@project/scope/name`).
+- **Sorting by column**: click a header (again to reverse; `s`/`S` and `o` from the keyboard). It
+  sorts by real values with empty ones last, within each group in the tree.
+- View, sort, sizes and selection survive the refresh.
+
+### Agent skills
+
+- **New skill, `nodus-scheduling`**: slots, priorities, queued and held jobs, resources, submit
+  options, the job's environment, progress reporting and blinded viewing, split from `nodus-jobs`
+  so every skill stays within the 800 words an agent's collection loads (a test checks it).
+- Each skill ships a `smoke.sh` and `golden.jsonl` (contributed by the Kona deployment), run by the
+  test suite on both tiers.
+- `nodus progress` exits 2 outside a job; the skills and README said the helpers do nothing there,
+  which is true only of the Python helpers. They now say so.
+
+### Release and deployment
+
+- `tools/check_dist.py --previous-wheel` also runs the previous and new versions side by side on
+  one store, on both tiers, then rolls back.
+- The release workflow's published locks retry while PyPI's index is still catching up.
+- `docs/deploy.md`: `gh attestation verify` needs a recent GitHub CLI; the other checks work
+  without it.
+
 ## 0.2.0a3
 
 Correctness, packaging and deployment fixes for installing nodus for every user of a server. No new

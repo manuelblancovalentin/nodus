@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/nodus/0.2.0a3/"><img src="https://img.shields.io/badge/PyPI-0.2.0a3%20%28alpha%29-blue" alt="PyPI 0.2.0a3 (alpha)"/></a>
+  <a href="https://pypi.org/project/nodus/0.2.0a4/"><img src="https://img.shields.io/badge/PyPI-0.2.0a4%20%28alpha%29-blue" alt="PyPI 0.2.0a4 (alpha)"/></a>
   <a href="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml"><img src="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"/>
@@ -36,7 +36,7 @@ and keeps a durable record you can query at any later moment:
   **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
   *flow*.
 
-> **Status: alpha (0.2.0a3), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: alpha (0.2.0a4), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 **Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
@@ -52,14 +52,14 @@ and keeps a durable record you can query at any later moment:
 Linux, Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
 
 ```bash
-pipx install "nodus==0.2.0a3"      # the nodus command, in its own environment (recommended)
-uv tool install "nodus==0.2.0a3"   # the same, with uv
-pip install "nodus==0.2.0a3"       # to `import nodus` from a project's virtual environment
-nodus --version                    # nodus 0.2.0a3
+pipx install "nodus==0.2.0a4"      # the nodus command, in its own environment (recommended)
+uv tool install "nodus==0.2.0a4"   # the same, with uv
+pip install "nodus==0.2.0a4"       # to `import nodus` from a project's virtual environment
+nodus --version                    # nodus 0.2.0a4
 nodus doctor                       # isolation tier, linger, store
 ```
 
-> **Always name the version.** 0.2.0a3 is a pre-release, so an unpinned `pip install nodus` (or
+> **Always name the version.** 0.2.0a4 is a pre-release, so an unpinned `pip install nodus` (or
 > `pipx`/`uv tool install nodus`) selects **0.1.1, the legacy code** this rewrite replaces (see
 > [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
 > An exact `==` pin needs no `--pre` flag.
@@ -67,7 +67,7 @@ nodus doctor                       # isolation tier, linger, store
 To try unreleased work instead, install a commit from `main` by its full hash:
 `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"`.
 
-**For every user of a machine:** `sudo pipx install --global "nodus==0.2.0a3"` (pipx 1.5 or
+**For every user of a machine:** `sudo pipx install --global "nodus==0.2.0a4"` (pipx 1.5 or
 newer). Users share the read-only install, and each keeps a private store. Managed servers can
 install versions side by side, with every dependency locked by hash, and switch the default
 deliberately ([docs/deploy.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/deploy.md)).
