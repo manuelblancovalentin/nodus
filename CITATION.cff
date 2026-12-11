@@ -12,6 +12,8 @@ abstract: >-
 authors:
   - given-names: Manuel
     family-names: Blanco Valentin
+    orcid: "https://orcid.org/0000-0002-5298-6225"
+    affiliation: Northwestern University
 license: MIT
 version: 0.2.0a2
 repository-code: "https://github.com/manuelblancovalentin/nodus"

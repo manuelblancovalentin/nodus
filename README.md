@@ -588,7 +588,6 @@ lazily loaded.
 - Contributing: [CONTRIBUTING.md](https://github.com/manuelblancovalentin/nodus/blob/main/CONTRIBUTING.md) and the [Code of Conduct](https://github.com/manuelblancovalentin/nodus/blob/main/CODE_OF_CONDUCT.md).
 - Security reports: [SECURITY.md](https://github.com/manuelblancovalentin/nodus/blob/main/SECURITY.md).
 - Citing nodus: [CITATION.cff](https://github.com/manuelblancovalentin/nodus/blob/main/CITATION.cff).
-- If nodus is useful to you, you can [sponsor its development](https://github.com/sponsors/manuelblancovalentin).
 
 ## License
 

@@ -47,8 +47,8 @@ The first public alpha of the rewrite.
     reusing a version.
   - Runbook: `docs/maintainers/releasing.md`.
 - **Citation:** `CITATION.cff`, the single metadata source for Zenodo.
-- **Community files:** `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, issue forms, a pull
-  request template and `FUNDING.yml`.
+- **Community files:** `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, issue forms and a pull
+  request template.
 - **Documentation:**
   - new pages: overview, quick start (executed by the tests), states and recovery, observation,
     notifications, examples, comparison, troubleshooting, compatibility policy, citation;

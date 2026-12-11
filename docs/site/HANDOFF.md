@@ -120,10 +120,10 @@ Citation metadata is `CITATION.cff` in the repository (see the `citation` page).
 GitHub release is archived by Zenodo. The DOIs exist only after that and will be added to
 `CITATION.cff` and the citation page by the maintainer. Don't show a DOI or badge before then.
 
-## Sponsorship
+## Funding
 
-The repository has GitHub Sponsors (`.github/FUNDING.yml`). A discreet link is fine. Don't make
-promises about paid features, support or response times.
+nodus has no sponsorship or funding link. Don't add one, and don't make promises about paid
+features, support or response times.
 
 ## Contacts and boundaries
 
