@@ -9,20 +9,18 @@ This page covers:
 > **An unpinned install gives you the legacy 0.1.1.** While nodus 0.2 is only available as a
 > pre-release (alpha, beta, RC), `pip install nodus`, `pipx install nodus` and `uv tool install
 > nodus` all select the unrelated legacy 0.1.1 (see [Legacy nodus 0.1.x](#legacy-nodus-01x)).
-> Always name the version.
+> Always name the version: `pipx install "nodus==0.2.0a2"`.
 
-## Release phases: which command to use
+## Which command to use
 
-Check which phase applies on [PyPI](https://pypi.org/project/nodus/#history) before installing.
-
-| Phase | How you install 0.2 |
+| You want | How you install 0.2 |
 |---|---|
-| **1. Not on PyPI yet** (0.2.0a2 before its upload) | from GitHub, pinned to a commit: the table below |
-| **2. TestPyPI rehearsal** (maintainer check only) | `python -m venv /tmp/t && /tmp/t/bin/pip install --index-url https://test.pypi.org/simple/ --no-deps nodus==0.2.0a2`, then `/tmp/t/bin/pip install textual` (plus `tomli` on 3.10) from PyPI. `--no-deps` keeps any dependency from coming from TestPyPI, where anyone can upload. |
-| **3. Pre-release on PyPI** (0.2.0a2 onward) | `pipx install "nodus==0.2.0a2"`, `uv tool install "nodus==0.2.0a2"`, or `pip install "nodus==0.2.0a2"`. An exact `==` pin of a pre-release needs no `--pre` flag. Avoid `pip install --pre nodus` in shared instructions: it follows whatever pre-release is newest. |
-| **4. Stable 0.2.0 on PyPI** (future) | `pipx install nodus` selects 0.2.0. Environments that need the legacy 0.1.1 must pin `nodus==0.1.1` before then. |
+| **The current release** (0.2.0a2, a pre-release on PyPI) | `pipx install "nodus==0.2.0a2"`, `uv tool install "nodus==0.2.0a2"`, or `pip install "nodus==0.2.0a2"`. An exact `==` pin of a pre-release needs no `--pre` flag. Avoid `pip install --pre nodus` in shared instructions: it follows whatever pre-release is newest. |
+| **Unreleased work** from `main` | from GitHub, pinned to a full 40-character commit hash, never a branch name: `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"` |
+| **A TestPyPI rehearsal** (maintainer check only) | `python -m venv /tmp/t && /tmp/t/bin/pip install --index-url https://test.pypi.org/simple/ --no-deps nodus==<version>`, then `/tmp/t/bin/pip install textual` (plus `tomli` on 3.10) from PyPI. `--no-deps` keeps any dependency from coming from TestPyPI, where anyone can upload. |
+| **The stable 0.2.0** (future) | `pipx install nodus` will select it. Environments that need the legacy 0.1.1 must pin `nodus==0.1.1` before then. |
 
-Every phase ends with the same check: `nodus --version` prints the version you named, and
+Each ends with the same check: `nodus --version` prints the version you named, and
 `nodus doctor` reports your tier and store.
 
 ## Requirements
@@ -45,15 +43,13 @@ distribution check (`tools/check_dist.py`, installing the built wheel and sdist)
 
 ## Choosing how to install
 
-In phase 1 (in phase 3, replace the Git URL with `nodus==<version>`):
-
 | You want | Install with |
 |---|---|
-| the `nodus` command (recommended) | `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"` |
-| the same, if you use uv | `uv tool install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"` |
-| `import nodus` in your own scripts | `pip install "nodus @ git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"` inside that project's virtual environment |
+| the `nodus` command (recommended) | `pipx install "nodus==0.2.0a2"` |
+| the same, if you use uv | `uv tool install "nodus==0.2.0a2"` |
+| `import nodus` in your own scripts | `pip install "nodus==0.2.0a2"` inside that project's virtual environment |
 
-`<COMMIT>` is a full 40-character commit hash, never a branch name. Then check:
+Then check:
 
 ```bash
 nodus --version     # nodus 0.2.0a2
@@ -97,9 +93,9 @@ until the next `nodus` command. So:
 - **On a shared server you don't administer, prefer one directory per version:**
 
   ```bash
-  V=0.2.0a2; C=<COMMIT>
+  V=0.2.0a2
   python3 -m venv ~/opt/nodus/$V
-  ~/opt/nodus/$V/bin/pip install "nodus @ git+https://github.com/manuelblancovalentin/nodus@$C"
+  ~/opt/nodus/$V/bin/pip install "nodus==$V"
   ln -sfn ~/opt/nodus/$V/bin/nodus ~/.local/bin/nodus   # the version you use; switch it to upgrade or roll back
   ```
 

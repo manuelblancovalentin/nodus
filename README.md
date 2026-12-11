@@ -47,31 +47,23 @@ and keeps a durable record you can query at any later moment:
 
 ## Install
 
-> **Always name the version.** An unpinned `pip install nodus` (or `pipx`/`uv tool install
-> nodus`) selects **0.1.1, the legacy code** this rewrite replaces, while 0.2 is a pre-release
-> (see [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
-> Check [PyPI](https://pypi.org/project/nodus/#history): once 0.2.0a2 is there, install it with
-> `pipx install "nodus==0.2.0a2"`. Until then, install from GitHub, pinned to a commit, as below.
-> [docs/install.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#release-phases-which-command-to-use)
-> lists the commands for each release phase.
-
 Linux, Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
 
 ```bash
-# 1. pick the commit: the latest on main, or one you have tested
-git ls-remote https://github.com/manuelblancovalentin/nodus refs/heads/main
-# 2. install that exact commit as a command-line tool (recommended: pipx, or uv)
-pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
-uv tool install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
-#    or, to `import nodus` from a project's own virtual environment:
-pip install "nodus @ git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"
-# 3. check: the version must be 0.2.x, and doctor reports the isolation tier
-nodus --version
-nodus doctor
+pipx install "nodus==0.2.0a2"      # the nodus command, in its own environment (recommended)
+uv tool install "nodus==0.2.0a2"   # the same, with uv
+pip install "nodus==0.2.0a2"       # to `import nodus` from a project's virtual environment
+nodus --version                    # nodus 0.2.0a2
+nodus doctor                       # isolation tier, linger, store
 ```
 
-`<COMMIT>` is the full 40-character hash (a branch name such as `main` would move under you).
-`pip show nodus` and `pip freeze | grep nodus` record the URL and commit that are installed.
+> **Always name the version.** 0.2.0a2 is a pre-release, so an unpinned `pip install nodus` (or
+> `pipx`/`uv tool install nodus`) selects **0.1.1, the legacy code** this rewrite replaces (see
+> [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
+> An exact `==` pin needs no `--pre` flag.
+
+To try unreleased work instead, install a commit from `main` by its full hash:
+`pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"`.
 
 Jobs run with the environment and the `python` of the shell that submits them, not with nodus'
 own interpreter, so a pipx install works with any conda env or venv.
