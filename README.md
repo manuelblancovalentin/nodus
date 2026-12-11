@@ -621,8 +621,8 @@ lazily loaded.
 - Contributing: [CONTRIBUTING.md](https://github.com/manuelblancovalentin/nodus/blob/main/CONTRIBUTING.md) and the [Code of Conduct](https://github.com/manuelblancovalentin/nodus/blob/main/CODE_OF_CONDUCT.md).
 - Security reports: [SECURITY.md](https://github.com/manuelblancovalentin/nodus/blob/main/SECURITY.md).
 - Citing nodus: [CITATION.cff](https://github.com/manuelblancovalentin/nodus/blob/main/CITATION.cff), or the
-  Zenodo DOI [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) (all versions; 0.2.0a3 is
-  [10.5281/zenodo.25079155](https://doi.org/10.5281/zenodo.25079155)).
+  Zenodo DOI [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) (all versions; 0.2.0a4 is
+  [10.5281/zenodo.25086499](https://doi.org/10.5281/zenodo.25086499)).
 
 ## License
 
