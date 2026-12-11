@@ -15,16 +15,13 @@ authors:
     orcid: "https://orcid.org/0000-0002-5298-6225"
     affiliation: Northwestern University
 license: MIT
-version: 0.2.0a4
+version: 0.2.0a5
 date-released: "2026-12-11"
 doi: 10.5281/zenodo.25075852
 identifiers:
   - type: doi
     value: 10.5281/zenodo.25075852
     description: All versions (concept DOI)
-  - type: doi
-    value: 10.5281/zenodo.25086499
-    description: nodus 0.2.0a4
 repository-code: "https://github.com/manuelblancovalentin/nodus"
 url: "https://www.blancovalentin.me/nodus/"
 keywords:

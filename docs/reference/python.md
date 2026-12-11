@@ -1,4 +1,4 @@
-# Python API reference (nodus 0.2.0a4)
+# Python API reference (nodus 0.2.0a5)
 
 Generated from the code by `tools/gen_reference.py`; do not edit by hand. Everything here
 is importable as `nodus.NAME`; the module docstring below is the overview.

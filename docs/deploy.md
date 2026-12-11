@@ -22,21 +22,21 @@ user.
 ## The layout
 
 ```
-/opt/pipx/venvs/nodus-0-2-0a4/          one environment per version, made by pipx, owned by root
-/usr/local/bin/nodus-0.2.0a4            pipx's command for that version, always this one
-/usr/local/bin/nodus                    -> /opt/pipx/venvs/nodus-0-2-0a4/bin/nodus    the default
-/usr/local/share/man/man1/nodus.1       -> /opt/pipx/venvs/nodus-0-2-0a4/share/man/man1/nodus.1
+/opt/pipx/venvs/nodus-0-2-0a5/          one environment per version, made by pipx, owned by root
+/usr/local/bin/nodus-0.2.0a5            pipx's command for that version, always this one
+/usr/local/bin/nodus                    -> /opt/pipx/venvs/nodus-0-2-0a5/bin/nodus    the default
+/usr/local/share/man/man1/nodus.1       -> /opt/pipx/venvs/nodus-0-2-0a5/share/man/man1/nodus.1
 ```
 
-pipx names the environment after the package and suffix, with dashes for dots (`nodus-0-2-0a4`),
-and the command after the suffix as given (`nodus-0.2.0a4`). The two links without a version are
+pipx names the environment after the package and suffix, with dashes for dots (`nodus-0-2-0a5`),
+and the command after the suffix as given (`nodus-0.2.0a5`). The two links without a version are
 the administrator's: pipx doesn't manage them. Don't mix this layout with profile 2 (`pipx install
 --global nodus` without a suffix) on the same machine: both would claim `/usr/local/bin/nodus`.
 
 ## The lock files
 
 From 0.2.0a3, each release page has one lock per supported Python, for example
-`pylock.nodus-0-2-0a4-py312.toml`, and a `PYLOCK-SHA256SUMS`. A lock ([PEP 751](https://peps.python.org/pep-0751/))
+`pylock.nodus-0-2-0a5-py312.toml`, and a `PYLOCK-SHA256SUMS`. A lock ([PEP 751](https://peps.python.org/pep-0751/))
 names nodus and each dependency with one wheel, its PyPI URL and its SHA-256 hash.
 
 - **Why one per Python.** `pip lock` resolves for the interpreter that runs it, and a dependency
@@ -56,7 +56,7 @@ names nodus and each dependency with one wheel, its PyPI URL and its SHA-256 has
 1. **It was made by nodus' release workflow** (needs the GitHub CLI):
 
    ```bash
-   gh attestation verify pylock.nodus-0-2-0a4-py312.toml --repo manuelblancovalentin/nodus
+   gh attestation verify pylock.nodus-0-2-0a5-py312.toml --repo manuelblancovalentin/nodus
    ```
 
    This checks a signature, recorded in a public transparency log, binding the file's hash to a
@@ -64,16 +64,16 @@ names nodus and each dependency with one wheel, its PyPI URL and its SHA-256 has
    GitHub CLI; the `gh` packaged by some distributions (Ubuntu 24.04's, for one) is too old for
    it. Without it, checks 2 to 4 still hold, and building the lock yourself with `pip lock` for
    the same version and Python is a further check: it should give the same packages and hashes.
-2. **It is the file the release lists**: compare `sha256sum pylock.nodus-0-2-0a4-py312.toml` with
+2. **It is the file the release lists**: compare `sha256sum pylock.nodus-0-2-0a5-py312.toml` with
    the release notes and `PYLOCK-SHA256SUMS`.
 3. **It installs the released nodus**: its `nodus` entry's hash equals the wheel's line in the
    release's `SHA256SUMS`, which PyPI serves too.
 4. **Independently of GitHub**, every wheel and hash in it is what PyPI serves for that version:
 
    ```bash
-   git clone --depth 1 --branch v0.2.0a4 https://github.com/manuelblancovalentin/nodus
-   python3 nodus/tools/release_check.py lock-verify pylock.nodus-0-2-0a4-py312.toml \
-       --version 0.2.0a4 --pypi
+   git clone --depth 1 --branch v0.2.0a5 https://github.com/manuelblancovalentin/nodus
+   python3 nodus/tools/release_check.py lock-verify pylock.nodus-0-2-0a5-py312.toml \
+       --version 0.2.0a5 --pypi
    ```
 
    (`--sums SHA256SUMS` adds check 3.) The lock is short: reading it also works.
@@ -87,7 +87,7 @@ Run these as root. `PY` is an explicit interpreter, Python 3.10 or newer, and th
 one for its version.
 
 ```bash
-V=0.2.0a4
+V=0.2.0a5
 PY=/usr/bin/python3.12
 LOCK=pylock.nodus-${V//./-}-py312.toml      # downloaded and checked as above
 umask 022
@@ -106,14 +106,14 @@ umask 022
 
    ```bash
    E=/opt/pipx/venvs/nodus-${V//./-}
-   nodus-$V --version                            # nodus 0.2.0a4
+   nodus-$V --version                            # nodus 0.2.0a5
    nodus-$V paths                                # interpreter, package, man, tldr and skills inside $E
    find "$E" -perm /022 -not -type l             # prints nothing
    ```
 
    Then, as an ordinary user: `nodus-$V doctor`.
 
-Users can now try `nodus-0.2.0a4` while `nodus` is still the previous default.
+Users can now try `nodus-0.2.0a5` while `nodus` is still the previous default.
 
 ## Switching the default atomically
 

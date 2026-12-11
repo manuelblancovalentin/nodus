@@ -1,5 +1,87 @@
 # Changelog
 
+## 0.2.0a5
+
+All twelve points users and agents raised after 0.2.0a4: resource limits for a job's whole tree,
+blind-by-default projects, progress and named checks in JSON, finding jobs by name, and smaller
+fixes. The store format is unchanged (schema 1): 0.2.0a4 and 0.2.0a5 can share a store, and
+rolling back to 0.2.0a4 needs no restore.
+0.2.0a4 ignores the new `also_logs` key, `check` lines in progress files, an observation's
+`sample_every`, and `projects.json` (see below). A job with limits is written with job schema 2,
+so 0.2.0a3 and 0.2.0a4 leave it `held` instead of starting it without its limits (tested with the
+published 0.2.0a4); every other job stays schema 1. 0.2.0a2 has no such check: retire it before
+using limits.
+
+### Changed behaviour
+
+- **ETAs wait for enough progress.** A job's ETA, and a waiting job's "can start in ~…", are shown
+  only once the job is 2 % done and has run a minute; a straight line through the first moments
+  gave estimates such as ~40 h for a 6 h run. The start estimate is marked as rough.
+- **`submit` warns about what would fail at start**: a program not on the job's PATH, a script
+  given to an interpreter that does not exist, a `--cwd` that does not exist. The job is still
+  submitted (an earlier job may create them); `--strict` refuses instead.
+- **On a terminal, `submit` prints the job's full reference** (`job 12 @alpha/val/b/X queued`), and
+  `--json` adds `ref`. Scripts reading the bare id are unaffected.
+- **A completion record's `status`** also counts `pass`/`passing` as success and `fail` as failure
+  (any case). `PASS` used to end an observation as `unknown`.
+
+### Resource limits
+
+- **`submit --cpu-limit DUR`**: a CPU-time budget for the job's whole process tree (40h = 40
+  core-hours), checked between every 1 s and 60 s and tighter as it runs out. The job ends
+  `timed_out` ("CPU-time limit 40h reached (40h00m used)"). Both tiers; without systemd the figure
+  is summed from `/proc`.
+- **`--memory-max SIZE`** (`8G`, `512M`, `1.5T`, `50%`; swap included) and **`--cpus N`** (a count,
+  `CPUQuota`), enforced by the kernel through the job's unit: systemd tier only, refused otherwise.
+  A job killed by its memory limit ends `failed`, saying so; OOM kills are recorded for every
+  systemd-tier job.
+- **`--pin-cpus LIST`** (`0-11`, `0,2,4-7`, `all`): the job and everything it starts run only on
+  those CPUs. Both tiers. The maximum for `--cpus` and `--pin-cpus` is what the machine lets you use.
+- Flows (`cpu_limit`, `memory_max`, `cpus`, `pin_cpus`, also in `[defaults]`) and Python keywords.
+  Reruns keep them. `show` prints them with what was used; `show --json` has `status.limits`.
+  `nodus doctor` lists which limits this server enforces.
+- **Durations everywhere** also take `90min`, `2 hours`, `3days`, `1 week`, `01:30:00` and Slurm's
+  `1-12:00:00`; sizes take `K/M/G/T` with or without `B`/`iB`.
+
+### Blind by default for a project
+
+- **`nodus project set PROJECT --observe blind|no-log|normal`** (Python `nodus.set_project`): a floor
+  for every `adopt` into the project. A stricter flag still works; `--log` and log-reading progress
+  are refused, naming the setting; adopting without `-p` into such a project is refused; a job
+  adopted before the project became blind cannot take a blind attempt. Weakening it is kept in the
+  setting's history and affects only later adoptions. `adopt --dry-run` names the setting.
+  `nodus project ls|show`. **0.2.0a4 and earlier ignore it**: upgrade every nodus that writes to
+  the store.
+- Each attempt's `intent.json` records the `nodus_version` that started it.
+
+### Finding jobs
+
+- Every command that takes a job (`show`, `tree`, `logs`, `wait`, `cancel`, `rerun`, `resolve`,
+  `priority`, `archive`, `unobserve`) accepts `-p PROJECT` and `-s SCOPE` to look names up.
+- `show`, `tree`, `logs` and `wait` also accept a name found nowhere but one place in the store, and
+  say which job it is. Commands that change a job never guess.
+
+### Progress for scripts, and named checks
+
+- **`show --json` and `ls --json` carry a `progress` record**: `fraction`, `phase` (the current
+  milestone), `done`, `total`, `message`, `updated_at`, `eta_s`, `milestones` and `checks` (null
+  when the job reported none). Redacted like the text in `--progress-only`.
+- **Named checks**: `nodus progress --check case1 --result pass|fail|skip|WORD [-m NOTE]`,
+  `nodus.check("case1", True)`, or a `{"check": ..., "result": ...}` line. `show` and the panel
+  list them beside the job's state ("3 passed, 1 failed"), also when the job then fails.
+
+### Other
+
+- **`submit --also-log FILE`** (repeatable; flows: `also_log`): another file the job writes its
+  output to, such as a tool's own log. `nodus logs JOB --file 1` reads it (`-f` waits for it to
+  appear), `--all` prints every log with headers, and `show` lists them.
+- **Durations everywhere**: `wait --timeout` and `--grace` take `90`, `90s`, `15m`, `2h` (a bare
+  number is still seconds). `wait --timeout 120m` was refused.
+- **`adopt --sample-every DUR`** (1 s to 1 h; Python `sample_every=`): the interval between usage
+  samples of an observed tree, kept for later attempts. Slower costs less on runs that last days.
+- `release.yml`: each upload tries three times (Sigstore's log failed briefly twice during
+  0.2.0a4), and the TestPyPI install check waits for the index.
+
 ## 0.2.0a4
 
 Confidentiality and the cost of observation, from a field trial beside a blinded scientific
