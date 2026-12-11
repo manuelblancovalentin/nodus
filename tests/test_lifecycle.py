@@ -253,6 +253,14 @@ def test_exec_failure(store, tier):
     jid = submit(store, ["/nonexistent/binary"], tier)
     st = api.wait([jid], store, timeout=30)[jid]
     assert st["state"] == S.FAILED_TO_START and api.exit_code_for(st) == 124
+    if tier == L.TIER_SYSTEMD:  # a failed unit would leave the user manager "degraded" (Kona report 2.3)
+        unit = json.load(open(os.path.join(store.attempt_dir(jid, 1), "intent.json")))["unit"]
+
+        def unloaded():
+            r = L.subprocess.run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState", "--value"],
+                                 capture_output=True, text=True)
+            return r.stdout.split() == ["not-found", "inactive"]
+        assert wait_for(unloaded, timeout=10), f"{unit} is still loaded"
 
 
 @pytest.mark.parametrize("tier", TIERS)

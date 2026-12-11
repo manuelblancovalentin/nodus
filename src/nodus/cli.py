@@ -780,7 +780,7 @@ def cmd_adopt(args) -> int:
                 if logs:
                     extra += " · log " + _short_path(logs[0])
                 print(f"{'':<12} {'':>7} {'':>7}  \033[2m{extra}\033[0m" if _use_color() else f"{'':<29}{extra}")
-        print("\nadopt with: nodus adopt PID -n NAME [--after JOB] [--success-if CMD] [--progress-from tqdm]")
+        print("\nadopt with: nodus adopt PID -n NAME [--completion-file FILE] [--progress-from tqdm]")
         return 0
     if args.pid is None:
         return die("give the PID of a running process to observe (nodus adopt --scan lists candidates)")
@@ -944,6 +944,19 @@ def cmd_archive(args) -> int:
     return 0
 
 
+def _warn_rerun_env(store, jid: int) -> None:
+    """A rerun runs in the requester's environment. Say so when the active software environment
+    (virtualenv, conda, environment modules) is not the submission's."""
+    from .provenance import env_differences
+
+    diffs = env_differences(store.spec(jid), dict(os.environ))
+    if diffs:
+        print(f"warning: job {jid} reruns in this shell's environment, not the submission's:", file=sys.stderr)
+        for d in diffs:
+            print(f"  {d}", file=sys.stderr)
+        print("  activate the same environment and rerun, or let the job activate it itself", file=sys.stderr)
+
+
 def cmd_rerun(args) -> int:
     from .api import exit_code_for, rerun, wait
 
@@ -951,6 +964,7 @@ def cmd_rerun(args) -> int:
     try:
         jid = _one(store, args.id)
         st = rerun(jid, store, ignore_condition=args.ignore_condition)
+        _warn_rerun_env(store, jid)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
     if st["state"] == S.WAITING:
@@ -1047,6 +1061,27 @@ def cmd_stats(args) -> int:
 
 
 # --------------------------------------------------------------------------- doctor / tick / reindex
+
+
+def cmd_paths(args) -> int:
+    from ._paths import paths
+
+    p = paths()
+    if args.what:
+        v = p.get(args.what)
+        if not v:
+            print(f"nodus: this installation has no {args.what} file", file=sys.stderr)
+            return 1
+        print(v)
+        return 0
+    if args.json:
+        print(json.dumps(p, indent=1))
+        return 0
+    for k in ("python", "package", "man", "tldr", "skills", "store"):
+        print(f"{k:8} {p[k] or '(not installed)'}")
+    if p["skill_names"]:
+        print(f"{'':8} skills: {', '.join(p['skill_names'])}")
+    return 0
 
 
 def cmd_doctor(args) -> int:
@@ -1359,6 +1394,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--since", metavar="DUR", help="only jobs submitted in the last DUR (e.g. 7d)")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_stats)
+
+    sp = sub.add_parser("paths", help="where this installation keeps its man page, tldr page, agent skills and store",
+                        description="Print where this installation's files are: the interpreter, the package, "
+                                    "the man page, the tldr page, the agent skills, and the store. Changes nothing.",
+                        epilog="Examples:\n  man -l \"$(nodus paths man)\"\n"
+                               "  cp -r \"$(nodus paths skills)\"/nodus-jobs ~/.claude/skills/",
+                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp.add_argument("what", nargs="?", choices=["python", "package", "man", "tldr", "skills", "store"],
+                    help="print only this path (for scripts)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_paths)
 
     sp = sub.add_parser("doctor", help="check this machine and report the isolation tier")
     sp.add_argument("--json", action="store_true")

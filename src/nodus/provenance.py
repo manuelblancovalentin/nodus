@@ -19,8 +19,33 @@ import sys
 ENV_ALLOW = (
     "PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "PYTHONPATH", "PYTHONHASHSEED",
     "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS", "SLURM_JOB_ID", "LANG", "LC_ALL", "TZ",
+    "OPENBLAS_NUM_THREADS", "SLURM_JOB_ID", "LANG", "LC_ALL", "TZ", "LOADEDMODULES",
 )
+
+# Variables that say which software environment is active: a rerun from a shell where they differ
+# runs with other tools than the submission did (the job may still succeed, with the wrong ones).
+ENV_ACTIVE = ("VIRTUAL_ENV", "CONDA_PREFIX", "LOADEDMODULES")
+
+
+def env_differences(spec: dict, env: dict) -> list[str]:
+    """How *env* differs from the job's submission in the variables of ENV_ACTIVE.
+
+    A job submitted before LOADEDMODULES was recorded keeps only its name: then only "set, now
+    unset" can be told."""
+    sub = spec.get("provenance") or {}
+    vals, names = sub.get("env") or {}, set(sub.get("env_names") or [])
+    out = []
+    for k in ENV_ACTIVE:
+        now = env.get(k)
+        if k in vals:
+            if vals[k] != now:
+                out.append(f"{k} was {vals[k]!r} at submission, now {'unset' if now is None else repr(now)}")
+        elif k in names:
+            if now is None:
+                out.append(f"{k} was set at submission, now unset")
+        elif now is not None:
+            out.append(f"{k} was unset at submission, now {now!r}")
+    return out
 
 
 def _git(cwd: str, *args: str) -> str | None:

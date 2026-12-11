@@ -90,6 +90,10 @@ def tick(store, max_rounds: int = 1000) -> dict:
                 spec = store.spec(jid)
                 if spec.get("observed"):  # never run by nodus: `nodus adopt` starts its watchers
                     continue
+                newer = _newer_format(spec)
+                if newer:  # neither start it nor rule it out: it may carry rules this version does not know
+                    store.set_queue(jid, newer)
+                    continue
                 cond = spec.get("when")
                 if cond:
                     req = store.pending_rerun(jid)
@@ -174,6 +178,25 @@ def tick(store, max_rounds: int = 1000) -> dict:
             store.refresh_active()  # flows and anything that moved meanwhile
         _cleanup_flow_envs(store)
     return {"launched": launched, "ruled_out": ruled_out}
+
+
+def _newer_format(spec: dict) -> str | None:
+    """Why this version must leave a job alone, if a newer nodus wrote it.
+
+    Every job records the store schema of the nodus that submitted it. A release whose jobs carry
+    anything an older admission pass would mishandle (a new constraint, condition or field it
+    would ignore) raises the schema. Supervisors and commands of older versions sharing the store
+    then leave such jobs waiting, for a version that understands them, instead of starting them
+    without those rules. (nodus 0.2.0a2 predates this check.)
+    """
+    from . import __version__
+    from .store import SCHEMA
+
+    fmt = spec.get("schema")
+    if isinstance(fmt, int) and fmt > SCHEMA:
+        return (f"submitted by a newer nodus (job schema {fmt}); nodus {__version__} understands schema {SCHEMA} "
+                "and leaves it waiting for a version that does")
+    return None
 
 
 def _cannot_ever(store, r, spec, need, lim, needs, res, now) -> str | None:
@@ -268,7 +291,7 @@ def schedule_tick(store, when: float) -> None:
         env = dict(os.environ)
         env.setdefault("XDG_RUNTIME_DIR", L.runtime_dir())
         subprocess.run(["systemd-run", "--user", "--quiet", f"--unit={unit}", f"--on-active={delay}s",
-                        "--timer-property=AccuracySec=1s", "--", *cmd],
+                        "--timer-property=AccuracySec=1s", "--collect", "--", *cmd],
                        capture_output=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
         return  # an existing unit with the same name already covers this instant
     sleeper = [sys.executable, "-I", "-c",

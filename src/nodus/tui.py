@@ -24,8 +24,8 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.css.query import NoMatches
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, RichLog, Static, TabbedContent, TabPane
 
 from . import api, cli
@@ -213,6 +213,11 @@ class NodusApp(App):
         self.follow = True
         self.log_job: tuple | None = None
         self.log_pos = 0
+        # Lifecycle. The panel owns its refresh timers and stops them before it starts closing, so no
+        # refresh, admission tick or log read runs while widgets are being removed. Every callback that
+        # Textual may deliver late (timers, messages, dialog results) checks _live() first.
+        self._refresh_timers: list[Timer] = []
+        self._stopping = False
         self.log_line = 0
         self.log_partial = b""
         cli.FORCE_COLOR = True
@@ -258,9 +263,28 @@ class NodusApp(App):
         first_active = first(ACTIVE_VIEW) if first_active is None else first_active
         if first_active is not None:
             t.move_cursor(row=first_active, animate=False)
-        self.set_interval(self.interval, self.refresh_all)
-        self.set_interval(0.5, self.refresh_log)
+        self._refresh_timers = [self.set_interval(self.interval, self.refresh_all),
+                                self.set_interval(0.5, self.refresh_log)]
         t.focus()
+
+    # ------------------------------------------------------------------ lifecycle
+    def _live(self) -> bool:
+        """True while the panel is running and not closing: only then may it refresh, draw or act."""
+        return self.is_running and not self._stopping
+
+    def _stop_refresh(self) -> None:
+        """Stop the refresh timers for good (idempotent). Nothing is drawn, read or admitted after."""
+        self._stopping = True
+        for timer in self._refresh_timers:
+            timer.stop()
+        self._refresh_timers.clear()
+
+    def exit(self, *args, **kwargs) -> None:
+        self._stop_refresh()
+        super().exit(*args, **kwargs)
+
+    def on_unmount(self) -> None:
+        self._stop_refresh()
 
     # ------------------------------------------------------------------ data
     def _query_rows(self) -> list[dict]:
@@ -374,9 +398,14 @@ class NodusApp(App):
             return n.row["state"] in S.TERMINAL and not self.search
         return False
 
-    def _agg(self, n: Node, acc: dict) -> dict:
-        """Counts of job states and live CPU%/memory over a subtree."""
+    def _agg(self, n: Node, acc: dict, flow: int | None = None) -> dict:
+        """Counts of job states and live CPU%/memory over a subtree.
+
+        *flow*: count only that flow's own tasks. A job that depends on the flow is drawn under it
+        too, but is not one of its tasks."""
         for c in n.children:
+            if flow is not None and c.row is not None and c.row["parent"] != flow:
+                continue
             if c.row is not None and c.kind == "job":
                 st = c.row["state"]
                 acc["counts"][st] = acc["counts"].get(st, 0) + 1
@@ -386,7 +415,7 @@ class NodusApp(App):
                     acc["mem"] += lv.get("mem_bytes") or 0
                 if c.row["cpu_s"]:
                     acc["cpu_s"] += c.row["cpu_s"]
-            self._agg(c, acc)
+            self._agg(c, acc, flow)
         return acc
 
     def flatten(self, roots: list[Node]) -> list[tuple[str, tuple]]:
@@ -435,7 +464,7 @@ class NodusApp(App):
         if r["priority"]:
             name.append(f" p{r['priority']}", style="magenta")
         if n.kind == "flow":
-            acc = self._agg(n, {"counts": {}, "cpu_pct": 0.0, "mem": 0, "cpu_s": 0.0})
+            acc = self._agg(n, {"counts": {}, "cpu_pct": 0.0, "mem": 0, "cpu_s": 0.0}, flow=r["id"])
             name.append(f"  ({sum(acc['counts'].values())} tasks)", style="dim")
             lv = {"cpu_pct": acc["cpu_pct"], "mem_bytes": acc["mem"]}
         cpu_pct = lv.get("cpu_pct")
@@ -490,6 +519,8 @@ class NodusApp(App):
 
     # ------------------------------------------------------------------ refresh
     def refresh_all(self, force_tick: bool = False) -> None:
+        if not self._live():  # a timer or callback delivered while closing: draw and admit nothing
+            return
         try:
             if not self.read_only and (force_tick or self.cycle % 5 == 0):
                 tick(self.store)
@@ -500,14 +531,9 @@ class NodusApp(App):
         self.cycle += 1
         self.sample_live()
         rows = self.flatten(self.build_tree())
-        try:
-            self.update_table(rows)
-            self.update_header()
-            self.update_panels()
-        except NoMatches:
-            # The widgets are created once at start, so they are only missing while the app closes:
-            # a refresh timer fired during teardown. Nothing to draw any more.
-            return
+        self.update_table(rows)
+        self.update_header()
+        self.update_panels()
 
     def update_table(self, rows: list[tuple[str, tuple]]) -> None:
         t = self.query_one("#jobs", DataTable)
@@ -571,7 +597,7 @@ class NodusApp(App):
         out = Text()
 
         def line(label: str, value, style: str = ""):
-            out.append(f"{label:<11}", style="bold")
+            out.append(f"{label:<10} ", style="bold")  # always a space before the value
             out.append_text(value if isinstance(value, Text) else Text(str(value), style=style))
             out.append("\n")
 
@@ -583,7 +609,7 @@ class NodusApp(App):
             line("Reference", self.store.path(n.project, n.scope, "<name>"))
             line("Jobs", sum(acc["counts"].values()))
             for st, c in sorted(acc["counts"].items()):
-                line(f"  {st}"[:11], c, STATE_STYLE.get(st, ""))
+                line(f"  {st}", c, STATE_STYLE.get(st, ""))
             line("CPU used", fmt_duration(acc["cpu_s"]))
             if acc["cpu_pct"]:
                 line("CPU now", f"{acc['cpu_pct']:.0f}%")
@@ -614,7 +640,7 @@ class NodusApp(App):
         if spec.get("kind") == "flow":
             line("Tasks", st.get("tasks"))
             for s_, c in sorted((st.get("counts") or {}).items()):
-                line(f"  {s_}"[:11], c, STATE_STYLE.get(s_, ""))
+                line(f"  {s_}", c, STATE_STYLE.get(s_, ""))
             if spec.get("max_parallel"):
                 line("Parallel", f"at most {spec['max_parallel']}")
         else:
@@ -763,12 +789,11 @@ class NodusApp(App):
 
     # ------------------------------------------------------------------ log
     def refresh_log(self) -> None:
-        jid = self._selected_job()
-        try:
-            log = self.query_one("#logview", RichLog)
-            bar = self.query_one("#logpath", Static)
-        except NoMatches:  # the timer fired while the screen is being torn down
+        if not self._live():  # delivered while closing: open no output, draw nothing
             return
+        jid = self._selected_job()
+        log = self.query_one("#logview", RichLog)
+        bar = self.query_one("#logpath", Static)
         if self.no_logs:  # nothing below this line may run: it opens the job's output
             if self.log_job != "hidden":
                 log.clear()
@@ -851,7 +876,7 @@ class NodusApp(App):
 
     # ------------------------------------------------------------------ events
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.data_table.id != "jobs" or event.row_key is None:
+        if not self._live() or event.data_table.id != "jobs" or event.row_key is None:
             return
         key = event.row_key.value
         if key != self.selected:
@@ -865,22 +890,29 @@ class NodusApp(App):
                 self.update_graph()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        if event.data_table.id == "jobs":
+        if self._live() and event.data_table.id == "jobs":
             self.action_toggle_fold()
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        if not self._live():
+            return
         self.update_panels()
         if self.query_one("#tabs", TabbedContent).active == "graph_pane":
             self.update_graph()
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        if not self._live():
+            return
         self.search = event.value.strip()
         self.refresh_view()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        self.query_one("#jobs", DataTable).focus()
+        if self._live():
+            self.query_one("#jobs", DataTable).focus()
 
     def refresh_view(self) -> None:
+        if not self._live():
+            return
         self.update_table(self.flatten(self.build_tree()))
         self.update_header()
 
@@ -918,7 +950,7 @@ class NodusApp(App):
         what = self.store.label(ids[0]) if len(ids) == 1 else f"{len(ids)} active jobs"
 
         def done(ok: bool | None) -> None:
-            if ok:
+            if ok and self._live():  # never act on a dialog answer delivered while the panel closes
                 res = api.cancel(ids, self.store)
                 self.notify("; ".join(f"{self.store.label(j)}: {m}" for j, m in res[:3]), title="cancel")
                 self.refresh_all()
@@ -956,7 +988,7 @@ class NodusApp(App):
         what = self.store.label(ids[0]) if len(ids) == 1 else f"{len(ids)} finished jobs"
 
         def done(ok: bool | None) -> None:
-            if ok:
+            if ok and self._live():  # never act on a dialog answer delivered while the panel closes
                 api.archive(ids, self.store)
                 self.notify(f"archived {what} (nodus ls --archived; nodus archive --undo)", title="archive")
                 self.refresh_view()

@@ -342,3 +342,33 @@ def test_rerun_records_whose_environment_it_runs_with(home, tmp_path):
     assert intent1["env_source"] == "submission" and intent1["origin"] == "submit"
     shown = run_cli("show", str(int(j)), home=home, check=True).stdout
     assert "rerun" in shown and "VIRTUAL_ENV" in shown
+
+
+def test_rerun_warns_when_the_active_environment_differs(home):
+    """A rerun runs in the requester's shell: with another (or no) virtualenv, conda environment or
+    set of environment modules, say so (Kona report 3.5)."""
+    import subprocess
+    import sys
+
+    base = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX", "LOADEDMODULES")}
+    sub_env = dict(base, NODUS_HOME=home, VIRTUAL_ENV="/proj/.venv", LOADEDMODULES="gcc/13:cuda/12")
+
+    def cli(env, *args):
+        return subprocess.run([sys.executable, "-m", "nodus.cli", *args], capture_output=True, text=True,
+                              env=env, timeout=60)
+
+    r = cli(sub_env, "submit", "-p", "env", "-n", "j", "--tier", "detached", "--", "true")
+    assert r.returncode == 0, r.stderr
+    st = Store(home)
+    jid = st.db.execute("SELECT id FROM jobs WHERE name='j'").fetchone()[0]
+    api.wait([jid], st, timeout=20)
+    assert st.spec(jid)["provenance"]["env"]["LOADEDMODULES"] == "gcc/13:cuda/12"
+    same = cli(sub_env, "rerun", str(jid), "--wait")
+    assert same.returncode == 0 and "warning" not in same.stderr, same.stderr
+    other = cli(dict(base, NODUS_HOME=home, CONDA_PREFIX="/opt/conda"), "rerun", str(jid), "--wait")
+    assert other.returncode == 0, other.stderr
+    err = other.stderr
+    assert f"warning: job {jid} reruns in this shell's environment" in err
+    assert "VIRTUAL_ENV was '/proj/.venv' at submission, now unset" in err
+    assert "LOADEDMODULES was 'gcc/13:cuda/12' at submission, now unset" in err
+    assert "CONDA_PREFIX was unset at submission, now '/opt/conda'" in err

@@ -167,8 +167,8 @@ def report(f: dict) -> tuple[list[str], int]:
         kup = f["kill_user_processes"]
         if f["tier"] == L.TIER_SYSTEMD:
             add(warn, "linger is off: your systemd user manager (and every tier-A job) stops when your "
-                      "last session ends. Ask an admin for `loginctl enable-linger $USER`, or keep a "
-                      "tmux/screen session open")
+                      "last session ends. Run `loginctl enable-linger` (systemd's default policy lets "
+                      "you enable it for yourself); if that is refused, ask an administrator")
         elif kup.startswith("yes"):
             add(warn, "KillUserProcesses=yes and linger off: detached jobs are killed at logout")
         else:

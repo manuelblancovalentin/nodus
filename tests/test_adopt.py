@@ -6,6 +6,7 @@ process is never affected by any nodus operation.
 """
 
 import json
+import re
 import os
 import signal
 import subprocess
@@ -312,6 +313,11 @@ def test_dry_run_and_scan(store, spawn, tmp_path):
     out = run_cli("adopt", str(pid), "-n", "real", "-p", "ad", home=store.home)
     assert out.returncode == 0 and "never signalled, scheduled or retried" in out.stdout, out.stderr
     assert pid not in scan()  # observed now
+    # the hint after a plain scan names only options adopt accepts (Kona report 2.1)
+    hint = run_cli("adopt", "--scan", *every, home=store.home, check=True).stdout.rsplit("adopt with:", 1)[1]
+    accepted = run_cli("adopt", "--help", home=store.home, check=True).stdout
+    for opt in re.findall(r"--[a-z][a-z-]+", hint):
+        assert opt in accepted, opt
 
 
 def test_python_api(home, spawn):

@@ -82,7 +82,10 @@ def _systemd_cmd(unit: str, adir: str, grace: float, spec: dict) -> list[str]:
         props.append("ExitType=cgroup")  # the job survives a dying shim (running_unsupervised)
     if v >= 246:
         props.append("TimeoutStopFailureMode=kill")  # default would SIGABRT + dump core
-    cmd = ["systemd-run", "--user", "--quiet", f"--unit={unit}", "--service-type=exec",
+    # --collect: unload the unit when it ends, even failed (exec failure, a dying shim), so it never
+    # leaves the user manager "degraded". Nothing reads a finished unit: unit_active only asks
+    # whether it still runs, and the outcome comes from the attempt's files.
+    cmd = ["systemd-run", "--user", "--quiet", f"--unit={unit}", "--service-type=exec", "--collect",
            "--slice=nodus.slice", f"--description=nodus job {spec['id']}: {spec.get('name') or ''}".rstrip(": ")]
     for p in props:
         cmd += ["-p", p]
