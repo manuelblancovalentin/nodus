@@ -349,8 +349,14 @@ jobs:
         run: |
           python -m venv /tmp/lk && /tmp/lk/bin/pip install -q $LOCK_PIP
           "$TOOL" -m venv /tmp/px && /tmp/px/bin/pip install -q $PIPX_REQ
-          /tmp/lk/bin/python tools/release_check.py lock locks --version "$V" --python /tmp/lk/bin/python \
-              --sums dist/SHA256SUMS
+          # PyPI's index pages are cached for up to 10 minutes, so a runner may not list the new
+          # version yet even after the install check above has seen it.
+          for i in $(seq 12); do
+            PIP_NO_CACHE_DIR=1 /tmp/lk/bin/python tools/release_check.py lock locks --version "$V" \
+                --python /tmp/lk/bin/python --sums dist/SHA256SUMS && break
+            [ "$i" = 12 ] && exit 1
+            sleep 60
+          done
           /tmp/lk/bin/python tools/release_check.py lock-verify locks/*.toml --version "$V" \
               --sums dist/SHA256SUMS --pypi
           /tmp/lk/bin/python tools/release_check.py lock-smoke locks/*.toml --pipx /tmp/px/bin/pipx --python "$PY"
