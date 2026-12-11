@@ -270,13 +270,14 @@ def smoke(artifact: str, python: str) -> None:
         subprocess.run([python, "-m", "venv", venv], check=True)
         pip = os.path.join(venv, "bin", "pip")
         subprocess.run([pip, "install", "-q", "--disable-pip-version-check", artifact], check=True)
-        env = dict(os.environ, NODUS_HOME=home, HOME=d)
+        env = dict(os.environ, NODUS_HOME=home, HOME=d,  # as a user who just installed it: first on PATH
+                   PATH=os.path.join(venv, "bin") + os.pathsep + os.environ.get("PATH", ""))
         env.pop("PYTHONPATH", None)
         nodus = os.path.join(venv, "bin", "nodus")
 
-        def run(*args, inp=None):
+        def run(*args, inp=None, ok=(0,)):
             r = subprocess.run(args, env=env, cwd=d, capture_output=True, text=True, timeout=120, input=inp)
-            if r.returncode != 0:
+            if r.returncode not in ok:
                 raise Refused(f"{' '.join(args)} -> {r.returncode}\n{r.stdout}\n{r.stderr}")
             return r.stdout
         got = run(nodus, "--version").strip()
@@ -285,7 +286,7 @@ def smoke(artifact: str, python: str) -> None:
         mod = run(os.path.join(venv, "bin", "python"), "-I", "-c", "import nodus; print(nodus.__file__)").strip()
         if not mod.startswith(venv):
             raise Refused(f"imported nodus from {mod}, not the fresh environment")
-        run(nodus, "doctor")
+        run(nodus, "doctor", ok=(0, 1))  # 1: warnings about the machine (no linger, ...), not about nodus
         jid = json.loads(run(nodus, "submit", "--json", "--tier", "detached", "--", "sh", "-c", "echo hi"))["id"]
         run(nodus, "wait", str(jid), "--timeout", "60")
         if "hi" not in run(nodus, "logs", str(jid)):
@@ -299,18 +300,22 @@ def find_rehearsal(commit: str, repo: str | None) -> None:
     """The newest successful workflow_dispatch run of release.yml at *commit*, from main, whose
     TestPyPI verification succeeded: TestPyPI serves exactly that run's files. A run without
     the upload (a dry run) does not count."""
-    base = ["gh", "api", "-H", "Accept: application/vnd.github+json"]
+    def api(path: str) -> dict:
+        r = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github+json", path],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Refused(f"GitHub API {path.split('?')[0]}: {(r.stderr or r.stdout).strip()[:300]}")
+        return json.loads(r.stdout)
+
     repo = repo or os.environ.get("GITHUB_REPOSITORY")
     if not repo:
         raise Refused("give --repo OWNER/NAME (or set GITHUB_REPOSITORY)")
-    runs = json.loads(subprocess.run(base + [f"repos/{repo}/actions/workflows/release.yml/runs?event=workflow_dispatch"
-                                             f"&head_sha={commit}&status=success&per_page=20"],
-                                     capture_output=True, text=True, check=True).stdout)["workflow_runs"]
+    runs = api(f"repos/{repo}/actions/workflows/release.yml/runs?event=workflow_dispatch"
+               f"&head_sha={commit}&status=success&per_page=20")["workflow_runs"]
     for r in sorted(runs, key=lambda r: r["run_number"], reverse=True):
         if r["head_branch"] != "main":
             continue
-        jobs = json.loads(subprocess.run(base + [f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=50"],
-                                         capture_output=True, text=True, check=True).stdout)["jobs"]
+        jobs = api(f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=50")["jobs"]
         pub = [j for j in jobs if j["name"].startswith("TestPyPI: serves exactly")]
         if pub and all(j["conclusion"] == "success" for j in pub):
             out(run_id=r["id"], run_url=r["html_url"])
