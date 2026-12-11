@@ -578,8 +578,9 @@ set to 1: as the global options of the same names.
 .TP
 .B NODUS_INDEX_DIR
 where to keep the SQLite index (by default next to the store, or under
-.B /var/tmp
-when the store is on a network file system).
+.B /var/tmp/nodus-<uid>
+when the store is on a network file system; nodus refuses that directory unless it is the
+user's own and nobody else can write it).
 .SH FILES
 .TP
 .I ~/.local/state/nodus/jobs/<id>/

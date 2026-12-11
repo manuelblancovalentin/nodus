@@ -98,15 +98,17 @@ def test_register_list_inspect_forget_in_cli_and_python(home, spawn, tmp_path):
 # --------------------------------------------------------------------------- separation from execution
 
 
-def test_registration_and_observation_never_admit_queued_jobs(home, spawn, tmp_path):
+def test_registration_and_observation_never_admit_queued_jobs(home, spawn, gate, tmp_path):
     st = Store(home)
     q = queued(st)
     other = tmp_path / "other-store"
     Store(str(other)).close()
     before_other = digest(other)
-    p1, _ = spawn(py("import time; time.sleep(1)"))
+    p1, _ = spawn(gate.cmd("p1"))
     p2, _ = spawn(py("import time; time.sleep(30)"), log="2.log")
+    gate.ready("p1")
     j1 = adopt(st, p1, project="o", name="a")  # API
+    gate.release("p1")
     assert run_cli("adopt", str(p2), "-p", "o", "-n", "b", home=home).returncode == 0  # CLI
     assert st.attempts(q) == []
     ended(st, j1)  # the watcher saw it end: no admission tick
@@ -228,51 +230,66 @@ def test_zombies_permissions_and_duplicates(store, spawn, tmp_path, monkeypatch)
 # --------------------------------------------------------------------------- outcomes need the owner's evidence
 
 
-def test_parent_exits_zero_while_its_child_fails(store, spawn, tmp_path):
+def test_parent_exits_zero_while_its_child_fails(store, spawn, gate, tmp_path):
     # the child fails (exit 3); its owner (a wrapper) records that; the parent exits 0 before it
-    (tmp_path / "child.sh").write_text(f"{py('import time, sys; time.sleep(2); sys.exit(3)')} "
+    (tmp_path / "child.sh").write_text(f"{sys.executable} {gate.script} {tmp_path}/$2; "
+                                       f"{py('import sys; sys.exit(3)')} "
                                        "|| echo '{\"status\": \"failed\"}' > \"$1\"\n")
-    pid, _ = spawn("sh child.sh plain.json & sleep 1; exit 0")
+    gate.names.update({"c1", "c2"})
+    pid, _ = spawn(f"sh child.sh plain.json c1 & {gate.cmd('pa1')}; exit 0")
+    gate.ready("pa1")
     j_plain = adopt(store, pid, project="pc", name="parent-plain")
+    gate.release("pa1")
     st = ended(store, j_plain)
     assert st["state"] == S.UNKNOWN and st["termination"] == "observation_ended"  # exit 0 is not success
 
-    pid2, _ = spawn("sh child.sh rec.json & sleep 1; exit 0", log="b.log")
+    pid2, _ = spawn(f"sh child.sh rec.json c2 & {gate.cmd('pa2')}; exit 0", log="b.log")
+    gate.ready("pa2")
+    gate.ready("c2")
     kids = proc.descendants(pid2)
     j = adopt(store, pid2, project="pc", name="parent-with-record",
               completion=check_completion(str(tmp_path / "rec.json"), None))
+    gate.release("pa2")  # the parent ends; the child waits until it is released below
     st = ended(store, j)
     assert st["state"] == S.UNKNOWN  # the parent is gone; its child still runs and no record exists yet
     assert kids and any(proc.is_alive(p, s) for p, s in kids)  # the child was not touched
+    gate.release("c2")
     st = wait_for(lambda: (x := store.refresh(j))["state"] == S.FAILED and x, 20)  # the owner's record lands
     assert "status 'failed'" in " ".join(st["evidence"])
 
 
-def test_capped_job_resumes_under_a_new_pid(store, spawn, tmp_path):
+def test_capped_job_resumes_under_a_new_pid(store, spawn, gate, tmp_path):
     rec = check_completion(str(tmp_path / "rec.json"), "status=state,attempt_id=attempt")
-    w = "import json, time, sys; time.sleep(0.8); json.dump({'state': sys.argv[1], 'attempt': sys.argv[2]}, open('rec.json', 'w'))"
-    (tmp_path / "w.py").write_text(w.replace("; ", "\n"))
-    p1, _ = spawn(f"{sys.executable} w.py capped a1")
+    # waits for its gate (named in the environment, so the command line stays the same), then records
+    (tmp_path / "w.py").write_text(f"import json, sys\nexec(open({str(gate.script)!r}).read())\n"
+                                   "json.dump({'state': sys.argv[1], 'attempt': sys.argv[2]}, open('rec.json', 'w'))\n")
+    p1, _ = spawn(f"{gate.env('w1')} {sys.executable} w.py capped a1")
+    gate.ready("w1")
     jid = adopt(store, p1, project="cap", external_id="run-7", external_attempt="a1", completion=rec)
+    gate.release("w1")
     st = ended(store, jid)
     assert st["state"] == S.UNKNOWN and st["termination"] == "checkpoint"
 
-    same_cmd, _ = spawn(f"{sys.executable} w.py capped a1", log="lookalike.log")  # same command, not a resume
-    time.sleep(0.3)
+    same_cmd, _ = spawn(f"{gate.env('look')} {sys.executable} w.py capped a1", log="lookalike.log")  # same command, not a resume
+    gate.ready("look")  # never released: it is only looked at
     assert store.attempts(jid) == [1]  # never inferred from the command line
     other = adopt(store, same_cmd, project="cap", name="lookalike")
     assert other != jid and store.attempts(jid) == [1]
     api.unobserve([other], store)
 
-    p2, _ = spawn(f"{sys.executable} w.py completed a2", log="2.log")
+    p2, _ = spawn(f"{gate.env('w2')} {sys.executable} w.py completed a2", log="2.log")
+    gate.ready("w2")
     assert adopt(store, p2, project="cap", external_id="run-7", external_attempt="a2") == jid
+    gate.release("w2")
     st = ended(store, jid)
     assert st["state"] == S.SUCCEEDED and store.attempts(jid) == [1, 2]
     o = A.observation(store, jid)
     assert [a["external_attempt"] for a in o["attempts"]] == ["a1", "a2"] and o["external_id"] == "run-7"
 
-    p3, _ = spawn(f"{py('import time; time.sleep(0.8)')}", log="3.log")  # ends without writing a record
+    p3, _ = spawn(gate.cmd("w3"), log="3.log")  # ends without writing a record
+    gate.ready("w3")
     adopt(store, p3, project="cap", external_id="run-7", external_attempt="a3")
+    gate.release("w3")
     st = ended(store, jid)
     assert st["state"] == S.UNKNOWN and any("not 'a3'" in e for e in st["evidence"])  # a2's record is not a3's
 
@@ -379,19 +396,25 @@ def test_blinded_view_exposes_only_the_allowlist_and_changes_nothing(home, spawn
 # --------------------------------------------------------------------------- local notifications
 
 
-def test_notifications_are_opt_in_deduplicated_acknowledged_and_survive_restarts(home, spawn, tmp_path):
+def test_notifications_are_opt_in_deduplicated_acknowledged_and_survive_restarts(home, spawn, gate, tmp_path):
     st = Store(home)
-    p0, _ = spawn(py("import time; time.sleep(0.3)"), log="0.log")
+    p0, _ = spawn(gate.cmd("n0"), log="0.log")
+    gate.ready("n0")
     j0 = adopt(st, p0, project="n", name="before")
+    gate.release("n0")
     ended(st, j0)
     assert not os.path.exists(os.path.join(home, "events"))  # off by default: nothing recorded
     assert "local notifications on" in run_cli("notify", "on", home=home, check=True).stdout
 
     rec = check_completion(str(tmp_path / "done.json"), None)
-    p1, _ = spawn(f"{py('import time; time.sleep(0.5)')}; echo '{{\"status\": \"completed\"}}' > done.json")
-    p2, _ = spawn(py("import time; time.sleep(0.5)"), log="2.log")
+    p1, _ = spawn(f"{gate.cmd('n1')}; echo '{{\"status\": \"completed\"}}' > done.json")
+    p2, _ = spawn(gate.cmd("n2"), log="2.log")
+    gate.ready("n1")
+    gate.ready("n2")
     j1 = adopt(st, p1, project="n", name="confirmed", completion=rec)
     j2 = adopt(st, p2, project="n", name="vanished")
+    gate.release("n1")
+    gate.release("n2")
     run = api.submit(["true"], store=st, project="n", name="ran", tier="detached")
     api.wait([j1, j2, run], st, timeout=30)
     for _ in range(3):  # many refreshes, a new store handle ("restart"), a reindex: still one event per fact
@@ -421,8 +444,10 @@ def test_notifications_are_opt_in_deduplicated_acknowledged_and_survive_restarts
     assert "job.completed" in text and "observation.ended" in text
 
     run_cli("notify", "on", "--blinded", "secret", home=home, check=True)
-    p3, _ = spawn(py("import time; time.sleep(0.3)"), log="3.log")
+    p3, _ = spawn(gate.cmd("n3"), log="3.log")
+    gate.ready("n3")
     j3 = adopt(st3, p3, project="secret", name="CANARY_NAME")
+    gate.release("n3")
     ended(st3, j3)
     (e,) = [x for x in events.list_events(home) if x.get("project") == "secret"]
     assert e["kind"] == "activity.ended" and e["opaque"].startswith("o-") and "CANARY" not in json.dumps(e)

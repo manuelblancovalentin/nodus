@@ -52,8 +52,9 @@ def ended(store, jid, timeout=30):
 
 
 @pytest.mark.parametrize("tier", TIERS)
-def test_registration_identity_and_owner_record(store, spawn, tier, tmp_path):
-    pid, log = spawn(f"echo hello; {py('import time; time.sleep(2)')}; echo '{{\"status\": \"completed\"}}' > done.json")
+def test_registration_identity_and_owner_record(store, spawn, gate, tier, tmp_path):
+    pid, log = spawn(f"echo hello; {gate.cmd('t')}; echo '{{\"status\": \"completed\"}}' > done.json")
+    gate.ready("t")
     jid = adopt(store, pid, project="ad", name="train", tier=tier,
                 completion=check_completion(str(tmp_path / "done.json"), None))
     st = store.refresh(jid)
@@ -66,14 +67,17 @@ def test_registration_identity_and_owner_record(store, spawn, tier, tmp_path):
     launch = json.load(open(os.path.join(store.attempt_dir(jid, 1), "launch.json")))
     assert launch["on_exit"] is None  # the watcher never runs an admission tick
     assert pid in {p["pid"] for p in M.job_processes(store, jid)}
+    gate.release("t")
     st = ended(store, jid)
     assert st["state"] == S.SUCCEEDED and "completion record" in st["evidence"][0] and "completed" in st["evidence"][0]
     assert "hello" in run_cli("logs", "@ad/train", home=store.home, check=True).stdout
 
 
-def test_disappearing_only_ends_the_observation(store, spawn):
-    pid, _ = spawn(py("import time; time.sleep(0.5)"))
+def test_disappearing_only_ends_the_observation(store, spawn, gate):
+    pid, _ = spawn(gate.cmd("t"))
+    gate.ready("t")
     jid = adopt(store, pid, project="ad", name="gone")
+    gate.release("t")
     st = ended(store, jid)
     assert st["state"] == S.UNKNOWN and st["termination"] == "observation_ended"
     assert "establishes only that observation ended" in st["evidence"][0]
@@ -95,19 +99,21 @@ def test_disappearing_only_ends_the_observation(store, spawn):
     (None, S.UNKNOWN, "not found"),
     ("stale", S.UNKNOWN, "older than the process"),
 ])
-def test_completion_records(store, spawn, tmp_path, record, expected, why):
+def test_completion_records(store, spawn, gate, tmp_path, record, expected, why):
     done = tmp_path / "done.json"
     if record == "stale":
         done.write_text('{"exit_code": 0}')
         os.utime(done, (time.time() - 3600, time.time() - 3600))
-        script = py("import time; time.sleep(0.5)")
+        script = gate.cmd("t")
     elif record is None:
-        script = py("import time; time.sleep(0.5)")
+        script = gate.cmd("t")
     else:
-        script = f"{py('import time; time.sleep(0.5)')}; echo '{json.dumps(record)}' > done.json"
+        script = f"{gate.cmd('t')}; echo '{json.dumps(record)}' > done.json"
     pid, _ = spawn(script)
+    gate.ready("t")
     mapping = "status=result.state" if record and "result" in record else None
     jid = adopt(store, pid, project="ad", completion=check_completion(str(done), mapping))
+    gate.release("t")  # only now may it end (and write its record)
     st = ended(store, jid)
     assert st["state"] == expected
     assert why in " ".join(st["evidence"])
@@ -116,18 +122,21 @@ def test_completion_records(store, spawn, tmp_path, record, expected, why):
 # --------------------------------------------------------------------------- identity and attempts
 
 
-def test_resumed_run_is_a_new_attempt_of_the_same_job(store, spawn, tmp_path):
+def test_resumed_run_is_a_new_attempt_of_the_same_job(store, spawn, gate, tmp_path):
     rec = check_completion(str(tmp_path / "done.json"), None)
-    p1, _ = spawn(f"{py('import time; time.sleep(0.5)')}; echo '{{\"status\": \"checkpoint\"}}' > done.json")
+    p1, _ = spawn(f"{gate.cmd('p1')}; echo '{{\"status\": \"checkpoint\"}}' > done.json")
+    gate.ready("p1")
     jid = adopt(store, p1, project="ad", name="train", completion=rec)
+    gate.release("p1")
     st = ended(store, jid)
     assert st["state"] == S.UNKNOWN and st["termination"] == "checkpoint"  # stopped, not finished
     plain = api.submit(["true"], store=store, project="ad", tier="detached")
-    p2, _ = spawn(f"{py('import time; time.sleep(1)')}; echo '{{\"status\": \"done\"}}' > done.json",
-                  log="resume.log")
+    p2, _ = spawn(f"{gate.cmd('p2')}; echo '{{\"status\": \"done\"}}' > done.json", log="resume.log")
+    gate.ready("p2")
     with pytest.raises(AdoptError, match="not an observed job"):
         adopt(store, p2, job=plain)
     assert adopt(store, p2, job=jid) == jid
+    gate.release("p2")
     st = ended(store, jid)
     assert st["state"] == S.SUCCEEDED and store.attempts(jid) == [1, 2]
     pids = [json.load(open(os.path.join(store.attempt_dir(jid, n), "intent.json")))["observed"]["pid"]
@@ -177,14 +186,14 @@ def test_progress_from_its_log(store, spawn, tmp_path):
         "    sys.stderr.write('\\rtrain:  %d%%|##   | %d/10 [00:01<00:02, 4it/s]' % (i * 10, i))\n"
         "    sys.stderr.flush()\n"
         "    time.sleep(0.25)\n"
-        "time.sleep(5)\n")
+        "time.sleep(120)\n")
     pid = python_of(spawn(f"{sys.executable} bar.py")[0])
     jid = adopt(store, pid, project="ad", name="bar", progress=check_progress("tqdm"))
     wait_for(lambda: ((MS.summary(store, jid) or {}).get("fraction") or 0) >= 0.9, 20)
     pg = MS.summary(store, jid)
     assert pg["milestones"][0]["count"].endswith("/10") and pg["message"] == "train"
 
-    p2, _ = spawn("for i in 1 2 3 4; do echo \"epoch $i of 4 loss=0.$i\"; sleep 0.2; done; sleep 5", log="b.log")
+    p2, _ = spawn("for i in 1 2 3 4; do echo \"epoch $i of 4 loss=0.$i\"; sleep 0.2; done; sleep 120", log="b.log")
     j2 = adopt(store, p2, project="ad", name="rx",
                progress=check_progress(regex=r"epoch (?P<done>\d+) of (?P<total>\d+)"))
     wait_for(lambda: (MS.summary(store, j2) or {}).get("fraction") == 1.0, 20)
@@ -197,7 +206,7 @@ def test_progress_from_a_json_snapshot_with_a_mapping(store, spawn, tmp_path):
         "    json.dump({'state': {'epoch': e, 'phase': 'train'}, 'cfg': {'epochs': 5}}, open('s.tmp', 'w'))\n"
         "    os.replace('s.tmp', 'state.json')\n"  # atomic snapshot
         "    time.sleep(0.3)\n"
-        "time.sleep(5)\n")
+        "time.sleep(120)\n")
     pid = python_of(spawn(f"{sys.executable} snap.py")[0])
     prog = check_progress(file=str(tmp_path / "state.json"), mapping="done=state.epoch,total=cfg.epochs,step=state.phase")
     jid = adopt(store, pid, project="ad", name="snap", progress=prog)
@@ -209,7 +218,7 @@ def test_progress_from_jsonl_events_with_percent(store, spawn, tmp_path):
     ev = tmp_path / "events.jsonl"
     ev.write_text('{"kind": "start", "pct": 0}\n')  # history before adoption is read too
     pid, _ = spawn("for p in 25 50 75; do echo \"{\\\"pct\\\": $p, \\\"msg\\\": \\\"at $p\\\"}\" >> events.jsonl; "
-                   "sleep 0.3; done; sleep 5")
+                   "sleep 0.3; done; sleep 120")
     prog = check_progress(file=str(ev), mapping="percent=pct,message=msg")
     jid = adopt(store, pid, project="ad", name="ev", progress=prog)
     wait_for(lambda: (MS.summary(store, jid) or {}).get("fraction") == 0.75, 20)

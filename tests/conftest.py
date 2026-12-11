@@ -91,6 +91,54 @@ def proc_alive(pid: int) -> bool:
         return False
 
 
+_GATE = """import os, sys, time
+path = os.environ.get("NODUS_TEST_GATE") or sys.argv[1]
+open(path + ".ready", "w").close()
+deadline = time.monotonic() + 120
+while not os.path.exists(path + ".go"):
+    if time.monotonic() > deadline:
+        sys.exit(3)  # never released: end, so a forgotten gate cannot hang anything
+    time.sleep(0.02)
+"""
+
+
+class Gate:
+    """Synthetic targets that end only when the test says so.
+
+    `cmd(name)` is a command that announces it is running (`ready(name)` waits for that) and then
+    blocks until `release(name)`, at most 120 s. A target built on it cannot end while nodus is
+    still registering it, however slow the machine is, so tests never depend on a sleep being
+    long enough.
+    """
+
+    def __init__(self, d):
+        self.d, self.script, self.names = d, d / "gate.py", set()
+        self.script.write_text(_GATE)
+
+    def cmd(self, name: str) -> str:
+        self.names.add(name)
+        return f"{sys.executable} {self.script} {self.d / name}"
+
+    def env(self, name: str) -> str:
+        """`NODUS_TEST_GATE=...`: for a script that runs the gate itself (`exec(open(gate).read())`)."""
+        self.names.add(name)
+        return f"NODUS_TEST_GATE={self.d / name}"
+
+    def ready(self, name: str, timeout: float = 30) -> None:
+        wait_for(lambda: (self.d / f"{name}.ready").exists(), timeout)
+
+    def release(self, name: str) -> None:
+        (self.d / f"{name}.go").touch()
+
+
+@pytest.fixture
+def gate(tmp_path):
+    g = Gate(tmp_path)
+    yield g
+    for name in g.names:  # let anything still waiting end; `spawn` then kills what is left
+        g.release(name)
+
+
 @pytest.fixture
 def spawn(tmp_path):
     """Start `( SCRIPT ) > LOG &` detached from the test (orphaned); returns (pid, log path)."""

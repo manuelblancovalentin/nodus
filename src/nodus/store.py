@@ -24,6 +24,7 @@ import json
 import os
 import secrets
 import sqlite3
+import stat
 import time
 
 from . import reconcile
@@ -125,12 +126,40 @@ class StoreError(Exception):
     pass
 
 
+class UnsafeDirectoryError(RuntimeError):
+    """A directory nodus would keep its index in is not safely ours (shared machines)."""
+
+
+INDEX_BASE = "/var/tmp"  # where the index goes when the store is on a network filesystem
+
+
+def private_dir(path: str) -> None:
+    """Create PATH (mode 0700) if missing, then insist that it is a real directory, owned by us, that
+    nobody else can write. In a shared directory such as /var/tmp another user could otherwise create
+    it first and then swap our lock file or index for symlinks of their choosing."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+        what = "a symlink" if stat.S_ISLNK(st.st_mode) else (
+            "not a directory" if not stat.S_ISDIR(st.st_mode) else
+            f"owned by uid {st.st_uid}" if st.st_uid != os.getuid() else
+            f"writable by others (mode {oct(st.st_mode & 0o777)})")
+        raise UnsafeDirectoryError(
+            f"refusing to keep the nodus index in {path}: it is {what}, so another user could control it. "
+            "If it is yours, fix or remove it; or set NODUS_INDEX_DIR to a private directory on a local disk")
+
+
 class Store:
     def __init__(self, home: str | None = None):
         from . import _platform
 
         _platform.require()  # before anything is created
         self.home = os.path.abspath(home or default_home())
+        if not os.path.isdir(self.home):  # a new store is private; an existing one keeps its permissions
+            os.makedirs(self.home, mode=0o700, exist_ok=True)
         os.makedirs(os.path.join(self.home, "jobs"), mode=0o700, exist_ok=True)
         meta_path = os.path.join(self.home, "store.json")
         meta = read_json(meta_path)
@@ -157,7 +186,11 @@ class Store:
         self.created_by = meta.get("created_by")
         self.store_id: str = meta["store_id"]
         self.index_dir = self._index_dir()
-        os.makedirs(self.index_dir, mode=0o700, exist_ok=True)
+        if os.path.dirname(os.path.dirname(self.index_dir)) == INDEX_BASE:  # shared with every user
+            private_dir(os.path.dirname(self.index_dir))
+            private_dir(self.index_dir)
+        else:
+            os.makedirs(self.index_dir, mode=0o700, exist_ok=True)
         self._db: sqlite3.Connection | None = None
         self._lock_depth = 0
         self._lock_fd: int | None = None
@@ -167,7 +200,7 @@ class Store:
         if os.environ.get("NODUS_INDEX_DIR"):
             return os.path.abspath(os.path.expanduser(os.environ["NODUS_INDEX_DIR"]))
         if is_network_fs(self.home):
-            return os.path.join("/var/tmp", f"nodus-{os.getuid()}", self.store_id)
+            return os.path.join(INDEX_BASE, f"nodus-{os.getuid()}", self.store_id)
         return self.home
 
     def job_dir(self, job_id: int) -> str:

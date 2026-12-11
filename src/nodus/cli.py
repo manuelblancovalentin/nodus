@@ -1395,11 +1395,12 @@ def main(argv: list[str] | None = None) -> int:
         args.project, args.interval, args.active = None, 1.0, False  # bare `nodus` in a terminal: the panel
         args.func = cmd_watch
     from ._platform import UnsupportedPlatformError
-    from .store import StoreVersionError
+    from .store import StoreVersionError, UnsafeDirectoryError
 
     try:
         return args.func(args) or 0
-    except (policy.ReadOnlyError, policy.LogsHiddenError, UnsupportedPlatformError, StoreVersionError) as e:
+    except (policy.ReadOnlyError, policy.LogsHiddenError, UnsupportedPlatformError, StoreVersionError,
+            UnsafeDirectoryError) as e:
         return die(str(e))
     except BrokenPipeError:
         return 0

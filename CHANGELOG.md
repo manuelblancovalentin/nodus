@@ -37,6 +37,15 @@ The first public alpha of the rewrite.
   exclusive-create deduplication, explicit acknowledgement, neutral events for blinded projects.
   Nothing is sent anywhere.
 
+### Shared machines
+
+- **A store's index can't be taken over by another user.** With the store on a network filesystem,
+  the index lives in `/var/tmp/nodus-<uid>/`. nodus now creates that directory private and
+  refuses to use it unless it is a real directory, owned by the user, that nobody else can write.
+  Before, another user who created it first could have swapped the lock file or index for
+  symlinks. `NODUS_INDEX_DIR` names a private local directory instead.
+- A new store directory is created private (mode 0700). Existing stores keep their permissions.
+
 ### Project and release infrastructure
 
 - **Releases:** `.github/workflows/release.yml`, with PyPI Trusted Publishing.
