@@ -46,7 +46,8 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   BUILD_REQS: "build==1.6.1 twine==7.0.0"
-  LOCK_REQS: "pip==26.3.1 pipx==1.20.0"   # pip lock (pip >= 25.1), and the pipx administrators use
+  LOCK_PIP: "pip==26.3.1"     # pip lock (pip >= 25.1), run under each supported Python
+  PIPX_REQ: "pipx==1.20.0"    # the pipx administrators use; it needs Python >= 3.11, so it runs on its own
 
 jobs:
   # ------------------------------------------------------------------ rehearsal: build once
@@ -107,6 +108,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: tool  # runs pipx, which needs 3.11+; the matrix Python below stays the default
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py
         with:
           python-version: ${{ matrix.python }}
@@ -123,12 +128,14 @@ jobs:
       - name: "Rehearse the lock: candidate wheel + dependencies from PyPI, installed with pipx --lock"
         env:
           PY: ${{ steps.py.outputs.python-path }}
+          TOOL: ${{ steps.tool.outputs.python-path }}
         run: |
           V=$(python -c "import json; print(json.load(open('dist/candidate.json'))['version'])")
-          python -m venv /tmp/lk && /tmp/lk/bin/pip install -q $LOCK_REQS
+          python -m venv /tmp/lk && /tmp/lk/bin/pip install -q $LOCK_PIP
+          "$TOOL" -m venv /tmp/px && /tmp/px/bin/pip install -q $PIPX_REQ
           /tmp/lk/bin/python tools/release_check.py lock locks --version "$V" --python /tmp/lk/bin/python \
               --find-links dist --sums dist/SHA256SUMS
-          /tmp/lk/bin/python tools/release_check.py lock-smoke locks/*.toml --pipx /tmp/lk/bin/pipx --python "$PY"
+          /tmp/lk/bin/python tools/release_check.py lock-smoke locks/*.toml --pipx /tmp/px/bin/pipx --python "$PY"
 
   testpypi-precheck:
     name: "TestPyPI: what it already has"
@@ -323,6 +330,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: tool  # runs pipx, which needs 3.11+; the matrix Python below stays the default
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py
         with:
           python-version: ${{ matrix.python }}
@@ -334,13 +345,15 @@ jobs:
         env:
           V: ${{ needs.promote.outputs.version }}
           PY: ${{ steps.py.outputs.python-path }}
+          TOOL: ${{ steps.tool.outputs.python-path }}
         run: |
-          python -m venv /tmp/lk && /tmp/lk/bin/pip install -q $LOCK_REQS
+          python -m venv /tmp/lk && /tmp/lk/bin/pip install -q $LOCK_PIP
+          "$TOOL" -m venv /tmp/px && /tmp/px/bin/pip install -q $PIPX_REQ
           /tmp/lk/bin/python tools/release_check.py lock locks --version "$V" --python /tmp/lk/bin/python \
               --sums dist/SHA256SUMS
           /tmp/lk/bin/python tools/release_check.py lock-verify locks/*.toml --version "$V" \
               --sums dist/SHA256SUMS --pypi
-          /tmp/lk/bin/python tools/release_check.py lock-smoke locks/*.toml --pipx /tmp/lk/bin/pipx --python "$PY"
+          /tmp/lk/bin/python tools/release_check.py lock-smoke locks/*.toml --pipx /tmp/px/bin/pipx --python "$PY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lock-${{ matrix.python }}
