@@ -14,6 +14,7 @@
   <a href="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml"><img src="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"/>
+  <a href="https://doi.org/10.5281/zenodo.25075852"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25075852.svg" alt="DOI"/></a>
 </p>
 
 <p align="center">

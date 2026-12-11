@@ -6,8 +6,12 @@ The repository's [`CITATION.cff`](../CITATION.cff) holds the citation metadata. 
 "Cite this repository", and it converts to BibTeX, APA and other formats.
 
 Each published GitHub release is archived on Zenodo, with a DOI per version and a concept DOI for
-all versions. Cite the version you used. The DOIs are added to `CITATION.cff` and to this page
-once Zenodo has assigned them. Until then, cite the repository and the version number.
+all versions. Cite the version you used.
+
+| | DOI |
+|---|---|
+| All versions (concept DOI, resolves to the newest) | [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) |
+| 0.2.0a2 | [10.5281/zenodo.25075853](https://doi.org/10.5281/zenodo.25075853), archived at [zenodo.org/records/25075853](https://zenodo.org/records/25075853) |
 
 ## Release history
 
@@ -16,6 +20,6 @@ once Zenodo has assigned them. Until then, cite the repository and the version n
 
 | Version | Status |
 |---|---|
-| 0.2.0a2 | first public alpha of the rewrite (being prepared) |
+| 0.2.0a2 | first public alpha of the rewrite, released 2026-12-11 ([PyPI](https://pypi.org/project/nodus/0.2.0a2/), [release](https://github.com/manuelblancovalentin/nodus/releases/tag/v0.2.0a2)) |
 | 0.2.0a1, 0.2.0a0 | development versions, never published |
 | 0.1.1 and earlier | legacy, an unrelated earlier program under the same name |

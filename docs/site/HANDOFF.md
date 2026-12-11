@@ -117,8 +117,12 @@ apply the same rule to anything it adds.
 ## Citation and DOI
 
 Citation metadata is `CITATION.cff` in the repository (see the `citation` page). Each published
-GitHub release is archived by Zenodo. The DOIs exist only after that and will be added to
-`CITATION.cff` and the citation page by the maintainer. Don't show a DOI or badge before then.
+GitHub release is archived by Zenodo:
+- concept DOI, for all versions: `10.5281/zenodo.25075852`;
+- 0.2.0a2: `10.5281/zenodo.25075853`.
+
+Use the badge from the README (`https://zenodo.org/badge/DOI/10.5281/zenodo.25075852.svg`). Take
+DOIs only from `CITATION.cff` of the release tag, never invent or guess one.
 
 ## Funding
 

@@ -242,7 +242,8 @@ def test_citation_metadata():
                for a in cff["authors"] if "orcid" in a)
     from nodus import __version__
     assert cff["version"] == __version__ and cff["license"] == "MIT"
-    assert "doi" not in cff and "identifiers" not in cff  # added only after Zenodo assigns one
+    dois = [cff.get("doi")] + [i["value"] for i in cff.get("identifiers", []) if i["type"] == "doi"]
+    assert all(d and re.fullmatch(r"10\.5281/zenodo\.\d+", d) for d in dois)  # only DOIs Zenodo assigned
     assert not os.path.exists(os.path.join(ROOT, ".zenodo.json"))  # CITATION.cff is the one source
 
 
