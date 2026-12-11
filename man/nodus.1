@@ -490,8 +490,24 @@ log, processes, graph,
 pause log follow,
 .B t
 refresh now,
+.B v
+tree or flat list (one row per job, named by its full reference),
+.B s
+sort by the next column (or click a column header; again to reverse),
+.B S
+reverse the sort,
+.B o
+default order,
+.BR H " / " L
+narrower/wider details,
+.BR K " / " J
+smaller/larger jobs table (or drag the borders between the panes),
+.B =
+default layout,
 .B q
 quit.
+In the tree, sorting orders the rows within each group, and a project or scope by its jobs'
+totals; empty values go last.
 .SS "tick [\-q]"
 Run one admission pass (normally automatic).
 .SS "reindex"
