@@ -46,7 +46,7 @@ dev = ["pytest>=7", "ruff>=0.5", "pyyaml"]  # pyyaml: tests/test_release.py read
 demo = ["pyte", "pillow", "fonttools"]  # docs/demo/record.py (also needs ffmpeg)
 
 [project.urls]
-Homepage = "https://github.com/manuelblancovalentin/nodus"
+Homepage = "https://www.blancovalentin.me/nodus/"
 Documentation = "https://github.com/manuelblancovalentin/nodus#readme"
 Changelog = "https://github.com/manuelblancovalentin/nodus/blob/main/CHANGELOG.md"
 Issues = "https://github.com/manuelblancovalentin/nodus/issues"

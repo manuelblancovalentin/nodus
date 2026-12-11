@@ -94,6 +94,28 @@ def changelog_section(version: str) -> tuple[str, str]:
     raise Refused(f"CHANGELOG.md has no section for {version}")
 
 
+PHASE = {"a": "alpha", "b": "beta", "rc": "release candidate"}
+
+
+def check_pypi_badge(readme: str, v: str, prerelease: bool) -> None:
+    """Shields' dynamic PyPI badge shows only the newest *stable* version (0.1.1 for this project),
+    whatever `include_prereleases` says, so a pre-release names itself in a static badge linking to
+    its own PyPI page. A final release goes back to the dynamic badge."""
+    badge = re.search(r'<a href="(https://pypi\.org/project/nodus/[^"]*)"><img src="([^"]+)"', readme)
+    if not badge:
+        raise Refused("README.md has no PyPI badge linking to https://pypi.org/project/nodus/")
+    href, img = badge.groups()
+    if prerelease:
+        phase = PHASE[re.match(r"\d+\.\d+\.\d+(a|b|rc)", v).group(1)]
+        want_img = f"https://img.shields.io/badge/PyPI-{v}%20%28{phase.replace(' ', '%20')}%29-blue"
+        if href != f"https://pypi.org/project/nodus/{v}/" or img != want_img:
+            raise Refused(f"README.md's PyPI badge must be the static one for {v}: link "
+                          f"https://pypi.org/project/nodus/{v}/ and image {want_img}")
+    elif href != "https://pypi.org/project/nodus/" or img != "https://img.shields.io/pypi/v/nodus":
+        raise Refused("README.md's PyPI badge must be the dynamic one again for a final release: link "
+                      "https://pypi.org/project/nodus/ and image https://img.shields.io/pypi/v/nodus")
+
+
 def check_source(tag: str | None, main_ref: str | None) -> str:
     v = source_version()
     m = PEP440.match(v)
@@ -110,8 +132,10 @@ def check_source(tag: str | None, main_ref: str | None) -> str:
     man = open(os.path.join(ROOT, "man", "nodus.1")).readline()
     if f'"nodus {v}"' not in man:
         raise Refused(f"man/nodus.1's header does not name nodus {v}")
-    if f"alpha ({v})" not in open(os.path.join(ROOT, "README.md")).read() and m.group(4):
+    readme = open(os.path.join(ROOT, "README.md")).read()
+    if f"alpha ({v})" not in readme and m.group(4):
         raise Refused(f"README.md's status line does not name {v}")
+    check_pypi_badge(readme, v, prerelease=bool(m.group(4)))
     cff = open(os.path.join(ROOT, "CITATION.cff")).read()
     cv = re.search(r'^version:\s*"?([^"\s]+)"?\s*$', cff, re.M)
     if not cv or cv.group(1) != v:

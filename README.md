@@ -6,11 +6,12 @@
 
 <p align="center">
   <b>A job manager and live process monitor for shared Linux servers.</b><br/>
-  No root. No daemon. Every job supervised, accounted for and remembered.
+  No root. No daemon. Every job supervised, accounted for and remembered.<br/>
+  <a href="https://www.blancovalentin.me/nodus/">www.blancovalentin.me/nodus</a>
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/nodus/"><img src="https://img.shields.io/pypi/v/nodus?include_prereleases" alt="PyPI"/></a>
+  <a href="https://pypi.org/project/nodus/0.2.0a2/"><img src="https://img.shields.io/badge/PyPI-0.2.0a2%20%28alpha%29-blue" alt="PyPI 0.2.0a2 (alpha)"/></a>
   <a href="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml"><img src="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"/>
@@ -563,6 +564,8 @@ lazily loaded.
 
 ## More documentation
 
+- the website, [www.blancovalentin.me/nodus](https://www.blancovalentin.me/nodus/), with the
+  documentation of each release;
 - [installing, upgrading and rolling back](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md), and a [quick start](https://github.com/manuelblancovalentin/nodus/blob/main/docs/quickstart.md);
 - [states, failures, recovery and reruns](https://github.com/manuelblancovalentin/nodus/blob/main/docs/states.md), [observation](https://github.com/manuelblancovalentin/nodus/blob/main/docs/observation.md), [notifications](https://github.com/manuelblancovalentin/nodus/blob/main/docs/notifications.md) and [troubleshooting](https://github.com/manuelblancovalentin/nodus/blob/main/docs/troubleshooting.md);
 - the [CLI](https://github.com/manuelblancovalentin/nodus/blob/main/docs/reference/cli.md) and [Python API](https://github.com/manuelblancovalentin/nodus/blob/main/docs/reference/python.md) references, generated from the code;
@@ -580,7 +583,9 @@ lazily loaded.
 - Bugs and requests: [issues](https://github.com/manuelblancovalentin/nodus/issues).
 - Contributing: [CONTRIBUTING.md](https://github.com/manuelblancovalentin/nodus/blob/main/CONTRIBUTING.md) and the [Code of Conduct](https://github.com/manuelblancovalentin/nodus/blob/main/CODE_OF_CONDUCT.md).
 - Security reports: [SECURITY.md](https://github.com/manuelblancovalentin/nodus/blob/main/SECURITY.md).
-- Citing nodus: [CITATION.cff](https://github.com/manuelblancovalentin/nodus/blob/main/CITATION.cff).
+- Citing nodus: [CITATION.cff](https://github.com/manuelblancovalentin/nodus/blob/main/CITATION.cff), or the
+  Zenodo DOI [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) (all versions; 0.2.0a2 is
+  [10.5281/zenodo.25075853](https://doi.org/10.5281/zenodo.25075853)).
 
 ## License
 

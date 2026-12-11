@@ -41,6 +41,14 @@ What PyPI gets is therefore byte-for-byte what was rehearsed.
 - [ ] `src/nodus/__init__.py`: `__version__ = "X.Y.Z"`. Update the version in the `man/nodus.1`
       header, the README status line and `CITATION.cff` to match.
 - [ ] `docs/install.md`: the release-phase table names the right version and phase.
+- [ ] `README.md`: the install commands pin `nodus==X.Y.Z`, and the PyPI badge names the version.
+  Shields' dynamic PyPI badge shows only the newest stable version, so a pre-release uses a static
+  badge linking to its own page:
+  `<a href="https://pypi.org/project/nodus/X.Y.Z/"><img src="https://img.shields.io/badge/PyPI-X.Y.Z%20%28alpha%29-blue" alt="PyPI X.Y.Z (alpha)"/></a>`
+  (`beta`, `release%20candidate` for b and rc). A final release restores the dynamic badge,
+  `<a href="https://pypi.org/project/nodus/"><img src="https://img.shields.io/pypi/v/nodus" alt="PyPI"/></a>`.
+  The release check enforces both. After pushing, open the rendered README and check the badge
+  and where it links.
 - [ ] `CODE_OF_CONDUCT.md` has a real contact (the release check refuses the placeholder).
 - [ ] Check locally:
 

@@ -253,3 +253,20 @@ def test_citation_must_agree(tree, rc):
     p.write_text(p.read_text().replace(f"version: {rc.source_version()}", "version: 0.0.1"))
     with pytest.raises(rc.Refused, match="CITATION.cff"):
         rc.check_source(None, None)
+
+
+def test_prerelease_badge_must_name_the_version(rc):
+    v = "0.2.0a2"
+    good = ('<a href="https://pypi.org/project/nodus/0.2.0a2/"><img src="https://img.shields.io/badge/'
+            'PyPI-0.2.0a2%20%28alpha%29-blue" alt="PyPI 0.2.0a2 (alpha)"/></a>')
+    rc.check_pypi_badge(good, v, prerelease=True)
+    dynamic = '<a href="https://pypi.org/project/nodus/"><img src="https://img.shields.io/pypi/v/nodus" alt="PyPI"/></a>'
+    for stale in (dynamic, good.replace("0.2.0a2", "0.2.0a1"),
+                  '<a href="https://pypi.org/project/nodus/"><img src="https://img.shields.io/pypi/v/nodus?include_prereleases"/></a>'):
+        with pytest.raises(rc.Refused, match="PyPI badge"):
+            rc.check_pypi_badge(stale, v, prerelease=True)
+    rc.check_pypi_badge(dynamic, "0.2.0", prerelease=False)  # a final release: back to the dynamic badge
+    with pytest.raises(rc.Refused, match="dynamic one again"):
+        rc.check_pypi_badge(good, "0.2.0", prerelease=False)
+    rc.check_pypi_badge(good.replace("0.2.0a2", "0.2.0rc1").replace("alpha", "release%20candidate"),
+                        "0.2.0rc1", prerelease=True)
