@@ -188,9 +188,12 @@ def nodus(*a, input=None, timeout=120):
 
 import nodus as N
 rec("import path is the installed package", N.__file__.startswith(venv) and not N.__file__.startswith(src), N.__file__)
-first = open(bin_).readline().strip()
-rec("entry point uses the venv interpreter", first == "#!" + os.path.join(venv, "bin", "python") or
-    first.startswith("#!" + venv), first)
+head = open(bin_).read(1024).splitlines()
+first = head[0].strip() if head else ""
+# pip writes a /bin/sh launcher that execs the interpreter when its path is too long for a shebang
+launcher = "'" * 3 + "exec' " + os.path.join(venv, "bin", "python")
+trampoline = first == "#!/bin/sh" and len(head) > 1 and head[1].startswith(launcher)
+rec("entry point uses the venv interpreter", first.startswith("#!" + venv) or trampoline, " | ".join(head[:2]))
 r = nodus("--version"); rec("--version", r.stdout.strip() == f"nodus {version}", r.stdout + r.stderr)
 r = subprocess.run([sys.executable, "-m", "nodus", "--version"], capture_output=True, text=True)
 rec("python -m nodus --version", r.stdout.strip() == f"nodus {version}", r.stdout + r.stderr)
