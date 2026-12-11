@@ -22,6 +22,9 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.25075852
     description: All versions (concept DOI)
+  - type: doi
+    value: 10.5281/zenodo.25104798
+    description: nodus 0.2.0a5
 repository-code: "https://github.com/manuelblancovalentin/nodus"
 url: "https://www.blancovalentin.me/nodus/"
 keywords:
