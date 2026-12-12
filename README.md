@@ -660,7 +660,7 @@ lazily loaded.
 - Security reports: [SECURITY.md](https://github.com/manuelblancovalentin/nodus/blob/main/SECURITY.md).
 - Citing nodus: [CITATION.cff](https://github.com/manuelblancovalentin/nodus/blob/main/CITATION.cff), or the
   Zenodo DOI [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) (all versions; 0.2.0 is
-  [10.5281/zenodo.25104798](https://doi.org/10.5281/zenodo.25104798)).
+  [10.5281/zenodo.25110614](https://doi.org/10.5281/zenodo.25110614)).
 
 ## License
 

@@ -120,6 +120,7 @@ apply the same rule to anything it adds.
 Citation metadata is `CITATION.cff` in the repository (see the `citation` page). Each published
 GitHub release is archived by Zenodo:
 - concept DOI, for all versions: `10.5281/zenodo.25075852`;
+- 0.2.0: `10.5281/zenodo.25110614`;
 - 0.2.0a5: `10.5281/zenodo.25104798`;
 - 0.2.0a4: `10.5281/zenodo.25086499`;
 - 0.2.0a3: `10.5281/zenodo.25079155`;

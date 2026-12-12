@@ -11,6 +11,7 @@ all versions. Cite the version you used.
 | | DOI |
 |---|---|
 | All versions (concept DOI, resolves to the newest) | [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) |
+| 0.2.0 | [10.5281/zenodo.25110614](https://doi.org/10.5281/zenodo.25110614), archived at [zenodo.org/records/25110614](https://zenodo.org/records/25110614) |
 | 0.2.0a5 | [10.5281/zenodo.25104798](https://doi.org/10.5281/zenodo.25104798), archived at [zenodo.org/records/25104798](https://zenodo.org/records/25104798) |
 | 0.2.0a4 | [10.5281/zenodo.25086499](https://doi.org/10.5281/zenodo.25086499), archived at [zenodo.org/records/25086499](https://zenodo.org/records/25086499) |
 | 0.2.0a3 | [10.5281/zenodo.25079155](https://doi.org/10.5281/zenodo.25079155), archived at [zenodo.org/records/25079155](https://zenodo.org/records/25079155) |
