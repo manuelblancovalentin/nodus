@@ -70,7 +70,7 @@ def test_one_version_everywhere():
     man = open(os.path.join(ROOT, "man", "nodus.1")).readline()
     assert f'"nodus {v}"' in man
     readme = open(os.path.join(ROOT, "README.md")).read()
-    assert f"Status: alpha ({v})" in readme
+    assert re.search(rf"Status: .*\({re.escape(v)}\)", readme)
     changelog = open(os.path.join(ROOT, "CHANGELOG.md")).read()
     assert re.search(r"^## (\S+)", changelog, re.M).group(1) == v
     pyproject = open(os.path.join(ROOT, "pyproject.toml")).read()

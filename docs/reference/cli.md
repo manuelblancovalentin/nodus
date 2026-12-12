@@ -1,4 +1,4 @@
-# CLI reference (nodus 0.2.0a5)
+# CLI reference (nodus 0.2.0)
 
 Generated from the code by `tools/gen_reference.py`; do not edit by hand. `man nodus` and
 `nodus COMMAND --help` give the same information.

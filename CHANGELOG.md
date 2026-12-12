@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0
+
+The first stable release of the rewrite. It is the 0.2.0a5 code under the version, classifiers and
+install instructions of a final release; everything the four alphas added (0.2.0a2 to 0.2.0a5, below) is in it.
+Nothing about the store, the jobs or the commands changed since 0.2.0a5: 0.2.0a5 and 0.2.0 share a
+store, and rolling back is a switch, with no restore.
+
+### Changed behaviour
+
+- **`pip install nodus`, `pipx install nodus` and `uv tool install nodus` now install 0.2**, where
+  until now they selected the unrelated legacy 0.1.1 (a final release is what an unpinned install
+  picks). An environment whose scripts still use the legacy 0.1.x must pin `nodus==0.1.1`.
+  nodus never reads or changes the legacy `~/.nodus` data.
+- **PyPI's project page shows this README and these docs**, not the legacy ones.
+- **The compatibility promise starts** ([docs/compatibility.md](docs/compatibility.md)): 0.2.x makes
+  no breaking changes to the CLI, the `--json` keys, the Python API or the store format;
+  deprecations warn for at least one minor release before anything is removed. (The alphas
+  promised nothing.)
+- The development-status classifier is *Beta*, not *Alpha*.
+
 ## 0.2.0a5
 
 All twelve points users and agents raised after 0.2.0a4: resource limits for a job's whole tree,

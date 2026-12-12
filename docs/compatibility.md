@@ -19,9 +19,9 @@ pre-releases `X.Y.ZaN` (alpha), `bN` (beta) and `rcN` (release candidate).
 
 | Phase | Versions | Promise |
 |---|---|---|
-| Alpha | `0.2.0aN` | Anything may change between alphas: commands, options, Python API, store format. Every change is listed in the changelog, breaking ones first. A store written by a newer schema is refused, never misread. |
+| Alpha | `0.2.0aN` (0.2.0a2 to 0.2.0a5, all superseded) | Anything may change between alphas: commands, options, Python API, store format. Every change is listed in the changelog, breaking ones first. A store written by a newer schema is refused, never misread. |
 | Beta | `0.2.0bN` | The CLI, the Python API and the store format are frozen, except to fix defects; such a fix is marked **breaking** in the changelog. |
-| RC and 0.2.x | `0.2.0rcN`, `0.2.x` | No breaking changes. Deprecations warn for at least one minor release before removal. |
+| 0.2.x, and RC | `0.2.0`, `0.2.x`, `0.2.0rcN` | **0.2.0 is the first release in this row.** No breaking changes. Deprecations warn for at least one minor release before removal. |
 | 1.0 onward | `X.Y.Z` | [Semantic Versioning](https://semver.org): breaking changes only in a new major version. |
 
 **What counts as public interface:**

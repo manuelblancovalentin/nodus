@@ -6,19 +6,19 @@ This page covers:
 - how to upgrade without disturbing running work, and how to undo an upgrade;
 - how to tell this nodus (0.2) from the unrelated legacy 0.1.x.
 
-> **An unpinned install gives you the legacy 0.1.1.** While nodus 0.2 is only available as a
-> pre-release (alpha, beta, RC), `pip install nodus`, `pipx install nodus` and `uv tool install
-> nodus` all select the unrelated legacy 0.1.1 (see [Legacy nodus 0.1.x](#legacy-nodus-01x)).
-> Always name the version: `pipx install "nodus==0.2.0a5"`.
+> **0.2.0 replaces the unrelated legacy 0.1.1** that an unpinned install used to give: `pip install
+> nodus`, `pipx install nodus` and `uv tool install nodus` now select 0.2 (see
+> [Legacy nodus 0.1.x](#legacy-nodus-01x)). Naming the version, `pipx install "nodus==0.2.0"`,
+> keeps an install reproducible. Environments whose scripts need the legacy 0.1.1 must pin
+> `nodus==0.1.1`.
 
 ## Which command to use
 
 | You want | How you install 0.2 |
 |---|---|
-| **The current release** (0.2.0a5, a pre-release on PyPI) | `pipx install "nodus==0.2.0a5"`, `uv tool install "nodus==0.2.0a5"`, or `pip install "nodus==0.2.0a5"`. An exact `==` pin of a pre-release needs no `--pre` flag. Avoid `pip install --pre nodus` in shared instructions: it follows whatever pre-release is newest. |
+| **The current release** (0.2.0) | `pipx install nodus`, `uv tool install nodus` or `pip install nodus`; or name the version: `pipx install "nodus==0.2.0"`, `uv tool install "nodus==0.2.0"`, `pip install "nodus==0.2.0"`. Avoid `pip install --pre nodus` in shared instructions: it follows whatever pre-release is newest. |
 | **Unreleased work** from `main` | from GitHub, pinned to a full 40-character commit hash, never a branch name: `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"` |
 | **A TestPyPI rehearsal** (maintainer check only) | `python -m venv /tmp/t && /tmp/t/bin/pip install --index-url https://test.pypi.org/simple/ --no-deps nodus==<version>`, then `/tmp/t/bin/pip install textual` (plus `tomli` on 3.10) from PyPI. `--no-deps` keeps any dependency from coming from TestPyPI, where anyone can upload. |
-| **The stable 0.2.0** (future) | `pipx install nodus` will select it. Environments that need the legacy 0.1.1 must pin `nodus==0.1.1` before then. |
 
 Each ends with the same check: `nodus --version` prints the version you named, and
 `nodus doctor` reports your tier and store.
@@ -49,14 +49,14 @@ distribution check (`tools/check_dist.py`, installing the built wheel and sdist)
 
 | You want | Install with |
 |---|---|
-| the `nodus` command (recommended) | `pipx install "nodus==0.2.0a5"` |
-| the same, if you use uv | `uv tool install "nodus==0.2.0a5"` |
-| `import nodus` in your own scripts | `pip install "nodus==0.2.0a5"` inside that project's virtual environment |
+| the `nodus` command (recommended) | `pipx install "nodus==0.2.0"` |
+| the same, if you use uv | `uv tool install "nodus==0.2.0"` |
+| `import nodus` in your own scripts | `pip install "nodus==0.2.0"` inside that project's virtual environment |
 
 Then check:
 
 ```bash
-nodus --version     # nodus 0.2.0a5
+nodus --version     # nodus 0.2.0
 nodus doctor        # tier, linger, store, schema, which `nodus` is first on PATH
 type -a nodus       # every nodus on PATH, in order
 ```
@@ -65,8 +65,8 @@ type -a nodus       # every nodus on PATH, in order
 
 | Profile | For | Install | Upgrade, or roll back |
 |---|---|---|---|
-| **1. Personal** | one user, their own account | `pipx install "nodus==0.2.0a5"` | `pipx install --force "nodus==<version>"` |
-| **2. Global** | every user of a machine, one version at a time | `sudo pipx install --global "nodus==0.2.0a5"` ([below](#profile-2-one-global-installation)) | `sudo pipx install --global --force "nodus==<version>"` |
+| **1. Personal** | one user, their own account | `pipx install "nodus==0.2.0"` | `pipx install --force "nodus==<version>"` |
+| **2. Global** | every user of a machine, one version at a time | `sudo pipx install --global "nodus==0.2.0"` ([below](#profile-2-one-global-installation)) | `sudo pipx install --global --force "nodus==<version>"` |
 | **3. Managed** | servers with an administrator: versions side by side, dependencies locked by hash, pinned, and switched on deliberately | `pipx install --global --suffix --lock`, `pipx pin`, then a link ([deploy.md](deploy.md)) | install the new version beside the old one, switch the link; rolling back is switching it back |
 
 All three use only pipx (and, for profile 3, `ln` and `mv`). nodus has no self-updating command:
@@ -110,7 +110,7 @@ until the next `nodus` command. So:
 - **On a shared server you don't administer, prefer one directory per version:**
 
   ```bash
-  V=0.2.0a5
+  V=0.2.0
   python3 -m venv ~/opt/nodus/$V
   ~/opt/nodus/$V/bin/pip install "nodus==$V"
   ln -sfn ~/opt/nodus/$V/bin/nodus ~/.local/bin/nodus   # the version you use; switch it to upgrade or roll back
@@ -131,8 +131,8 @@ pipx 1.5 or newer installs an application for all users with `--global`:
 
 ```bash
 pipx --version                                  # 1.5 or newer (older pipx has no --global)
-sudo pipx install --global "nodus==0.2.0a5"
-nodus --version                                 # as any user: nodus 0.2.0a5
+sudo pipx install --global "nodus==0.2.0"
+nodus --version                                 # as any user: nodus 0.2.0
 ```
 
 This creates:
@@ -144,11 +144,11 @@ Only the command is linked. The environment's `python` and `pip` stay off everyo
 
 **Check these first:**
 - **The interpreter.** pipx builds the environment with its own Python. That must be 3.10 or
-  newer; otherwise name one: `sudo pipx install --global --python /usr/bin/python3.12 "nodus==0.2.0a5"`.
+  newer; otherwise name one: `sudo pipx install --global --python /usr/bin/python3.12 "nodus==0.2.0"`.
 - **`sudo` must find a system pipx** (a distribution package, for example). A pipx in your own
   `~/.local/bin` isn't on root's PATH, and shouldn't be used for this.
 - **Root's umask.** If it is stricter than 022, the environment is unreadable for other users.
-  Use `sudo sh -c 'umask 022; pipx install --global "nodus==0.2.0a5"'`, then confirm that
+  Use `sudo sh -c 'umask 022; pipx install --global "nodus==0.2.0"'`, then confirm that
   `find /opt/pipx/venvs/nodus ! -perm -o+r` prints nothing.
 - **A personal nodus earlier on a user's PATH** (`~/.local/bin/nodus`) wins over the global one.
   `nodus doctor` warns about it, and `type -a nodus` lists both.
@@ -158,7 +158,7 @@ same locations through its environment variables:
 
 ```bash
 sudo env PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin PIPX_MAN_DIR=/usr/local/share/man \
-  pipx install "nodus==0.2.0a5"
+  pipx install "nodus==0.2.0"
 ```
 
 Every later pipx command for this installation (`upgrade`, `install --force`, `uninstall`,
@@ -170,9 +170,9 @@ is the same layout as `--global`; upgrade it to pipx 1.5 or newer when the distr
 To install exactly the file the release lists in `SHA256SUMS`:
 
 ```bash
-python3 -m pip download --no-deps --only-binary :all: -d /tmp/nodus-dl "nodus==0.2.0a5"
-sha256sum /tmp/nodus-dl/nodus-0.2.0a5-py3-none-any.whl   # compare with the release's SHA256SUMS
-sudo pipx install --global /tmp/nodus-dl/nodus-0.2.0a5-py3-none-any.whl
+python3 -m pip download --no-deps --only-binary :all: -d /tmp/nodus-dl "nodus==0.2.0"
+sha256sum /tmp/nodus-dl/nodus-0.2.0-py3-none-any.whl   # compare with the release's SHA256SUMS
+sudo pipx install --global /tmp/nodus-dl/nodus-0.2.0-py3-none-any.whl
 ```
 
 Dependencies (Textual; `tomli` on 3.10) still come from PyPI at install time.
@@ -185,9 +185,9 @@ sudo pipx install --global --force "nodus==<version>"
 
 Use the same command with the older version to roll back.
 
-`pipx upgrade --global nodus` doesn't help with pre-releases. It drops the version pin and
-selects only final releases, so it never moves from one alpha to the next. It doesn't downgrade
-to the legacy 0.1.1 either.
+`pipx upgrade --global nodus` upgrades to the newest *final* release; it never selects a
+pre-release, and it drops a version pin. To move to or from a specific version, name it as above.
+It doesn't downgrade to the legacy 0.1.1 either.
 
 A `--force` reinstall replaces the environment in place, under any jobs that are running:
 - Their supervisors already loaded their code, so they finish and record their outcome normally.
@@ -207,14 +207,14 @@ For servers where an administrator decides when a version becomes everyone's def
 ([deploy.md](deploy.md) is the full guide). With pipx 1.20 or newer:
 
 ```bash
-sudo pipx install --global --python /usr/bin/python3.12 --suffix=-0.2.0a5 \
-    --lock pylock.nodus-0-2-0a5-py312.toml "nodus==0.2.0a5"
-sudo pipx pin --global nodus-0.2.0a5
+sudo pipx install --global --python /usr/bin/python3.12 --suffix=-0.2.0 \
+    --lock pylock.nodus-0-2-0-py312.toml "nodus==0.2.0"
+sudo pipx pin --global nodus-0.2.0
 # make it the default: an atomic link switch (deploy.md)
 ```
 
-- **Each version has its own environment** (`/opt/pipx/venvs/nodus-0-2-0a5`) and command
-  (`nodus-0.2.0a5`). Running work keeps the version that started it.
+- **Each version has its own environment** (`/opt/pipx/venvs/nodus-0-2-0`) and command
+  (`nodus-0.2.0`). Running work keeps the version that started it.
 - **The lock** (from 0.2.0a3, a file on the release page, one per Python version) fixes nodus and
   every dependency to one wheel and its SHA-256 hash. A wrong hash installs nothing.
   [deploy.md](deploy.md#the-lock-files) says how to check that the lock itself is genuine.
@@ -281,7 +281,7 @@ In short:
    - `nodus ls -a`: your history is still there.
 
 A nodus that finds a store written by a **newer** schema refuses to use it, and changes nothing.
-It names the version that wrote it. It never guesses. Every 0.2 alpha so far uses store schema 1.
+It names the version that wrote it. It never guesses. Every 0.2 version so far uses store schema 1.
 
 ## Rolling back
 
@@ -338,6 +338,5 @@ store are both kept.
 The release check (`tools/check_dist.py --legacy-wheel`) runs these three paths against a
 disposable legacy installation and data directory.
 
-**Once a stable 0.2 is on PyPI** (phase 4), `pip install -U nodus` in an environment that relies
-on 0.1.x will replace it. An exact pre-release pin (phase 3) or `pip install -U --pre nodus` does
-so already. Pin `nodus==0.1.1` there beforehand.
+**Since 0.2.0 is on PyPI as a final release**, `pip install -U nodus` in an environment that relies
+on 0.1.x replaces it. Pin `nodus==0.1.1` there if its scripts must keep working.

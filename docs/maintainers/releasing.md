@@ -115,7 +115,8 @@ checks and installs the candidate, then stops.
 
 - [ ] Review the draft: title, notes (taken from the changelog, plus the SHA-256 of every file),
       the attached wheel, sdist, `SHA256SUMS`, the five `pylock.*.toml` and `PYLOCK-SHA256SUMS`,
-      and the "pre-release" flag (set automatically for a/b/rc).
+      and the "pre-release" flag (set automatically for a/b/rc; a final release has none, and is
+      published with `--latest`).
 - [ ] `gh attestation verify <one lock> --repo manuelblancovalentin/nodus` passes.
 - [ ] Check `CITATION.cff` on the tagged commit (authors, title, version). Zenodo builds the
       deposit metadata from it.

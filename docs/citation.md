@@ -23,6 +23,7 @@ all versions. Cite the version you used.
 
 | Version | Status |
 |---|---|
+| 0.2.0 | first stable release of the rewrite: the 0.2.0a5 code, with the version, classifiers and install instructions of a final release; released 2026-12-11 ([PyPI](https://pypi.org/project/nodus/0.2.0/), [release](https://github.com/manuelblancovalentin/nodus/releases/tag/v0.2.0)) |
 | 0.2.0a5 | fourth public alpha: resource limits for a job's whole tree, blind-by-default projects, progress and named checks in JSON; released 2026-12-11 ([PyPI](https://pypi.org/project/nodus/0.2.0a5/), [release](https://github.com/manuelblancovalentin/nodus/releases/tag/v0.2.0a5)) |
 | 0.2.0a4 | third public alpha: confidentiality modes, cheaper observation, panel layout and sorting; released 2026-12-11 ([PyPI](https://pypi.org/project/nodus/0.2.0a4/), [release](https://github.com/manuelblancovalentin/nodus/releases/tag/v0.2.0a4)) |
 | 0.2.0a3 | deployment and correctness fixes, released 2026-12-11 ([PyPI](https://pypi.org/project/nodus/0.2.0a3/), [release](https://github.com/manuelblancovalentin/nodus/releases/tag/v0.2.0a3)) |

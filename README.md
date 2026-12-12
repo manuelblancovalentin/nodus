@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/nodus/0.2.0a5/"><img src="https://img.shields.io/badge/PyPI-0.2.0a5%20%28alpha%29-blue" alt="PyPI 0.2.0a5 (alpha)"/></a>
+  <a href="https://pypi.org/project/nodus/"><img src="https://img.shields.io/pypi/v/nodus" alt="PyPI"/></a>
   <a href="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml"><img src="https://github.com/manuelblancovalentin/nodus/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"/>
@@ -36,7 +36,7 @@ and keeps a durable record you can query at any later moment:
   **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
   *flow*.
 
-> **Status: alpha (0.2.0a5), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: first stable release (0.2.0), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 **Contents:** [Install](#install) · [Quick start](#quick-start) · [The monitor panel](#the-monitor-panel) ·
@@ -52,22 +52,23 @@ and keeps a durable record you can query at any later moment:
 Linux, Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
 
 ```bash
-pipx install "nodus==0.2.0a5"      # the nodus command, in its own environment (recommended)
-uv tool install "nodus==0.2.0a5"   # the same, with uv
-pip install "nodus==0.2.0a5"       # to `import nodus` from a project's virtual environment
-nodus --version                    # nodus 0.2.0a5
+pipx install "nodus==0.2.0"      # the nodus command, in its own environment (recommended)
+uv tool install "nodus==0.2.0"   # the same, with uv
+pip install "nodus==0.2.0"       # to `import nodus` from a project's virtual environment
+nodus --version                    # nodus 0.2.0
 nodus doctor                       # isolation tier, linger, store
 ```
 
-> **Always name the version.** 0.2.0a5 is a pre-release, so an unpinned `pip install nodus` (or
-> `pipx`/`uv tool install nodus`) selects **0.1.1, the legacy code** this rewrite replaces (see
+> **0.2.0 replaces the unrelated legacy 0.1.x** that `pip install nodus` used to give. A plain
+> `pip install nodus` (or `pipx`/`uv tool install nodus`) now installs this version too; naming it,
+> as above, keeps an install reproducible. An environment whose scripts still use the legacy
+> 0.1.x must pin `nodus==0.1.1` (see
 > [legacy 0.1.x](https://github.com/manuelblancovalentin/nodus/blob/main/docs/install.md#legacy-nodus-01x)).
-> An exact `==` pin needs no `--pre` flag.
 
 To try unreleased work instead, install a commit from `main` by its full hash:
 `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"`.
 
-**For every user of a machine:** `sudo pipx install --global "nodus==0.2.0a5"` (pipx 1.5 or
+**For every user of a machine:** `sudo pipx install --global "nodus==0.2.0"` (pipx 1.5 or
 newer). Users share the read-only install, and each keeps a private store. Managed servers can
 install versions side by side, with every dependency locked by hash, and switch the default
 deliberately ([docs/deploy.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/deploy.md)).
@@ -658,7 +659,7 @@ lazily loaded.
 - Contributing: [CONTRIBUTING.md](https://github.com/manuelblancovalentin/nodus/blob/main/CONTRIBUTING.md) and the [Code of Conduct](https://github.com/manuelblancovalentin/nodus/blob/main/CODE_OF_CONDUCT.md).
 - Security reports: [SECURITY.md](https://github.com/manuelblancovalentin/nodus/blob/main/SECURITY.md).
 - Citing nodus: [CITATION.cff](https://github.com/manuelblancovalentin/nodus/blob/main/CITATION.cff), or the
-  Zenodo DOI [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) (all versions; 0.2.0a5 is
+  Zenodo DOI [10.5281/zenodo.25075852](https://doi.org/10.5281/zenodo.25075852) (all versions; 0.2.0 is
   [10.5281/zenodo.25104798](https://doi.org/10.5281/zenodo.25104798)).
 
 ## License

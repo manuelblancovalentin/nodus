@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| The newest 0.2 pre-release (currently 0.2.0a5) | yes: fixes go into the next release |
-| Older 0.2 pre-releases | no: upgrade to the newest |
+| The newest 0.2 release (currently 0.2.0) | yes: fixes go into the next release |
+| 0.2 pre-releases (0.2.0a2 to 0.2.0a5) | no: upgrade to 0.2.0 |
 | Legacy 0.1.x | no: an unrelated earlier program, no longer maintained |
 
 ## Reporting a vulnerability

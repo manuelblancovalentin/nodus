@@ -12,8 +12,8 @@ gives you its facts, and the documentation pages to link from it.
   daemon. Every job supervised, accounted for and remembered.
 - **For:** researchers and engineers who run long jobs (sweeps, training, simulations, EDA flows)
   on a Linux machine they share but don't administer.
-- **Status:** alpha. 0.2.0a5 is the fourth public alpha of a complete rewrite (after 0.2.0a2,
-  0.2.0a3 and 0.2.0a4). It is not
+- **Status:** 0.2.0 is the first stable release of a complete rewrite (it follows four public
+  alphas, 0.2.0a2 to 0.2.0a5). It is not
   compatible with the legacy 0.1.x package of the same name.
 - **Licence:** MIT.
 - **Platforms:** Linux only, with Python 3.10–3.14.
@@ -30,9 +30,9 @@ covered by tests. **Don't present the following as available:**
 ## How to get the content: a versioned bundle
 
 ```bash
-git clone --depth 1 --branch v0.2.0a5 https://github.com/manuelblancovalentin/nodus
+git clone --depth 1 --branch v0.2.0 https://github.com/manuelblancovalentin/nodus
 cd nodus
-python3 tools/export_docs.py --out /path/to/site/_nodus_docs/0.2.0a5 --base /nodus/docs/0.2.0a5
+python3 tools/export_docs.py --out /path/to/site/_nodus_docs/0.2.0 --base /nodus/docs/0.2.0
 ```
 
 It needs only Python 3.10+ and nothing installed. The bundle has:

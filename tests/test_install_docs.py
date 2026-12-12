@@ -14,7 +14,7 @@ def test_readme_installs_the_pinned_release_not_the_legacy_pypi_package():
     text = open(os.path.join(ROOT, "README.md")).read()
     install = text.split("## Install", 1)[1].split("\n## ", 1)[0]
     commands = [ln.split("#")[0].strip() for ln in re.findall(r"```bash\n(.*?)```", install, re.S)[0].splitlines()]
-    assert "pip install nodus" not in commands and "pipx install nodus" not in commands
+    assert "pip install nodus" not in commands and "pipx install nodus" not in commands  # the block names the version
     for tool in ("pipx install", "uv tool install", "pip install"):
         assert f'{tool} "nodus=={_version()}"' in commands
     assert "0.1.1" in install  # the warning names the legacy version

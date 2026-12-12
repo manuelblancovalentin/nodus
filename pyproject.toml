@@ -14,7 +14,7 @@ authors = [{ name = "Manuel Blanco Valentin" }]
 keywords = ["jobs", "queue", "scheduler", "process", "monitor", "provenance", "systemd", "cgroups", "hpc",
             "research", "tui"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
