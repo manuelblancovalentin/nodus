@@ -205,6 +205,12 @@ def tick(store, max_rounds: int = 1000) -> dict:
                 break
             store.refresh_active()  # flows and anything that moved meanwhile
         _cleanup_flow_envs(store)
+        try:
+            from . import archiving
+
+            archiving.apply(store)  # at most once an hour; a cheap file read otherwise
+        except Exception:  # noqa: BLE001 - tidying never blocks admission
+            pass
     return {"launched": launched, "ruled_out": ruled_out}
 
 

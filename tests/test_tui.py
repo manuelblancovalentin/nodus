@@ -396,3 +396,124 @@ def test_panel_splitters_drag_and_keys(home):
         return True
 
     assert drive(st, steps)
+
+
+def test_log_keeps_its_horizontal_scroll_while_lines_arrive(store):
+    """Scrolled right to read long lines, the log stays there as the job writes more."""
+    jid = api_submit_long_lines(store)
+
+    async def steps(app, pilot):
+        log = app.query_one("#logview")
+        for _ in range(20):
+            await pilot.pause(0.25)
+            if len(log.lines) >= 5:
+                break
+        log.scroll_to(x=100, animate=False)
+        seen = []
+        for _ in range(8):
+            await pilot.pause(0.25)
+            seen.append((round(log.scroll_x), len(log.lines)))
+        return seen
+
+    seen = drive(store, steps)
+    assert seen[-1][1] > seen[0][1]  # lines kept arriving
+    assert all(x == 100 for x, _ in seen), seen
+    api.cancel([jid], store)
+
+
+def api_submit_long_lines(store):
+    from nodus.jobspec import submit_command
+
+    return submit_command(store, ["python3", "-u", "-c",
+                                  "import time\nfor i in range(100):\n    print(str(i % 10) * 300, flush=True)\n"
+                                  "    time.sleep(0.1)"], tier="detached", project="hs")
+
+
+def test_long_names_keep_both_ends_and_scroll_on_the_current_row(store):
+    from nodus.jobspec import submit_command
+    from nodus.tui import fit_middle, marquee
+    from rich.text import Text
+
+    assert fit_middle(Text("abcdefghijklmnopqrstuvwxyz"), 10).plain == "abcdef…xyz"
+    assert fit_middle(Text("short"), 10).plain == "short"
+    assert marquee(Text("abcdef"), 4, 0).plain == "abcd"
+    assert marquee(Text("abcdef"), 4, 3).plain == "def "
+
+    long = "a-very-long-experiment-name-for-the-sweep-run-07"
+    jid = submit_command(store, ["sleep", "30"], tier="detached", project="mq", name=long)
+
+    async def steps(app, pilot):
+        t = app.query_one("#jobs")
+        key = f"j:{jid}"
+        row = app.row_keys.index(key)
+        t.move_cursor(row=row, animate=False)
+        first = t.get_cell(key, "name").plain
+        await pilot.pause(0.25 * 12)
+        later = t.get_cell(key, "name").plain
+        return first, later
+
+    first, later = drive(store, steps)
+    assert "…" in first and first.rstrip().endswith("run-07")
+    assert later != first and "…" not in later  # it scrolls through the full name
+    api.cancel([jid], store)
+
+
+def test_log_text_can_be_selected_and_references_copied(store):
+    from nodus.jobspec import submit_command
+
+    jid = submit_command(store, ["sh", "-c", "echo first-line; echo second-line; sleep 30"], tier="detached",
+                         project="sel", name="sel")
+
+    async def steps(app, pilot):
+        t = app.query_one("#jobs")
+        t.move_cursor(row=app.row_keys.index(f"j:{jid}"), animate=False)
+        log = app.query_one("#logview")
+        for _ in range(20):
+            await pilot.pause(0.25)
+            if len(log.lines) >= 2:
+                break
+        await pilot.mouse_down(log, offset=(0, 0))
+        await pilot.hover(log, offset=(30, 1))
+        await pilot.mouse_up(log, offset=(30, 1))
+        await pilot.pause(0.2)
+        selected = app.screen.get_selected_text()
+        copied = []
+        app.copy_to_clipboard = copied.append
+        await pilot.press("c")
+        return selected, copied
+
+    selected, copied = drive(store, steps)
+    assert "first-line" in selected and "second-line" in selected
+    assert copied == ["@sel/sel"]
+    api.cancel([jid], store)
+
+
+def test_stats_and_stores_views(store):
+    from nodus.jobspec import submit_command
+
+    for cmd in (["true"], ["false"]):
+        submit_command(store, cmd, tier="detached", project="views")
+    assert wait_for(lambda: all(r["state"] in S.TERMINAL for r in store.db.execute("SELECT state FROM jobs")), 20)
+
+    async def steps(app, pilot):
+        seen = {}
+        await pilot.press("2")
+        await pilot.pause(1.5)  # the jobs table keeps refreshing underneath
+        seen["stats"] = (type(app.screen).__name__, str(app.screen.query_one("#view_body").render()))
+        await pilot.press("m")
+        seen["metric"] = app.screen.metric
+        await pilot.press("g")
+        seen["group"] = app.screen.group
+        await pilot.press("3")
+        await pilot.pause(0.2)
+        seen["stores"] = (type(app.screen).__name__, str(app.screen.query_one("#view_body").render()))
+        await pilot.press("1")
+        await pilot.pause(0.5)
+        seen["back"] = type(app.screen).__name__
+        return seen
+
+    seen = drive(store, steps)
+    assert seen["stats"][0] == "StatsView" and "views" in seen["stats"][1] and "50%" in seen["stats"][1]
+    assert seen["metric"] == "wall" and seen["group"] == "tag"
+    assert seen["stores"][0] == "StoresView" and "views" in seen["stores"][1] and "2 jobs" in seen["stores"][1]
+    assert seen["back"] not in ("StatsView", "StoresView")

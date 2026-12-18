@@ -15,19 +15,18 @@ graphs, and report job failures honestly.
 
 ## Install
 
-For every project on this machine (Claude Code):
+The skills are installed with the package. From 0.3.0:
 
 ```bash
-mkdir -p ~/.claude/skills && cp -r skills/nodus-* ~/.claude/skills/
+nodus agents install                    # Claude Code, every project: ~/.claude/skills
+nodus agents install --project-dir .    # one project: ./.claude/skills
+nodus agents install --dir PATH         # any agent that reads SKILL.md folders
+nodus agents snippet >> AGENTS.md       # the rules, for agents that read AGENTS.md or CLAUDE.md
 ```
 
-From 0.2.0a3 the skills are also installed with the package, so no checkout is needed:
-
-```bash
-mkdir -p ~/.claude/skills && cp -r "$(nodus paths skills)"/nodus-* ~/.claude/skills/
-```
-
-Or for a single project, copy them into that project's `.claude/skills/` instead.
+With an older nodus, copy them by hand:
+`mkdir -p ~/.claude/skills && cp -r "$(nodus paths skills)"/nodus-* ~/.claude/skills/`.
+See [docs/agents.md](../docs/agents.md).
 
 ## Tests
 

@@ -157,6 +157,20 @@ nodus between ticks, so a missed deadline is caught up at the next one, never sk
 whose condition uses `delay`, `check`, `exists` or `cancelled` are written with job schema 3, which
 0.2.0 holds.
 
+**The panel's views and recap.** Stats and Stores are full screens pushed over the jobs view
+(`InfoView`), so the jobs table and its timers keep running underneath; they read only the index
+(`histograms.py`, `stores.py`). The recap's "last looked" time is per store and per user, in the
+list of stores; the panel moves it when it opens and closes, `nodus recap` when it runs (not with
+`--keep`), read-only mode never. The log is a `RichLog` subclass that implements `get_selection`
+and maps the mouse to text (`apply_offsets`), which `RichLog` does not.
+
+**Archiving.** `archived` is an event, so the index flag is rebuildable. The automatic policy is
+`<store>/archive.json` (`after`: seconds per kind of end, `last_run`, `history`); with no file the
+default applies. `tick` calls `archiving.apply` last, which returns at once unless an hour has
+passed since `last_run`, then archives top-level jobs and flows ended long enough ago under the
+store lock, with `auto: true` on the event. Read-only processes never apply it. The list of stores
+(`nodus stores`) is a per-user file outside every store, written only by the command line.
+
 **Evidence.** `check(J, NAME)` reads J's progress summary (the same one `show` uses) for the
 latest result of that named check; a job that ended without recording it is False, so nothing
 waits forever. `exists(PATH)` stats an absolute path (resolved at submit, `~` expanded) and is

@@ -67,8 +67,8 @@ ruff check src tests
 - If the panel or CLI output changes visibly, regenerate the README demos:
   `pip install -e '.[demo]'` then `python docs/demo/record.py` (needs ffmpeg). Look at the frames
   before committing.
-- Add a `CHANGELOG.md` entry under the unreleased version, and update the `README.md` and
-  `docs/design.md` sections the change touches. For CLI changes, also update `man/nodus.1`,
+- Add a `CHANGELOG.md` entry under the unreleased version, and update the `docs/guide.md` (the
+  feature reference; `README.md` is a short summary) and `docs/design.md` sections the change touches. For CLI changes, also update `man/nodus.1`,
   `docs/tldr/nodus.md` and the agent skills in `skills/`.
 - Commit messages: a short imperative subject, then a body saying what changed and why.
 - **No AI attribution of any kind:** no `Co-Authored-By` trailers, no "Generated with" lines, in

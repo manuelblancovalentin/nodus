@@ -67,7 +67,7 @@ def test_site_bundle_is_complete_and_its_links_resolve(tmp_path):
             else:
                 assert target.startswith(("https://", "http://", "#", "mailto:")), (p["slug"], target)
     # every user-facing docs page is in the site (maintainer and site notes are not)
-    exported = {s for _, _, srcs in ex.PAGES for s in srcs if "#" not in s}
+    exported = {s.split("#")[0] for _, _, srcs in ex.PAGES for s in srcs}  # whole, or section by section
     for f in os.listdir(os.path.join(ROOT, "docs")):
         if f.endswith(".md"):
             assert f"docs/{f}" in exported, f

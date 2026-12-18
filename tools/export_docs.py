@@ -3,7 +3,7 @@
 
     python tools/export_docs.py --out DIR [--base /nodus/docs/VERSION] [--ref vVERSION]
 
-The repository is the only source. Pages come from docs/*.md, from README sections (taken by
+The repository is the only source. Pages come from docs/*.md, from sections of docs/guide.md (taken by
 heading, so nothing is copied by hand), and from the generated references. The bundle has:
 
     DIR/pages/<slug>.md    front matter (title, nav_order, permalink, version, source) + body
@@ -30,26 +30,27 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = "https://github.com/manuelblancovalentin/nodus"
 RAW = "https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/"
 
-# (slug, title, sources). A source is a repository file, or "README.md#Heading" for one section.
+# (slug, title, sources). A source is a repository file, or "docs/guide.md#Heading" for one section.
 PAGES = [
     ("overview", "Overview", ["docs/overview.md"]),
     ("install", "Install, upgrade, roll back", ["docs/install.md"]),
     ("deploy", "Managed multi-user servers", ["docs/deploy.md"]),
     ("quickstart", "Quick start", ["docs/quickstart.md"]),
-    ("dashboard", "The monitor panel", ["README.md#The monitor panel"]),
-    ("jobs", "Jobs, names and dependencies", ["README.md#Referring to jobs", "README.md#Conditions: jobs that start on logic",
-                                               "README.md#Flows: a whole graph as one job"]),
-    ("scheduling", "Scheduling and resources", ["README.md#Slots and priorities",
-                                                "README.md#Resources: GPUs, licences, boards, and time windows"]),
-    ("progress", "Progress and milestones", ["README.md#Progress and milestones"]),
+    ("dashboard", "The monitor panel", ["docs/guide.md#The monitor panel"]),
+    ("jobs", "Jobs, names and dependencies", ["docs/guide.md#Referring to jobs", "docs/guide.md#Conditions: jobs that start on logic",
+                                               "docs/guide.md#Flows: a whole graph as one job"]),
+    ("scheduling", "Scheduling and resources", ["docs/guide.md#Slots and priorities",
+                                                "docs/guide.md#Resources: GPUs, licences, boards, and time windows"]),
+    ("progress", "Progress and milestones", ["docs/guide.md#Progress and milestones"]),
     ("states", "States, failures, recovery and reruns", ["docs/states.md"]),
-    ("accounting", "Reruns and accounting", ["README.md#Reruns and accounting"]),
+    ("accounting", "Reruns and accounting", ["docs/guide.md#Reruns and accounting"]),
     ("observation", "Observing processes nodus did not start", ["docs/observation.md"]),
     ("notifications", "Local notifications", ["docs/notifications.md"]),
     ("confidentiality", "Confidentiality: what each mode hides, from whom", ["docs/confidentiality.md"]),
-    ("monitoring", "Read-only and blinded monitoring", ["README.md#Read-only and blinded monitoring"]),
-    ("how-it-works", "How it works", ["README.md#How it works (short version)"]),
-    ("python", "Python API guide", ["README.md#Python API"]),
+    ("monitoring", "Read-only and blinded monitoring", ["docs/guide.md#Read-only and blinded monitoring"]),
+    ("how-it-works", "How it works", ["docs/guide.md#How it works (short version)"]),
+    ("python", "Python API guide", ["docs/guide.md#Python API"]),
+    ("agents", "Using nodus with AI agents", ["docs/agents.md"]),
     ("cli-reference", "CLI reference", ["docs/reference/cli.md"]),
     ("python-reference", "Python API reference", ["docs/reference/python.md"]),
     ("examples", "Synthetic examples", ["docs/examples.md"]),
@@ -69,8 +70,8 @@ def gh_anchor(heading: str) -> str:
     return a.replace(" ", "-")
 
 
-def readme_sections() -> dict[str, str]:
-    text = open(os.path.join(ROOT, "README.md")).read()
+def sections(path: str = "docs/guide.md") -> dict[str, str]:
+    text = open(os.path.join(ROOT, path)).read()
     heads = list(re.finditer(r"^## (.+)$", text, re.M))
     return {m.group(1): text[m.start():heads[i + 1].start() if i + 1 < len(heads) else len(text)].strip()
             for i, m in enumerate(heads)}
@@ -81,7 +82,7 @@ def load(source: str, single: bool) -> tuple[str, str]:
     page's only source (the page title replaces it)."""
     if "#" in source:
         path, heading = source.split("#", 1)
-        body = readme_sections()[heading]
+        body = sections(path)[heading]
         if single:
             body = body.split("\n", 1)[1].strip()
         return body, path
@@ -99,11 +100,14 @@ def build(out: str, base: str, ref: str) -> dict:
 
     base = base.rstrip("/")
     file_page = {}  # repository file -> slug (for files that are whole pages)
-    anchor_page = {}  # README anchor -> slug
+    anchor_page = {}  # anchor in a file split into pages (the guide) -> slug
+    sectioned: set[str] = set()
     for slug, _, sources in PAGES:
         for s in sources:
             if "#" in s:
-                sec = readme_sections()[s.split("#", 1)[1]]
+                path, heading = s.split("#", 1)
+                sectioned.add(path)
+                sec = sections(path)[heading]
                 for h in re.findall(r"^#{2,4} (.+)$", sec, re.M):
                     anchor_page.setdefault(gh_anchor(h), slug)
             else:
@@ -127,12 +131,14 @@ def build(out: str, base: str, ref: str) -> dict:
                 path, anchor = m2.group(1), m2.group(2)
                 if path is None and anchor in anchor_page:
                     return f"{text}({base}/{anchor_page[anchor]}/#{anchor})"
+                if path and os.path.normpath(path) in sectioned and anchor in anchor_page:
+                    return f"{text}({base}/{anchor_page[anchor]}/#{anchor})"
                 if path and os.path.normpath(path) in file_page:
                     return f"{text}({base}/{file_page[os.path.normpath(path)]}/" + (f"#{anchor})" if anchor else ")")
                 if path:
                     return f"{text}({REPO}/blob/{ref}/{path}" + (f"#{anchor})" if anchor else ")")
                 return m.group(0)
-            if target.startswith("#") and src == "README.md":  # a README anchor may now be on another page
+            if target.startswith("#") and src in sectioned:  # an anchor of a split file may be on another page
                 anchor = target[1:]
                 if anchor in anchor_page and anchor_page[anchor] != here:
                     return f"{text}({base}/{anchor_page[anchor]}/#{anchor})"
@@ -141,6 +147,8 @@ def build(out: str, base: str, ref: str) -> dict:
                 return m.group(0)
             path, _, anchor = target.partition("#")
             full = os.path.normpath(os.path.join(os.path.dirname(src), path))
+            if full in sectioned and anchor in anchor_page:
+                return f"{text}({base}/{anchor_page[anchor]}/#{anchor})"
             if full in file_page:
                 return f"{text}({base}/{file_page[full]}/" + (f"#{anchor})" if anchor else ")")
             if full.startswith("docs/imgs/"):

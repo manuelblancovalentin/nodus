@@ -45,7 +45,7 @@ processes you did not start.
 - **No new runtime dependencies** without discussion. The job supervisor (`src/nodus/_shim.py`)
   must stay standard-library only.
 - **Docs, in the same change:**
-  - for behaviour: `CHANGELOG.md` (under the unreleased version), `README.md` and `docs/design.md`;
+  - for behaviour: `CHANGELOG.md` (under the unreleased version), `docs/guide.md` (and `README.md` when the summary changes) and `docs/design.md`;
   - for CLI changes, also `man/nodus.1`, `docs/tldr/nodus.md`, `docs/reference/cli.md`
     (regenerate with `python tools/gen_reference.py`) and the agent skills in `skills/`.
 - **Compatibility:** follow [docs/compatibility.md](docs/compatibility.md). Changes to the store

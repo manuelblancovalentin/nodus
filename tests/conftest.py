@@ -16,6 +16,12 @@ HAS_SYSTEMD = L.systemd_available()
 TIERS = ["detached"] + (["systemd"] if HAS_SYSTEMD else [])
 
 
+@pytest.fixture(autouse=True)
+def _private_store_list(tmp_path, monkeypatch):
+    """Never record test stores in the user's own list of stores."""
+    monkeypatch.setenv("NODUS_STORES_FILE", str(tmp_path / "nodus-stores.json"))
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     h = tmp_path / "store"

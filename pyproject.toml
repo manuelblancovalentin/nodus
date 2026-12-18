@@ -35,7 +35,7 @@ classifiers = [
 # The CLI, the Python API and the supervisor need only the stdlib; Textual is for the panel, which
 # every install includes. Only tui.py imports it.
 dependencies = [
-    "textual>=0.80",
+    "textual>=0.86",  # older versions scroll the log back to column 0 on every new line
     "tomli>=1.1; python_version < '3.11'",
 ]
 

@@ -23,14 +23,16 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from rich.segment import Segment
 from rich.text import Text
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual import events
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
+from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, RichLog, Static, TabbedContent, TabPane
 
@@ -67,6 +69,26 @@ def state_text(state: str, resolved: bool = False) -> Text:
 
 
 PROG_W = 34
+MARQUEE_STEP = 0.25  # seconds per character when a long name scrolls
+MARQUEE_PAUSE = 6  # steps resting on the start before it scrolls
+
+
+def fit_middle(t: Text, width: int) -> Text:
+    """*t* cut to *width* cells by dropping its middle: the start (tree lines, first words) and the
+    end, where names usually differ (run-03, seed=7), stay visible."""
+    if width is None or len(t.plain) <= width or width < 5:
+        return t
+    head = (width - 1) * 2 // 3
+    tail = width - 1 - head
+    return t[:head] + Text("…", style="dim") + t[len(t.plain) - tail:]
+
+
+def marquee(t: Text, width: int, offset: int) -> Text:
+    """A *width*-cell window on *t* that has moved *offset* cells along it, wrapping around."""
+    loop = t + Text("   ·   ", style="dim") + t
+    period = len(t.plain) + 7
+    off = offset % period
+    return loop[off:off + width]
 
 
 def bar_text(frac, width: int, state: str, now: float | None = None) -> Text:
@@ -141,6 +163,43 @@ class Node:
 
 
 # --------------------------------------------------------------------------- splitters
+
+
+class LogView(RichLog):
+    """The job's log, with mouse selection of text (Textual 2.0 and later): drag to select, Ctrl+C
+    copies. RichLog cannot be selected from by itself."""
+
+    ALLOW_SELECT = True
+
+    def get_selection(self, selection):
+        return selection.extract("\n".join(s.text for s in self.lines)), "\n"
+
+    def selection_updated(self, selection) -> None:
+        self._line_cache.clear()
+        self.refresh()
+
+    def _render_line(self, y: int, scroll_x: int, width: int) -> Strip:
+        if y >= len(self.lines):
+            return Strip.blank(width, self.rich_style)
+        sel = getattr(self, "text_selection", None)
+        key = (y + self._start_line, scroll_x, width, self._widest_line_width)
+        if sel is None and key in self._line_cache:
+            return self._line_cache[key]
+        strip = self.lines[y]
+        span = sel.get_span(y) if sel is not None else None
+        if span is not None:
+            n = strip.cell_length
+            start, end = span[0], (n if span[1] == -1 else min(span[1], n))
+            if start < end:
+                before, mid, after = strip.divide([start, end, n])
+                style = self.screen.get_component_rich_style("screen--selection")
+                strip = Strip.join([before, Strip(Segment.apply_style(mid, post_style=style)), after])
+        line = strip.crop_extend(scroll_x, scroll_x + width, self.rich_style)
+        if hasattr(line, "apply_offsets"):  # lets the mouse map to text (Textual 2.0+)
+            line = line.apply_offsets(scroll_x, y)
+        if sel is None:
+            self._line_cache[key] = line
+        return line
 
 
 class Splitter(Widget):
@@ -235,6 +294,188 @@ class Confirm(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class Recap(ModalScreen[None]):
+    """While you were away: what ended since the panel was last open, and what is running.
+    Any key closes it."""
+
+    SHOWN = 8
+    DEFAULT_CSS = """
+    Recap { align: center middle; }
+    #recap { width: 90%; max-width: 120; height: auto; border: thick $primary; background: $surface; padding: 1 2; }
+    #recap_title { width: 100%; text-align: center; text-style: bold; padding-bottom: 1; }
+    #recap_cols { height: auto; }
+    .recap_col { width: 1fr; height: auto; padding: 0 1; }
+    .recap_col.ok { border-left: tall $success; }
+    .recap_col.bad { border-left: tall $error; }
+    .recap_col.run { border-left: tall $primary; }
+    #recap_hint { width: 100%; text-align: center; color: $text-muted; padding-top: 1; }
+    """
+
+    def __init__(self, s: dict, since_text: str):
+        super().__init__()
+        self.s = s
+        self.since_text = since_text
+
+    def _column(self, title: str, style: str, items: list) -> Text:
+        t = Text(f"{title} ({len(items)})\n", style=f"bold {style}")
+        for it in items[:self.SHOWN]:
+            name = fit_middle(Text(it["label"]), 34)
+            t.append_text(name)
+            if it["state"] not in (S.SUCCEEDED, S.RUNNING):
+                t.append(f"  {it['state']}", style="dim")
+            t.append("\n")
+        if len(items) > self.SHOWN:
+            t.append(f"…and {len(items) - self.SHOWN} more\n", style="dim italic")
+        if not items:
+            t.append("none\n", style="dim")
+        return t
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="recap"):
+            yield Label(f"While you were away (since {self.since_text})", id="recap_title")
+            with Horizontal(id="recap_cols"):
+                yield Static(self._column("✅ Completed", "green", self.s["succeeded"]), classes="recap_col ok")
+                yield Static(self._column("❌ Failed or stopped", "red", self.s["failed"]), classes="recap_col bad")
+                yield Static(self._column("🔵 Running", "blue", self.s["running"]), classes="recap_col run")
+            yield Label("any key closes  ·  nodus recap prints this", id="recap_hint")
+
+    def on_key(self, event: events.Key) -> None:
+        event.stop()
+        self.dismiss(None)
+
+    def on_click(self, event: events.Click) -> None:
+        self.dismiss(None)
+
+
+# --------------------------------------------------------------------------- views: stats, stores
+
+VIEWS = (("1", "Jobs"), ("2", "Stats"), ("3", "Stores"))
+
+
+def view_strip(current: str) -> Text:
+    t = Text()
+    for key, name in VIEWS:
+        style = "bold reverse" if name == current else "dim"
+        t.append(f" {key} {name} ", style=style)
+        t.append(" ")
+    return t
+
+
+class InfoView(Screen):
+    """A full-screen view beside the jobs table: 1 returns to it, 2 and 3 switch views."""
+
+    NAME = ""
+    EVERY = 5.0
+    BINDINGS = [Binding("1,escape", "app.view('Jobs')", "Jobs"), Binding("2", "app.view('Stats')", "Stats"),
+                Binding("3", "app.view('Stores')", "Stores"), Binding("q", "app.quit", "Quit")]
+    DEFAULT_CSS = """
+    InfoView #view_strip { height: 1; padding: 0 1; }
+    InfoView #view_hint { height: 1; padding: 0 1; color: $text-muted; }
+    InfoView #view_body { padding: 1 2; }
+    """
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(view_strip(self.NAME), id="view_strip")
+        yield Static(self.hint(), id="view_hint")
+        with VerticalScroll():
+            yield Static("", id="view_body")
+        yield Footer()
+
+    def hint(self) -> str:
+        return ""
+
+    def on_mount(self) -> None:
+        self.redraw()
+        self.set_interval(self.EVERY, self.redraw)
+
+    def redraw(self) -> None:
+        try:
+            body = self.body()
+        except Exception as e:  # noqa: BLE001 - a view never takes the panel down
+            body = Text(f"could not read: {e}", style="red")
+        self.query_one("#view_hint", Static).update(self.hint())
+        self.query_one("#view_body", Static).update(body)
+
+    def body(self) -> Text:
+        return Text("")
+
+
+class StatsView(InfoView):
+    """Histograms of finished jobs: m changes the metric, g the grouping."""
+
+    NAME = "Stats"
+    EVERY = 10.0
+    BINDINGS = InfoView.BINDINGS + [Binding("m", "next_metric", "Metric"), Binding("g", "next_group", "Group by")]
+    GROUPS = ("project", "tag", "name", "day", "all")
+
+    def __init__(self, store, project: str | None = None):
+        super().__init__()
+        from . import histograms as HG
+
+        self.store, self.project = store, project
+        self.metrics = list(HG.METRICS)
+        self.metric, self.group = "outcome", "project"
+
+    def hint(self) -> str:
+        return (f"m: metric ({self.metric})  ·  g: group by ({self.group})  ·  "
+                "the same as: nodus stats --hist " + f"{self.metric} --by {self.group}")
+
+    def body(self) -> Text:
+        from . import histograms as HG
+
+        rep = HG.report(self.store, self.metric, by=self.group, project=self.project)
+        return Text.from_ansi(HG.render(rep, color=True))
+
+    def action_next_metric(self) -> None:
+        self.metric = self.metrics[(self.metrics.index(self.metric) + 1) % len(self.metrics)]
+        self.redraw()
+
+    def action_next_group(self) -> None:
+        self.group = self.GROUPS[(self.GROUPS.index(self.group) + 1) % len(self.GROUPS)]
+        self.redraw()
+
+
+class StoresView(InfoView):
+    """The stores used from the command line, the panel's first, with their projects."""
+
+    NAME = "Stores"
+    EVERY = 15.0
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+
+    def hint(self) -> str:
+        return "the stores you have used (nodus stores --projects); open another with: nodus --home PATH"
+
+    def body(self) -> Text:
+        from . import stores as R
+
+        known = R.known()
+        known.setdefault(self.store.home, {})
+        t = Text()
+        for path in sorted(known, key=lambda p: (p != self.store.home, -(known[p].get("last") or 0))):
+            info = R.describe(path)
+            here = path == self.store.home
+            t.append(("▶ " if here else "  ") + tilde(path), style="bold" if here else "")
+            if not info["exists"]:
+                t.append("  (gone)\n", style="dim")
+                continue
+            if "error" in info:
+                t.append(f"  ({info['error']})\n", style="red")
+                continue
+            active = sum(info["states"].get(s, 0) for s in S.ACTIVE)
+            t.append(f"  {info['jobs']} jobs, {active} active", style="dim")
+            last = known[path].get("last")
+            t.append(f", used {cli.fmt_time(last)}\n" if last else "\n", style="dim")
+            for name, p in info["projects"].items():
+                t.append(f"      {name:<28}", style="cyan")
+                t.append(f"{p['jobs']:>7} jobs  {p['active']:>4} active  {p['archived']:>6} archived\n")
+            t.append("\n")
+        return t
+
+
 # --------------------------------------------------------------------------- app
 
 
@@ -278,6 +519,9 @@ class NodusApp(App):
         Binding("f", "toggle_follow", "Follow", show=False),
         Binding("t", "tick", "Tick", show=False),
         Binding("b", "toggle_bell", "Bell on job end", show=False),
+        Binding("c", "copy_ref", "Copy reference", show=False),
+        Binding("2", "view('Stats')", "Stats"),
+        Binding("3", "view('Stores')", "Stores"),
         Binding("right_square_bracket", "priority(1)", "Priority +", show=False),
         Binding("left_square_bracket", "priority(-1)", "Priority -", show=False),
     ]
@@ -290,7 +534,8 @@ class NodusApp(App):
     MIN_TOP, MIN_BOTTOM, MIN_DETAILS, MIN_RIGHT = 5, 5, 20, 24
 
     def __init__(self, store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
-                 max_jobs: int = 2000, read_only: bool = False, no_logs: bool = False, bell: bool = False):
+                 max_jobs: int = 2000, read_only: bool = False, no_logs: bool = False, bell: bool = False,
+                 recap: bool = False):
         super().__init__()
         from . import policy
 
@@ -300,6 +545,7 @@ class NodusApp(App):
         self.project_filter = project
         self.interval = interval
         self.bell_on_end = bell
+        self.show_recap = recap
         self.bell_since = time.time()  # jobs that end after this ring the bell (when it is on)
         self.active_only = active_only
         self.max_jobs = max_jobs
@@ -331,6 +577,9 @@ class NodusApp(App):
         self.sort: tuple[str, bool] | None = None
         self.parents: dict[str, str] = {}
         self.name_width = self.NAME_W
+        self.full_names: dict[str, Text] = {}
+        self.marquee_key: str | None = None
+        self.marquee_off = 0
         self.shown_columns: tuple = ()
         self.top_rows: int | None = None
         self.details_cols: int | None = None
@@ -351,7 +600,7 @@ class NodusApp(App):
                 with TabbedContent(id="tabs", initial="log"):
                     with TabPane("Log", id="log"):
                         yield Static("No job selected.", id="logpath")
-                        yield RichLog(id="logview", highlight=False, markup=False, wrap=False, auto_scroll=True,
+                        yield LogView(id="logview", highlight=False, markup=False, wrap=False, auto_scroll=True,
                                       max_lines=20000)
                     with TabPane("Processes", id="procs"):
                         yield DataTable(id="proctable", cursor_type="row", zebra_stripes=True)
@@ -378,8 +627,11 @@ class NodusApp(App):
         first_active = first(ACTIVE_VIEW) if first_active is None else first_active
         if first_active is not None:
             t.move_cursor(row=first_active, animate=False)
+        if self.show_recap:
+            self._recap()
         self._refresh_timers = [self.set_interval(self.interval, self.refresh_all),
-                                self.set_interval(0.5, self.refresh_log)]
+                                self.set_interval(0.5, self.refresh_log),
+                                self.set_interval(MARQUEE_STEP, self.marquee_step)]
         t.focus()
 
     # ------------------------------------------------------------------ lifecycle
@@ -783,6 +1035,39 @@ class NodusApp(App):
             names = ", ".join(self.store.label(j) for j in ended[:3]) + (f" and {len(ended) - 3} more" if len(ended) > 3 else "")
             self.notify(f"ended: {names}")
 
+    def _recap(self) -> None:
+        """Show what ended since the panel was last open (if it was, and anything did)."""
+        from . import recap as RC
+
+        since = RC.last_seen(self.store.home)
+        RC.mark_seen(self.store.home)
+        if since is None:
+            return
+        s = RC.summary(self.store, since, project=self.project_filter)
+        if RC.worth_showing(s):
+            self.push_screen(Recap(s, cli.fmt_time(since)))
+
+    def action_view(self, name: str) -> None:
+        """Switch between the jobs table (1), the stats (2) and the stores (3)."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        while isinstance(self.screen, InfoView):
+            self.pop_screen()
+        if name == "Stats":
+            self.push_screen(StatsView(self.store, self.project_filter))
+        elif name == "Stores":
+            self.push_screen(StoresView(self.store))
+
+    def action_copy_ref(self) -> None:
+        """Copy the selected job's reference (what other commands accept) to the clipboard."""
+        node = self.nodes.get(self.selected or "")
+        if node is None or node.row is None:
+            self.notify("select a job first", severity="warning")
+            return
+        ref = self._ref(node)
+        self.copy_to_clipboard(ref)
+        self.notify(f"copied {ref}  (to select other text: drag in the log or details; Ctrl+C copies it)")
+
     def action_toggle_bell(self) -> None:
         self.bell_on_end = not self.bell_on_end
         self.bell_since = time.time()
@@ -815,6 +1100,8 @@ class NodusApp(App):
     def update_table(self, rows: list[tuple[str, tuple]]) -> None:
         t = self.query_one("#jobs", DataTable)
         self.setup_columns()
+        self.full_names = {k: cells[2] for k, cells in rows}
+        rows = [(k, cells[:2] + (fit_middle(cells[2], self.name_width),) + cells[3:]) for k, cells in rows]
         keys = [k for k, _ in rows]
         cols = [c[1] for c in self.COLUMNS]
         if keys == self.row_keys:
@@ -826,6 +1113,7 @@ class NodusApp(App):
                 self.row_cells[k] = cells
             return
         sel = self.selected
+        self.marquee_key = None  # every cell is redrawn: the scrolling name starts again
         t.clear()
         for k, cells in rows:
             t.add_row(*cells, key=k)
@@ -835,6 +1123,30 @@ class NodusApp(App):
             t.move_cursor(row=keys.index(sel), animate=False)
         elif keys:
             t.move_cursor(row=min(t.cursor_row, len(keys) - 1), animate=False)
+
+    def marquee_step(self) -> None:
+        """Scroll the full name of the row under the mouse (else the cursor row) when it is too long
+        for its column, and show it whole as a tooltip; put the previous one back."""
+        if not self._live():
+            return
+        t = self.query_one("#jobs", DataTable)
+        hover = t.hover_coordinate.row if t.is_mouse_over else None
+        row = hover if hover is not None and 0 <= hover < len(self.row_keys) else t.cursor_row
+        key = self.row_keys[row] if 0 <= row < len(self.row_keys) else None
+        full = self.full_names.get(key) if key else None
+        width = self.name_width
+        if self.marquee_key not in (None, key) and self.marquee_key in self.row_cells:
+            t.update_cell(self.marquee_key, "name", self.row_cells[self.marquee_key][2])
+            self.marquee_key = None
+        if full is None or len(full.plain) <= width:
+            t.tooltip = None
+            return
+        t.tooltip = full.plain.strip() if hover is not None else None
+        if key != self.marquee_key:
+            self.marquee_key, self.marquee_off = key, -MARQUEE_PAUSE  # rest on the start first
+        self.marquee_off += 1
+        if self.marquee_off > 0:
+            t.update_cell(key, "name", marquee(full, width, self.marquee_off - 1))
 
     def update_header(self) -> None:
         counts: dict[str, int] = {}
@@ -1467,6 +1779,9 @@ class NodusApp(App):
 
 def run(store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
         read_only: bool = False, no_logs: bool = False, bell: bool = False) -> int:
+    from . import recap as RC
+
     NodusApp(store, project=project, interval=interval, active_only=active_only, read_only=read_only,
-             no_logs=no_logs, bell=bell).run()
+             no_logs=no_logs, bell=bell, recap=True).run()
+    RC.mark_seen(store.home)  # what ended while it was open was seen
     return 0

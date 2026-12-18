@@ -49,9 +49,109 @@ def die(msg: str, code: int = 2) -> int:
 
 
 def _store(args):
+    from . import stores
     from .store import Store
 
-    return Store(args.home)
+    st = Store(args.home)
+    stores.touch(st.home)
+    return st
+
+
+def cmd_agents(args) -> int:
+    from . import agents as AG
+
+    if args.action == "snippet":
+        print(AG.SNIPPET, end="")
+        return 0
+    if args.action == "path":
+        print(AG.skills_dir() or "")
+        return 0 if AG.skills_dir() else 1
+    dest = AG.destination(args.agent, args.project_dir, args.dir)
+    try:
+        done = AG.install(dest, dry_run=args.dry_run)
+    except RuntimeError as e:
+        return die(str(e))
+    verb = "would be " if args.dry_run else ""
+    for name, what in done:
+        print(f"{name}: {verb}{what}")
+    print(f"skills {'would go' if args.dry_run else 'are'} in {dest}", file=sys.stderr)
+    if not args.dry_run and not args.quiet:
+        print("Also add `nodus agents snippet` to the project's AGENTS.md or CLAUDE.md, for agents that "
+              "do not read skills.", file=sys.stderr)
+    return 0
+
+
+def cmd_recap(args) -> int:
+    from . import recap as RC
+    from .util import parse_duration
+
+    store = _store(args)
+    now = time.time()
+    if args.since:
+        try:
+            since = now - parse_duration(args.since)
+        except ValueError:
+            try:
+                since = C.parse_time(args.since, now)
+            except Exception as e:  # noqa: BLE001
+                return die(f"--since takes a duration (8h, 2d) or a time (\"09:00\", \"2026-12-18 09:00\"): {e}")
+    else:
+        since = RC.last_seen(store.home)
+        if since is None:
+            since = now - 86400
+    s = RC.summary(store, since, now, project=args.project)
+    if not args.keep:
+        RC.mark_seen(store.home, now)
+    if args.json:
+        print(json.dumps(policy.redact(s)))
+        return 0
+    print(f"since {fmt_time(since)}:")
+    for title, key in (("completed", "succeeded"), ("failed or stopped", "failed"), ("running", "running")):
+        items = s[key]
+        print(paint({"failed": S.FAILED, "succeeded": S.SUCCEEDED}.get(key, S.RUNNING), f"  {len(items)} {title}"))
+        for it in items[:args.limit]:
+            extra = "" if it["state"] in (S.SUCCEEDED, S.RUNNING) else f"  {it['state']}"
+            print(f"    {it['label']}{extra}")
+        if len(items) > args.limit:
+            print(f"    …and {len(items) - args.limit} more")
+    return 0
+
+
+def cmd_stores(args) -> int:
+    from . import stores as R
+    from .store import default_home
+
+    if args.forget:
+        if not R.forget(args.forget):
+            return die(f"not a known store: {args.forget}")
+        print(f"forgot {args.forget} (its files are untouched)")
+        return 0
+    known = R.known()
+    here = os.path.abspath(args.home) if args.home else default_home()
+    known.setdefault(here, {})
+    rows = []
+    for path, rec in sorted(known.items(), key=lambda kv: (kv[0] != here, -(kv[1].get("last") or 0))):
+        info = R.describe(path)
+        rows.append({**info, "last_used": rec.get("last"), "current": path == here})
+    if args.json:
+        print(json.dumps(policy.redact(rows), default=str))
+        return 0
+    for r in rows:
+        mark = "*" if r["current"] else " "
+        if not r["exists"]:
+            print(f"{mark} {r['path']}  (gone)")
+            continue
+        if "error" in r:
+            print(f"{mark} {r['path']}  ({r['error']})")
+            continue
+        st = r["states"]
+        active = sum(st.get(s, 0) for s in S.ACTIVE)
+        used = f"used {fmt_time(r['last_used'])}" if r.get("last_used") else "not used from here yet"
+        print(f"{mark} {r['path']}  {r['jobs']} jobs, {active} active, {len(r['projects'])} projects; {used}")
+        if args.projects:
+            for name, p in r["projects"].items():
+                print(f"      {name:<24} {p['jobs']:>6} jobs  {p['active']:>4} active  {p['archived']:>6} archived")
+    return 0
 
 
 def _resolve(store, values: list[str], args=None, anywhere: bool = False) -> list[int]:
@@ -1177,9 +1277,30 @@ def cmd_priority(args) -> int:
 
 
 def cmd_archive(args) -> int:
+    from . import archiving as AR
     from .api import archive
 
     store = _store(args)
+    if args.auto is not None:
+        if args.auto:
+            try:
+                AR.set_policy(store, AR.parse_policy(args.auto))
+            except ValueError as e:
+                return die(str(e))
+        cur = AR.policy(store)
+        done = AR.apply(store, force=True) if args.now else []
+        if args.json:
+            print(json.dumps({"after": cur, "archived": done}))
+            return 0
+        if cur is None:
+            print("automatic archiving: off")
+        else:
+            print("automatic archiving: " + ", ".join(f"{k} after {AR.fmt(cur[k])}" for k in AR.KINDS if k in cur))
+        if args.now:
+            print(f"archived {len(done)} job(s) now")
+        return 0
+    if not args.ids:
+        return die("nodus archive JOB... (or --auto [POLICY])")
     try:
         ids = _resolve(store, args.ids, args)
     except Exception as e:  # noqa: BLE001
@@ -1254,6 +1375,21 @@ def cmd_stats(args) -> int:
 
     store = _store(args)
     refresh_or_tick(store)
+    if args.hist:
+        from . import histograms as HG
+
+        try:
+            rep = HG.report(store, args.hist, by=args.by, project=args.project,
+                            since=HG.since_seconds(args.since), bins=args.bins)
+        except ValueError as e:
+            return die(str(e))
+        if args.json:
+            print(json.dumps(rep))
+        else:
+            print(HG.render(rep, color=_use_color()))
+        return 0
+    if args.by == "all":
+        return die("--by all goes with --hist")
     key = {"project": "jobs.project", "state": "jobs.state", "name": "jobs.name", "flow": "jobs.parent",
            "day": "date(jobs.created, 'unixepoch', 'localtime')"}.get(args.by)
     where, params = "jobs.kind='task'", [time.time(), time.time()]
@@ -1708,9 +1844,46 @@ def build_parser() -> argparse.ArgumentParser:
     _ref_opts(sp)
     sp.set_defaults(func=cmd_priority)
 
-    sp = sub.add_parser("archive", help="hide finished jobs from ls and watch (records are kept)")
-    sp.add_argument("ids", nargs="+", metavar="JOB")
+    sp = sub.add_parser("agents", help="set nodus up for AI coding agents: install the skills, print an AGENTS.md block",
+                        description="install: copy nodus' agent skills where an agent finds them (Claude Code: "
+                        "~/.claude/skills, or PROJECT/.claude/skills with --project-dir; any folder with --dir). "
+                        "Only nodus-* skills are replaced. snippet: print a block for a project's AGENTS.md or "
+                        "CLAUDE.md, which other agents read. path: where this installation keeps the skills. "
+                        "See docs/agents.md.")
+    sp.add_argument("action", choices=["install", "snippet", "path"])
+    sp.add_argument("agent", nargs="?", choices=["claude"],
+                    help="which agent's skills folder (default claude)")
+    sp.add_argument("--project-dir", metavar="DIR", help="install into this project instead of for your user")
+    sp.add_argument("--dir", metavar="PATH", help="install into this folder")
+    sp.add_argument("--dry-run", action="store_true", help="say what would change; change nothing")
+    sp.add_argument("-q", "--quiet", action="store_true")
+    sp.set_defaults(func=cmd_agents)
+
+    sp = sub.add_parser("recap", help="what ended since you last looked (the panel or this command), and what runs")
+    sp.add_argument("--since", metavar="WHEN", help="a duration back (8h, 2d) or a time (\"09:00\"); default: "
+                    "when you last looked, or a day")
+    sp.add_argument("-p", "--project", help="only this project")
+    sp.add_argument("--limit", type=int, default=10, metavar="N", help="jobs listed per group (default 10)")
+    sp.add_argument("--keep", action="store_true", help="don't count this as looking")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_recap)
+
+    sp = sub.add_parser("stores", help="the stores you have used, with their job and project counts (* the current)")
+    sp.add_argument("--projects", action="store_true", help="list each store's projects with job counts")
+    sp.add_argument("--forget", metavar="PATH", help="drop a store from the list (its files are untouched)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_stores)
+
+    sp = sub.add_parser("archive", help="hide finished jobs from ls and watch (records are kept)",
+                        description="Archive jobs by hand, or set when finished jobs are archived automatically: "
+                        "nodus archive --auto succeeded=3d,failed=2w (default: succeeded, cancelled and skipped "
+                        "after 3 days, failed after 14), --auto off, or --auto with no value to show the policy.")
+    sp.add_argument("ids", nargs="*", metavar="JOB")
     sp.add_argument("--undo", action="store_true", help="unarchive")
+    sp.add_argument("--auto", nargs="?", const="", metavar="POLICY",
+                    help="show or set automatic archiving for this store (KIND=DURATION,... | default | off)")
+    sp.add_argument("--now", action="store_true", help="with --auto: apply the policy now")
+    sp.add_argument("--json", action="store_true")
     _ref_opts(sp)
     sp.set_defaults(func=cmd_archive)
 
@@ -1748,8 +1921,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_project)
 
-    sp = sub.add_parser("stats", help="usage: jobs, CPU-hours and wall-hours")
-    sp.add_argument("--by", choices=["project", "flow", "tag", "day", "state", "name"], default="project")
+    sp = sub.add_parser("stats", help="usage: jobs, CPU-hours and wall-hours; --hist for distributions")
+    sp.add_argument("--by", choices=["project", "flow", "tag", "day", "state", "name", "all"], default="project",
+                    help="group by (--hist: not flow; 'all' for one group)")
+    sp.add_argument("--hist", choices=["wall", "cpu", "mem", "eff", "wait", "outcome"],
+                    help="histograms of finished jobs per group: run time, CPU time, peak memory, CPU "
+                         "efficiency (cores busy), queue wait, or how they ended (success rate)")
+    sp.add_argument("--bins", type=int, default=8, metavar="N", help="bins per histogram (default 8)")
     sp.add_argument("-p", "--project")
     sp.add_argument("--since", metavar="DUR", help="only jobs submitted in the last DUR (e.g. 7d)")
     sp.add_argument("--json", action="store_true")

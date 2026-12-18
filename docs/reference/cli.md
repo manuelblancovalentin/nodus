@@ -31,11 +31,14 @@ positional arguments:
     notify         local notifications (opt-in): on/off, list, acknowledge
     unobserve      stop observing processes adopted with `nodus adopt` (they are not touched)
     priority       change the priority of waiting jobs (higher starts first)
+    agents         set nodus up for AI coding agents: install the skills, print an AGENTS.md block
+    recap          what ended since you last looked (the panel or this command), and what runs
+    stores         the stores you have used, with their job and project counts (* the current)
     archive        hide finished jobs from ls and watch (records are kept)
     rerun          start a new attempt of a finished job (it waits for admission like a new job)
     resolve        record what really happened to a lost/unknown job
     project        per-project settings: how adopt observes a project by default
-    stats          usage: jobs, CPU-hours and wall-hours
+    stats          usage: jobs, CPU-hours and wall-hours; --hist for distributions
     paths          where this installation keeps its man page, tldr page, agent skills and store
     doctor         check this machine and report the isolation tier
     watch          live monitor panel (also: plain `nodus` in a terminal)
@@ -55,7 +58,7 @@ options:
 Run `nodus <command> -h` for details. Docs: https://github.com/manuelblancovalentin/nodus
 ```
 
-Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`show`](#nodus-show), [`tree`](#nodus-tree), [`logs`](#nodus-logs), [`wait`](#nodus-wait), [`cancel`](#nodus-cancel), [`slots`](#nodus-slots), [`resource`](#nodus-resource), [`progress`](#nodus-progress), [`adopt`](#nodus-adopt), [`observations`](#nodus-observations), [`blinded`](#nodus-blinded), [`notify`](#nodus-notify), [`unobserve`](#nodus-unobserve), [`priority`](#nodus-priority), [`archive`](#nodus-archive), [`rerun`](#nodus-rerun), [`resolve`](#nodus-resolve), [`project`](#nodus-project), [`stats`](#nodus-stats), [`paths`](#nodus-paths), [`doctor`](#nodus-doctor), [`watch`](#nodus-watch), [`tick`](#nodus-tick), [`reindex`](#nodus-reindex).
+Commands: [`submit`](#nodus-submit), [`run`](#nodus-run), [`ls`](#nodus-ls), [`show`](#nodus-show), [`tree`](#nodus-tree), [`logs`](#nodus-logs), [`wait`](#nodus-wait), [`cancel`](#nodus-cancel), [`slots`](#nodus-slots), [`resource`](#nodus-resource), [`progress`](#nodus-progress), [`adopt`](#nodus-adopt), [`observations`](#nodus-observations), [`blinded`](#nodus-blinded), [`notify`](#nodus-notify), [`unobserve`](#nodus-unobserve), [`priority`](#nodus-priority), [`agents`](#nodus-agents), [`recap`](#nodus-recap), [`stores`](#nodus-stores), [`archive`](#nodus-archive), [`rerun`](#nodus-rerun), [`resolve`](#nodus-resolve), [`project`](#nodus-project), [`stats`](#nodus-stats), [`paths`](#nodus-paths), [`doctor`](#nodus-doctor), [`watch`](#nodus-watch), [`tick`](#nodus-tick), [`reindex`](#nodus-reindex).
 
 ## nodus submit
 
@@ -541,10 +544,66 @@ options:
   -s, --scope SCOPE     ... and in this scope, then the scopes around it
 ```
 
+## nodus agents
+
+```text
+usage: nodus agents [-h] [--project-dir DIR] [--dir PATH] [--dry-run] [-q]
+                    {install,snippet,path} [{claude}]
+
+install: copy nodus' agent skills where an agent finds them (Claude Code: ~/.claude/skills, or
+PROJECT/.claude/skills with --project-dir; any folder with --dir). Only nodus-* skills are
+replaced. snippet: print a block for a project's AGENTS.md or CLAUDE.md, which other agents read.
+path: where this installation keeps the skills. See docs/agents.md.
+
+positional arguments:
+  {install,snippet,path}
+  {claude}              which agent's skills folder (default claude)
+
+options:
+  -h, --help            show this help message and exit
+  --project-dir DIR     install into this project instead of for your user
+  --dir PATH            install into this folder
+  --dry-run             say what would change; change nothing
+  -q, --quiet
+```
+
+## nodus recap
+
+```text
+usage: nodus recap [-h] [--since WHEN] [-p PROJECT] [--limit N] [--keep] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --since WHEN          a duration back (8h, 2d) or a time ("09:00"); default: when you last
+                        looked, or a day
+  -p, --project PROJECT
+                        only this project
+  --limit N             jobs listed per group (default 10)
+  --keep                don't count this as looking
+  --json
+```
+
+## nodus stores
+
+```text
+usage: nodus stores [-h] [--projects] [--forget PATH] [--json]
+
+options:
+  -h, --help     show this help message and exit
+  --projects     list each store's projects with job counts
+  --forget PATH  drop a store from the list (its files are untouched)
+  --json
+```
+
 ## nodus archive
 
 ```text
-usage: nodus archive [-h] [--undo] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
+usage: nodus archive [-h] [--undo] [--auto [POLICY]] [--now] [--json] [-p PROJECT] [-s SCOPE]
+                     [JOB ...]
+
+Archive jobs by hand, or set when finished jobs are archived automatically: nodus archive --auto
+succeeded=3d,failed=2w (default: succeeded, cancelled and skipped after 3 days, failed after 14),
+--auto off, or --auto with no value to show the policy.
 
 positional arguments:
   JOB
@@ -552,6 +611,10 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --undo                unarchive
+  --auto [POLICY]       show or set automatic archiving for this store (KIND=DURATION,... |
+                        default | off)
+  --now                 with --auto: apply the policy now
+  --json
   -p, --project PROJECT
                         look names up in this project (default: $NODUS_PROJECT, git repo name, or
                         'default')
@@ -626,12 +689,18 @@ options:
 ## nodus stats
 
 ```text
-usage: nodus stats [-h] [--by {project,flow,tag,day,state,name}] [-p PROJECT] [--since DUR]
+usage: nodus stats [-h] [--by {project,flow,tag,day,state,name,all}]
+                   [--hist {wall,cpu,mem,eff,wait,outcome}] [--bins N] [-p PROJECT] [--since DUR]
                    [--json]
 
 options:
   -h, --help            show this help message and exit
-  --by {project,flow,tag,day,state,name}
+  --by {project,flow,tag,day,state,name,all}
+                        group by (--hist: not flow; 'all' for one group)
+  --hist {wall,cpu,mem,eff,wait,outcome}
+                        histograms of finished jobs per group: run time, CPU time, peak memory,
+                        CPU efficiency (cores busy), queue wait, or how they ended (success rate)
+  --bins N              bins per histogram (default 8)
   -p, --project PROJECT
   --since DUR           only jobs submitted in the last DUR (e.g. 7d)
   --json

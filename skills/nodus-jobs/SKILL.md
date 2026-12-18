@@ -25,8 +25,8 @@ nodus logs -n 50 train           # last 50 lines of output
 - **The project** defaults to `$NODUS_PROJECT`, then the git repository's name. Outside that
   repository, pass `-p` (and `-s`) to any command, or use the full reference `submit` prints
   (`@project/scope/name`).
-- **Do not poll in a loop** with `sleep`; use `nodus wait` (`--timeout 2h` to bound it) and
-  `nodus ls -s active`.
+- **Do not poll** with `sleep`: run `nodus wait JOB` (`--tree`, `--any`, `--timeout 2h`) as a
+  background command, which returns when work ends.
 - `nodus run -- cmd` submits and waits in one step, exiting with the job's exit code.
 
 ## Reading results
@@ -70,7 +70,7 @@ in the `nodus-scheduling` skill.
 ```bash
 nodus cancel train          # SIGTERM to the whole process tree, SIGKILL after --grace (default 30 s)
 nodus rerun train           # new attempt of a finished job; waits for slots/dependencies like a new job
-nodus archive train         # hide a finished job from ls (nothing is deleted)
+nodus archive train         # hide a finished job from ls (nothing is deleted; old ones are archived automatically)
 ```
 
 Only cancel jobs you or the user started. Cancelling a flow cancels its tasks.

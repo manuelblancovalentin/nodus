@@ -495,11 +495,37 @@ Checks show beside the job's state, also when the job then fails; the same name 
 result.
 .SS "priority N JOB..."
 Change the priority of waiting jobs (for a flow: its waiting tasks).
-.SS "archive [\-\-undo] JOB..."
+.SS "archive [\-\-undo] JOB...  |  archive \-\-auto [POLICY] [\-\-now] [\-\-json]"
 Hide finished jobs from
 .B ls
 and the panel.
-Nothing is deleted.
+Nothing is deleted;
+.B "ls \-\-archived"
+shows them.
+Finished jobs are also archived automatically, by age: by default succeeded, cancelled and skipped
+jobs 3 days after they end, failed ones after 14. Any nodus command or panel applies this, at most
+once an hour (never in read\-only mode).
+.B "\-\-auto"
+shows the store's policy;
+.B "\-\-auto succeeded=1d,failed=4w"
+changes those kinds
+.RB ( all=7d
+every kind),
+.B "\-\-auto default"
+restores it and
+.B "\-\-auto off"
+turns it off.
+.B \-\-now
+applies it at once.
+.SS "stores [\-\-projects] [\-\-forget PATH] [\-\-json]"
+The stores you have used from the command line, the current one first (*), with job counts, how
+many are active and when each was last used;
+.B \-\-projects
+adds each store's projects. The list holds only paths and times, in
+.B $XDG_STATE_HOME/nodus\-stores.json
+.RB ( $NODUS_STORES_FILE );
+.B \-\-forget
+drops a path from it without touching the store.
 .SS "rerun [\-\-ignore\-condition] [\-\-wait] JOB"
 Request a new attempt of a finished job.
 It goes through admission like a new job (slots, priority, the flow's max_parallel, resources, its
@@ -635,9 +661,49 @@ contradict it are refused. Adopting without
 into such a project is refused. Weakening the setting is a change kept in its history, and affects
 only later adoptions. nodus 0.2.0a4 and earlier ignore it: upgrade every nodus that writes to the
 store.
-.SS "stats [\-\-by {project,flow,tag,day,state,name}] [\-p PROJECT] [\-\-since DUR] [\-\-json]"
+.SS "stats [\-\-by {project,flow,tag,day,state,name,all}] [\-\-hist METRIC [\-\-bins N]] [\-p PROJECT] [\-\-since DUR] [\-\-json]"
 Jobs, attempts, CPU\-hours and wall\-hours: over every attempt, and for each job's latest attempt.
 Flows are counted through their tasks, never twice.
+With
+.BR \-\-hist ,
+histograms of finished jobs per group instead (latest attempts):
+.B wall
+run time,
+.B cpu
+CPU time,
+.B mem
+peak memory,
+.B eff
+CPU efficiency (CPU time over run time, in cores),
+.B wait
+queue wait, or
+.B outcome
+how they ended, with the success rate (cancelled and skipped jobs do not count against it).
+Durations and sizes use log\-spaced bins shared by every group.
+.SS "agents install [claude] [\-\-project\-dir DIR | \-\-dir PATH] [\-\-dry\-run]  |  agents snippet  |  agents path"
+Set nodus up for AI coding agents.
+.B install
+copies the agent skills where the agent finds them (Claude Code:
+.BR ~/.claude/skills ,
+or
+.IB DIR /.claude/skills\fR),
+replacing only
+.B nodus\-*
+skills.
+.B snippet
+prints a block for a project's
+.B AGENTS.md
+or
+.BR CLAUDE.md ;
+.B path
+prints where this installation keeps the skills.
+.SS "recap [\-\-since WHEN] [\-p PROJECT] [\-\-limit N] [\-\-keep] [\-\-json]"
+What ended since you last looked (the panel or this command), grouped as completed, failed or
+stopped, and running.
+.B \-\-since
+takes a duration back (8h) or a time; without it, since you last looked (or a day).
+.B \-\-keep
+does not count this as looking. The panel shows the same summary when it opens.
 .SS "doctor [\-\-json]"
 Check this machine and report the isolation tier.
 .SS "paths [python|package|man|tldr|skills|store] [\-\-json]"
@@ -669,6 +735,16 @@ log, processes, graph,
 pause log follow,
 .B t
 refresh now,
+.B c
+copy the selected job's reference (drag over the log or details to select text,
+.B Ctrl+C
+to copy it),
+.BR 1 ", " 2 ", " 3
+jobs, stats (histograms;
+.B m
+metric,
+.B g
+grouping), stores,
 .B b
 ring the terminal bell when a job ends
 .RB ( \-\-bell

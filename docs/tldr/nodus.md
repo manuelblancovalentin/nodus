@@ -70,6 +70,26 @@
 
 `nodus paths`
 
+- Wait for a job and everything that runs after it, then exit with the first failure's code:
+
+`nodus wait --tree {{job}}`
+
+- Run a command once a job ends, however it ends:
+
+`nodus submit --on-end '{{notify-send "done"}}' -- {{command}}`
+
+- Show what ended since you last looked:
+
+`nodus recap`
+
+- Show run-time histograms of finished jobs per project:
+
+`nodus stats --hist wall --by project`
+
+- List the stores you have used, with each project's job counts:
+
+`nodus stores --projects`
+
 - Open the live monitor panel:
 
 `nodus`
