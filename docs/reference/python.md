@@ -272,6 +272,12 @@ True from time *t* on: 'HH:MM' (next occurrence), 'YYYY-MM-DD HH:MM', datetime, 
 
 True until time *t*: 'HH:MM' (next occurrence), 'YYYY-MM-DD HH:MM', datetime, or epoch.
 
+## `nodus.delay(x, duration) -> 'Cond'`
+
+True once *x* has been true for *duration* without interruption: "90s", "5m", "1h30m",
+"2 days", or seconds. ``after("16:30") | delay(ok(a) & ok(b), "1m")`` starts at 16:30 or one
+minute after both succeed, whichever comes first. No job sleeps meanwhile.
+
 ## `nodus.NOT(x) -> 'Cond'`
 
 Condition: *x* is false (once it is known).

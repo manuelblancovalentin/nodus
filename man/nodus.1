@@ -152,6 +152,23 @@ wall\-clock windows:
 .BR "HH:MM" ,
 .BR "YYYY\-MM\-DD HH:MM"
 or ISO 8601.
+.TP
+.BI delay( EXPR ", " DURATION )
+true once
+.I EXPR
+has been true for
+.I DURATION
+.RB ( 90s ", " 5m ", " 1h30m ", " "2 days" ", " 01:30:00 ),
+false when
+.I EXPR
+is false. Nothing sleeps meanwhile: nodus wakes itself at the deadline. Each delay keeps its own
+clock, recorded in the job's events, so a restart continues the countdown; under
+.B &&
+the last delay to finish decides, under
+.B ||
+the first. Example:
+.B after("16:30") || delay(ok(a) && ok(b), "1m")
+starts at 16:30 or one minute after both succeed, whichever comes first.
 .PP
 Combine with
 .B !

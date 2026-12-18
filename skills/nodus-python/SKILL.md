@@ -27,7 +27,8 @@ with JobManager():                                  # store: $NODUS_HOME or ~/.l
 - **A `Job` in a condition means it succeeded.** `job.ok`, `job.failed`, `job.done` and
   `job.started` give the other atoms.
 - **Operators:** combine with `&` (and), `|` (or), `^` (xor) and `~` (not).
-- **Time windows:** `nodus.after("02:00")` and `nodus.before(datetime(...))`.
+- **Time windows:** `nodus.after("02:00")`, `nodus.before(datetime(...))`, and
+  `nodus.delay(cond, "5m")` (true once `cond` has held for 5 minutes).
 - **Strings work too:** `when="ok(prep) && failed(@other/job)"`. A list of conditions is ANDed.
 - `after=job` (or a list) is shorthand for `ok(...)`.
 - **Never use `and`, `or`, `not` or `if job:`** on jobs or conditions. They raise `TypeError` on

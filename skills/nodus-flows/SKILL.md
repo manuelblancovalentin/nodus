@@ -23,6 +23,7 @@ once with a hint.
 | `done(J)` | J ended, either way | never |
 | `started(J)` | J was launched | J ended without launching |
 | `after("02:00")`, `before("2026-12-24 18:00")` | wall-clock window (`HH:MM`, `YYYY-MM-DD HH:MM`, ISO 8601) | |
+| `delay(E, "5m")` | E has been true for 5 minutes (no job sleeps) | E is false |
 
 Operators, from tightest to loosest: `!` `&&` `^` (xor) `||`, plus parentheses; `not and xor or`
 also work. `--after J` = `ok(J)`, `--after-any J` = `done(J)`, `--after-fail J` = `failed(J)`.

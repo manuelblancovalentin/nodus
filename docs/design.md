@@ -56,7 +56,8 @@ jobs/<id>/spec.json          immutable: argv, cwd, project, name, tags, conditio
                              (cpu_limit s, memory_max bytes or "N%", cpus, pin_cpus); absent if none
 jobs/<id>/env.json           0600; only while the job waits to launch (flows: one per flow)
 jobs/<id>/events.jsonl       cancel_requested, cancelled, dependency_failed, skipped, resolved,
-                             rerun_requested, rerun_withdrawn
+                             rerun_requested, rerun_withdrawn, delay_started, delay_reset,
+                             condition_met
 jobs/<id>/attempts/<n>/
   intent.json                written BEFORE anything starts: time, boot id, tier, unit name,
                              nodus_version (from 0.2.0a5)
@@ -142,6 +143,18 @@ repository's directory name has those replaced by `-`.
 Conditions are stored with the resolved ids (`ok(12)`), so a later job reusing a name never changes
 what an existing condition means. Inside a flow file, sibling task names take precedence over the
 store.
+
+**Delays.** `delay(E, D)` is the only term with memory. Its clock is keyed by the delay's
+canonical text (`delay(ok(12), 1m)`), so two different delays in one condition keep separate
+clocks and identical ones share one. When the tick finds E true and no clock running, it appends
+`delay_started` (`key`, `at`, `deadline`) to the job's `events.jsonl` and schedules a tick at the
+deadline (`schedule_tick`, as for `after()`); when E stops being true, `delay_reset`. A
+`rerun_requested` event starts every clock afresh. Display never writes: `show`, `tree` and the
+panel count from the recorded clocks, or from now for one not yet recorded. When a conditioned job
+is launched, the tick appends `condition_met` with the explained condition (which parts were
+true) and `late_s`, how long after each elapsed delay's deadline the tick ran (nothing runs
+nodus between ticks, so a missed deadline is caught up at the next one, never skipped). Jobs
+whose condition has `delay(` are written with job schema 3, which 0.2.0 holds.
 
 ## Resource limits
 

@@ -143,4 +143,4 @@ def test_jobs_with_limits_are_held_by_older_versions(store):
     from nodus.store import JOB_SCHEMA, SCHEMA
     limited = sub(store, ["true"], "detached", cpu_limit="1h")
     plain = sub(store, ["true"], "detached")
-    assert store.spec(limited)["schema"] == 2 == JOB_SCHEMA and store.spec(plain)["schema"] == SCHEMA == 1
+    assert store.spec(limited)["schema"] == 2 <= JOB_SCHEMA and store.spec(plain)["schema"] == SCHEMA == 1

@@ -20,7 +20,7 @@ See ``nodus.session`` for the full API.
 __version__ = "0.2.0"  # the only place the version is set (packaging reads it)
 
 _SESSION = ("JobManager", "Project", "Scope", "Job", "Cond", "submit", "flow", "job", "jobs", "wait",
-            "cancel", "status", "ok", "failed", "done", "started", "after", "before", "NOT", "AND", "OR",
+            "cancel", "status", "ok", "failed", "done", "started", "after", "before", "delay", "NOT", "AND", "OR",
             "XOR", "set_slots", "slots", "set_project", "project_settings",
             "add_resource", "remove_resource", "resources", "progress", "steps", "track", "check", "adopt",
             "observations", "unobserve", "blinded_view", "notifications", "acknowledge")

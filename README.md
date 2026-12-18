@@ -186,7 +186,10 @@ nodus submit --when 'ok(run_a) ^ ok(run_b)'  -- ./exactly_one_worked.sh      # x
 nodus submit --when 'started(train)'         -- python monitor.py           # run alongside train
 nodus submit --when '!ok(train)'             -- ./cleanup.sh                # only if train did not succeed
 nodus submit --when 'ok(prep) && after("02:00")' -- python heavy.py         # and not before 2 am
+nodus submit --when 'after("2026-12-18 16:30") || delay(ok(a) && ok(b), "1m")' -- ./evaluate.sh
 ```
+
+The last one starts at 16:30, or one minute after both `a` and `b` succeed, whichever comes first.
 
 | Atom | True when | False when |
 |---|---|---|
@@ -196,6 +199,7 @@ nodus submit --when 'ok(prep) && after("02:00")' -- python heavy.py         # an
 | `started(job)` | it was launched | it ended without ever launching |
 | `after("T")` | from time T on | never |
 | `before("T")` | until time T | from T on |
+| `delay(E, "D")` | once E has been true for D (`90s`, `5m`, `1h30m`, `2 days`) | when E is false |
 
 Operators: `!`, `&&`, `^` (xor), `||`, in that order of precedence, plus parentheses.
 `not`, `and`, `xor` and `or` also work. `--after JOB` is shorthand for `ok(JOB)`,
@@ -210,6 +214,13 @@ A job whose condition can no longer become true ends as:
 - **`dependency_failed`** when something it needed (`ok(x)`) did not succeed. This propagates down a
   chain in one step.
 - **`skipped`** when its branch simply wasn't taken.
+
+**Delays** wait without occupying a slot or a sleeping job: nodus wakes itself at the deadline
+(through a systemd timer, or at the next nodus command without systemd). Each delay keeps its own
+clock, recorded in the job's events, so a restart continues the countdown. Delays combine like any
+other term: under `&&` the last one to finish decides, under `||` the first. If E stops being
+true before D has passed (a dependency that is rerun, for example), the clock starts again.
+`nodus show` prints the time left and, once the job starts, which part of the condition started it.
 
 Unknown jobs are rejected at submit time.
 

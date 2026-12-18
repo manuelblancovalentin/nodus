@@ -7,9 +7,10 @@ Grammar::
     xor   := and (('^' | 'xor') and)*
     and   := not (('&&' | 'and') not)*
     not   := ('!' | 'not') not | atom
-    atom  := '(' expr ')' | 'true' | 'false' | FUNC '(' arg ')'
+    atom  := '(' expr ')' | 'true' | 'false' | FUNC '(' arg ')' | 'delay' '(' expr ',' duration ')'
     FUNC  := ok | succeeded | failed | done | ended | finished | started | after | before
     arg   := job id (12) | task name in a flow (prep, "train[lr=0.1]") | time string ("02:00")
+    duration := "90s", "5m", "1h30m", "2 days", "01:30:00", or seconds
 
 Evaluation uses Kleene three-valued logic: every atom is True, False, or None (not decided
 yet). A job launches when its condition is True and is ruled out (``dependency_failed``) when
@@ -31,6 +32,14 @@ started   it was launched                      it ended without ever being launc
 Time atoms: ``after(T)`` is None before T and True from T on; ``before(T)`` is True before T and
 False from T on. T is an absolute time ("2026-12-11 02:00", "2026-12-11T02:00") or a time of
 day ("02:00", the next occurrence after submission), resolved to epoch seconds at submit time.
+
+Relative delays: ``delay(E, D)`` is True once E has been True for D without interruption, None
+while it counts (or while E is None), and False when E is False. Each delay keeps its own clock,
+so delays combine like any other term: under ``&&`` the last one to elapse decides, under ``||``
+the first. Clocks are kept per job by the caller (``Clock``): the scheduler records when E became
+True in the job's events, so a restart does not restart the countdown. If E stops being True
+before D has passed (only possible for terms that can turn back, such as ``before``), the clock
+starts again the next time E is True. Nested delays add up.
 """
 
 from __future__ import annotations
@@ -69,6 +78,12 @@ class JobAtom:
 class TimeAtom:
     func: str  # after | before
     when: float  # epoch seconds
+
+
+@dataclass(frozen=True)
+class Delay:
+    arg: object
+    seconds: float
 
 
 @dataclass(frozen=True)
@@ -172,6 +187,8 @@ class _Parser:
             self.take(")")
             return node
         low = tok.lower()
+        if low == "delay":
+            return self.delay_()
         if low in ("true", "false"):
             return Const(low == "true")
         if low in JOB_FUNCS or low in TIME_FUNCS:
@@ -188,6 +205,28 @@ class _Parser:
             f"unknown term {tok!r} in condition {self.text!r}; use ok(), failed(), done(), started(), after(), before(), "
             "&&, ||, ^, ! and parentheses"
         )
+
+
+    def delay_(self):
+        self.take("(")
+        inner = self.or_()
+        sep = self.take()
+        if not sep.startswith(","):
+            raise ConditionError(f"delay() takes a condition and a duration, as in delay(ok(12), \"5m\"): {self.text!r}")
+        dur = sep[1:].strip() or self.take()
+        if dur in ("(", ")", "&&", "||", "^", "!"):
+            raise ConditionError(f"delay() needs a duration after the comma, as in delay(ok(12), \"5m\"): {self.text!r}")
+        self.take(")")
+        dur = dur[1:-1] if dur[:1] in "\"'" else dur
+        from .util import parse_duration
+
+        try:
+            seconds = parse_duration(dur)
+        except ValueError as e:
+            raise ConditionError(f"delay(): {e}") from None
+        if seconds < 0:
+            raise ConditionError("delay(): the duration cannot be negative")
+        return Delay(inner, seconds)
 
 
 def parse(text: str, now: float | None = None):
@@ -232,6 +271,8 @@ def resolve(node, resolver):
         return atoms[0] if len(atoms) == 1 else And(atoms)
     if isinstance(node, Not):
         return Not(resolve(node.arg, resolver))
+    if isinstance(node, Delay):
+        return Delay(resolve(node.arg, resolver), node.seconds)
     if isinstance(node, (And, Or, Xor)):
         return type(node)(tuple(resolve(a, resolver) for a in node.args))
     return node
@@ -240,7 +281,7 @@ def resolve(node, resolver):
 def job_atoms(node) -> list[JobAtom]:
     if isinstance(node, JobAtom):
         return [node]
-    if isinstance(node, Not):
+    if isinstance(node, (Not, Delay)):
         return job_atoms(node.arg)
     if isinstance(node, (And, Or, Xor)):
         return [a for x in node.args for a in job_atoms(x)]
@@ -250,11 +291,35 @@ def job_atoms(node) -> list[JobAtom]:
 def time_atoms(node) -> list[TimeAtom]:
     if isinstance(node, TimeAtom):
         return [node]
-    if isinstance(node, Not):
+    if isinstance(node, (Not, Delay)):
         return time_atoms(node.arg)
     if isinstance(node, (And, Or, Xor)):
         return [a for x in node.args for a in time_atoms(x)]
     return []
+
+
+def delays(node) -> list[Delay]:
+    """Every delay() in the condition, outermost first."""
+    if isinstance(node, Delay):
+        return [node] + delays(node.arg)
+    if isinstance(node, Not):
+        return delays(node.arg)
+    if isinstance(node, (And, Or, Xor)):
+        return [d for x in node.args for d in delays(x)]
+    return []
+
+
+def fmt_seconds(s: float) -> str:
+    """60 -> '1m', 5400 -> '1h30m', 90061 -> '1d1h1m1s'."""
+    s = int(round(s))
+    if s == 0:
+        return "0s"
+    out = ""
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+        if s >= n:
+            out += f"{s // n}{unit}"
+            s %= n
+    return out
 
 
 _SEP = {And: " && ", Or: " || ", Xor: " ^ "}
@@ -269,6 +334,8 @@ def unparse(node, top: bool = True) -> str:
         return f"{node.func}(@{node.when:.0f})"
     if isinstance(node, Not):
         return "!" + unparse(node.arg, False)
+    if isinstance(node, Delay):
+        return f"delay({unparse(node.arg)}, {fmt_seconds(node.seconds)})"
     s = _SEP[type(node)].join(unparse(a, False) for a in node.args)
     return s if top else f"({s})"
 
@@ -281,6 +348,8 @@ def pretty(node, top: bool = True, label=None) -> str:
         return f'{node.func}("{datetime.fromtimestamp(node.when):%Y-%m-%d %H:%M}")'
     if isinstance(node, Not):
         return "!" + pretty(node.arg, False, label)
+    if isinstance(node, Delay):
+        return f'delay({pretty(node.arg, True, label)}, "{fmt_seconds(node.seconds)}")'
     if isinstance(node, (And, Or, Xor)):
         s = _SEP[type(node)].join(pretty(a, False, label) for a in node.args)
         return s if top else f"({s})"
@@ -304,8 +373,42 @@ def atom_value(func: str, state: str, launched: bool) -> bool | None:
     return ok if func == "ok" else not ok
 
 
-def evaluate(node, lookup, now: float | None = None):
-    """Kleene evaluation. *lookup(job_id:int) -> (state, launched: bool)*."""
+class Clock:
+    """When each delay's condition became True, for one job's current wait.
+
+    *since* maps a delay's key (``unparse`` of the delay) to epoch seconds. With *record*,
+    evaluation adds clocks that start and removes ones that stop, and lists those changes in
+    *changes* (``("started"|"reset", key, at, deadline)``) for the caller to persist. Without it
+    (display), a delay whose clock has not been recorded counts from *now*."""
+
+    def __init__(self, since: dict | None = None, record: bool = False):
+        self.since = dict(since or {})
+        self.record = record
+        self.changes: list[tuple] = []
+        self.elapsed: dict[str, float] = {}  # key -> seconds late, for delays found elapsed
+
+    @classmethod
+    def from_events(cls, events: list[dict], record: bool = False) -> "Clock":
+        """Clocks of the current wait: delay events after the latest rerun request or launch."""
+        since: dict = {}
+        for e in events:
+            t = e.get("type")
+            if t in ("rerun_requested", "launched"):
+                since = {}
+            elif t == "delay_started":
+                since[e["key"]] = float(e["at"])
+            elif t == "delay_reset":
+                since.pop(e["key"], None)
+        return cls(since, record)
+
+
+def delay_key(node: Delay) -> str:
+    return unparse(node)
+
+
+def evaluate(node, lookup, now: float | None = None, clock: Clock | None = None):
+    """Kleene evaluation. *lookup(job_id:int) -> (state, launched: bool)*. *clock* holds the
+    delays' clocks; without one, every delay counts from *now*."""
     now = time.time() if now is None else now
     if isinstance(node, Const):
         return node.value
@@ -317,9 +420,28 @@ def evaluate(node, lookup, now: float | None = None):
             return True if now >= node.when else None
         return now < node.when
     if isinstance(node, Not):
-        v = evaluate(node.arg, lookup, now)
+        v = evaluate(node.arg, lookup, now, clock)
         return None if v is None else not v
-    vals = [evaluate(a, lookup, now) for a in node.args]
+    if isinstance(node, Delay):
+        v = evaluate(node.arg, lookup, now, clock)
+        key = delay_key(node)
+        if v is not True:
+            if clock is not None and clock.record and key in clock.since:
+                del clock.since[key]
+                clock.changes.append(("reset", key, now, None))
+            return v
+        since = clock.since.get(key) if clock is not None else None
+        if since is None:
+            since = now
+            if clock is not None and clock.record:
+                clock.since[key] = now
+                clock.changes.append(("started", key, now, now + node.seconds))
+        if now - since >= node.seconds:
+            if clock is not None:
+                clock.elapsed[key] = now - since - node.seconds
+            return True
+        return None
+    vals = [evaluate(a, lookup, now, clock) for a in node.args]
     if isinstance(node, Xor):
         if any(v is None for v in vals):
             return None
@@ -344,6 +466,8 @@ def blames_failure(node, lookup) -> bool:
             return atom_value("ok", *lookup(int(n.ref))) is False
         if isinstance(n, Not):
             return go(n.arg, not positive)
+        if isinstance(n, Delay):
+            return go(n.arg, positive)
         if isinstance(n, (And, Or, Xor)):
             return any(go(a, positive) for a in n.args)
         return False
@@ -351,15 +475,28 @@ def blames_failure(node, lookup) -> bool:
     return go(node, True)
 
 
-def explain(node, lookup, now: float | None = None, label=None) -> str:
-    """Condition annotated with each atom's current value, for `nodus show`/`tree`."""
+def explain(node, lookup, now: float | None = None, label=None, clock: Clock | None = None) -> str:
+    """Condition annotated with each atom's current value, for `nodus show`/`tree`. A delay that is
+    counting shows the time left; one that has not started shows its length."""
     mark = {True: "✓", False: "✗", None: "…"}
+    now = time.time() if now is None else now
+    view = Clock(clock.since if clock is not None else {})  # never records
 
     def go(n, top):
         if isinstance(n, (JobAtom, TimeAtom, Const)):
             return f"{pretty(n, label=label)}{mark[evaluate(n, lookup, now)]}"
         if isinstance(n, Not):
             return "!" + go(n.arg, False)
+        if isinstance(n, Delay):
+            v = evaluate(n, lookup, now, view)
+            since = view.since.get(delay_key(n))
+            if v is None and since is not None:
+                state = f"{fmt_seconds(max(0.0, since + n.seconds - now))} left"
+            elif v is None:
+                state = "not started"
+            else:
+                state = mark[v]
+            return f'delay({go(n.arg, True)}, "{fmt_seconds(n.seconds)}") {state}'.rstrip()
         s = _SEP[type(n)].join(go(a, False) for a in n.args)
         return s if top else f"({s})"
 

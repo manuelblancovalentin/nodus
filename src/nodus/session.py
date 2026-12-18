@@ -293,6 +293,19 @@ def before(t) -> Cond:
     return Cond(C.TimeAtom("before", _when(t)))
 
 
+def delay(x, duration) -> Cond:
+    """True once *x* has been true for *duration* without interruption: "90s", "5m", "1h30m",
+    "2 days", or seconds. ``after("16:30") | delay(ok(a) & ok(b), "1m")`` starts at 16:30 or one
+    minute after both succeed, whichever comes first. No job sleeps meanwhile."""
+    from .util import parse_duration
+
+    seconds = float(duration) if isinstance(duration, (int, float)) and not isinstance(duration, bool) \
+        else parse_duration(str(duration))
+    if seconds < 0:
+        raise ValueError("delay(): the duration cannot be negative")
+    return Cond(C.Delay(_node(x), seconds))
+
+
 def NOT(x) -> Cond:  # noqa: N802 - mirrors the user's vocabulary
     """Condition: *x* is false (once it is known)."""
     return Cond(C.Not(_node(x)))

@@ -377,6 +377,17 @@ def _show_bars(pg: dict, st: dict, p) -> None:
               + (f"  {m['count']}" if m["count"] else "") + note)
 
 
+def explain_condition(store, jid: int, cond: str, lookup=None, now: float | None = None) -> str:
+    """A job's condition with each part's state, and the countdown of any delay() in it. A condition
+    this version cannot read (written by a newer nodus) is shown as written."""
+    try:
+        node = C.parse(cond)
+    except C.ConditionError:
+        return f"{cond}  (written by a newer nodus; not evaluated here)"
+    clock = C.Clock.from_events(store.events(jid)) if C.delays(node) else None
+    return C.explain(node, lookup or _lookup_fn(store), now=now, label=store.label, clock=clock)
+
+
 def _lookup_fn(store):
     def lookup(jid):
         r = store.db.execute("SELECT state, attempts FROM jobs WHERE id=?", (jid,)).fetchone()
@@ -427,7 +438,12 @@ def cmd_show(args) -> int:
     if spec.get("cwd"):
         p(f"  cwd        {policy.HIDDEN if hide else spec['cwd']}")
     if spec.get("when"):
-        p(f"  condition  {C.explain(C.parse(spec['when']), _lookup_fn(store), label=store.label)}")
+        p(f"  condition  {explain_condition(store, jid, spec['when'])}")
+        met = [e for e in store.events(jid) if e.get("type") == "condition_met"]
+        if met:
+            late = max((met[-1].get("late_s") or {}).values(), default=0)
+            p(f"  started on {met[-1]['condition']}"
+              + (f"  ({C.fmt_seconds(late)} after its delay ended: nothing ran nodus sooner)" if late >= 60 else ""))
     if kind == "job" and (st.get("priority") or spec.get("slots", 1) != 1):
         p(f"  priority   {st.get('priority', 0)}   slots {spec.get('slots', 1)}")
     if spec.get("needs"):
@@ -632,7 +648,7 @@ def render_tree(store, ids: set[int], show_conditions: bool = True, width: int |
         child_prefix = prefix + ("" if depth == 0 else ("   " if last else "│  "))
         spec_when = store.spec(j).get("when")
         if show_conditions and spec_when and len(parents[j]) > 1:
-            out.append(_fit(f"{child_prefix}   when: {C.explain(C.parse(spec_when), lookup, label=store.label)}",
+            out.append(_fit(f"{child_prefix}   when: {explain_condition(store, j, spec_when, lookup)}",
                             width))
         ch = sorted((c, f) for c, f in kids[j] if primary.get(c) == j)
         for k, (c, f) in enumerate(ch):

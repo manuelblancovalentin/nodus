@@ -36,7 +36,15 @@ SCHEMA = 1
 # lowest format that describes it, so older versions keep running everything they can:
 #   1  everything up to 0.2.0a4
 #   2  "limits" (0.2.0a5): an older version would start the job without them, so it holds it instead
-JOB_SCHEMA = 2
+#   3  delay() in the condition (0.3.0): an older version cannot parse it
+JOB_SCHEMA = 3
+
+
+def job_schema(spec: dict) -> int:
+    """The lowest job format that describes this spec."""
+    if "delay(" in (spec.get("when") or ""):
+        return 3
+    return 2 if spec.get("limits") else SCHEMA
 
 
 class ObservedDependencyError(ValueError):
@@ -293,7 +301,7 @@ class Store:
         with self.lock():
             jid = self._alloc_id()
             spec = dict(spec, id=jid, created=spec.get("created") or time.time(),
-                        schema=2 if spec.get("limits") else SCHEMA)
+                        schema=job_schema(spec))
             d = self.job_dir(jid)
             write_json_atomic(os.path.join(d, "public.json"), {  # what the blinded view may read
                 "opaque": "o-" + secrets.token_hex(5), "project": spec.get("project"),

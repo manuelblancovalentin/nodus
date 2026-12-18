@@ -35,7 +35,6 @@ from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, RichLog, Static, TabbedContent, TabPane
 
 from . import api, cli
-from . import conditions as C
 from . import monitor as M
 from . import policy
 from . import pools as SL
@@ -904,7 +903,7 @@ class NodusApp(App):
             line("Cwd", policy.HIDDEN if policy.progress_only() else tilde(spec.get("cwd")))
             if spec.get("when"):
                 lookup = cli._lookup_fn(self.store)
-                line("Condition", Text.from_ansi(C.explain(C.parse(spec["when"]), lookup, label=self.store.label)))
+                line("Condition", Text.from_ansi(cli.explain_condition(self.store, jid, spec["when"], lookup)))
             shim = self._shim(jid)
             if shim:
                 line("PID", f"{shim['job']['pid']}  (supervisor {shim['shim']['pid']})")
@@ -1044,7 +1043,7 @@ class NodusApp(App):
             lookup = cli._lookup_fn(self.store)
             if spec.get("when"):
                 out.append("waits for  ", style="bold")
-                out.append_text(Text.from_ansi(C.explain(C.parse(spec["when"]), lookup, label=self.store.label)))
+                out.append_text(Text.from_ansi(cli.explain_condition(self.store, jid, spec["when"], lookup)))
                 out.append("\n")
             needed = [r["job"] for r in self.store.db.execute("SELECT job FROM deps WHERE dep=?", (jid,))]
             if needed:

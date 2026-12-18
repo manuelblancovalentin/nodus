@@ -164,6 +164,8 @@ For an administrator, it means:
     (`--cpu-limit`, `--memory-max`, `--cpus`, `--pin-cpus`): 0.2.0a3 and 0.2.0a4 leave such a job
     `held` instead of starting it without its limits. Retire 0.2.0a2 before submitting jobs with
     limits, because it would start them without them.
+  - The next release writes job schema 3 for a job whose condition uses `delay()`. 0.2.0 holds
+    such a job, but its `show`, `tree` and panel fail on that condition: upgrade first.
   - Between versions with the same schema, either may start any waiting job.
 - **Observers** (watchers of adopted processes) continue from the old version until the process
   ends or the user runs `nodus unobserve`. They only read `/proc` and write the observation's

@@ -85,6 +85,7 @@ def tick(store, max_rounds: int = 1000) -> dict:
                 "SELECT id, parent, project, priority, slots FROM jobs WHERE kind='task' AND state=?",
                 (S.WAITING,)).fetchall()  # new jobs, and finished ones with a rerun requested
             ready = []
+            why_now: dict = {}  # job -> (condition, clocks), to record which part let it start
             for r in rows:
                 jid = r["id"]
                 spec = store.spec(jid)
@@ -99,11 +100,14 @@ def tick(store, max_rounds: int = 1000) -> dict:
                     req = store.pending_rerun(jid)
                     if req is not None and req.get("ignore_condition"):
                         cond = None  # rerun explicitly without its condition (recorded in the request)
-                verdict = True if not cond else C.evaluate(C.parse(cond), lookup)
+                node = C.parse(cond) if cond else None
+                clock = C.Clock.from_events(store.events(jid), record=True) if node and C.delays(node) else None
+                verdict = True if not cond else C.evaluate(node, lookup, clock=clock)
+                if clock is not None:
+                    _keep_clocks(store, jid, clock)
                 if verdict is None:
                     store.set_queue(jid, None)
                 elif verdict is False:
-                    node = C.parse(cond)
                     kind = "dependency_failed" if C.blames_failure(node, lookup) else "skipped"
                     why = "condition can no longer be met: " + C.explain(node, lookup, label=store.label)
                     store.add_event(jid, kind, reason=why)
@@ -113,6 +117,8 @@ def tick(store, max_rounds: int = 1000) -> dict:
                     changed = True
                 else:
                     ready.append((r, spec))
+                    if node is not None:
+                        why_now[jid] = (node, clock)
             ready.sort(key=lambda x: (-x[0]["priority"], x[0]["id"]))
             used = SL.usage(store) if lim else {}
             if res and any(sp.get("needs") for _, sp in ready):
@@ -155,6 +161,11 @@ def tick(store, max_rounds: int = 1000) -> dict:
                                     + (", behind higher-priority jobs" if behind else ""))
                     continue
                 alloc = R.allocate(res, needs, held) if needs else None
+                if jid in why_now:
+                    node, clock = why_now[jid]
+                    extra = {"late_s": {k: round(v, 1) for k, v in clock.elapsed.items()}} if clock and clock.elapsed else {}
+                    store.add_event(jid, "condition_met", condition=C.explain(node, lookup, label=store.label, clock=clock),
+                                    **extra)
                 L.launch(store, jid, spec, alloc=alloc)
                 launched.append(jid)
                 for p in (SL.pools(r["project"], lim) if need else []):
@@ -178,6 +189,18 @@ def tick(store, max_rounds: int = 1000) -> dict:
             store.refresh_active()  # flows and anything that moved meanwhile
         _cleanup_flow_envs(store)
     return {"launched": launched, "ruled_out": ruled_out}
+
+
+def _keep_clocks(store, jid: int, clock) -> None:
+    """Persist the delays' clocks that started or stopped, and wake up when each started one ends:
+    a restart continues the countdown instead of starting it again."""
+    for kind, key, at, deadline in clock.changes:
+        if kind == "started":
+            store.add_event(jid, "delay_started", key=key, at=at, deadline=deadline)
+            schedule_tick(store, deadline)
+        else:
+            store.add_event(jid, "delay_reset", key=key, at=at)
+    clock.changes.clear()
 
 
 def _newer_format(spec: dict) -> str | None:
