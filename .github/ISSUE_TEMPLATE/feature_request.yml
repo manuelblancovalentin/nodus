@@ -21,6 +21,19 @@ body:
     attributes:
       label: Alternatives you considered
       description: Other tools or workarounds, and why they fall short.
+  - type: input
+    id: version
+    attributes:
+      label: nodus version
+      description: The output of `nodus --version`.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Nothing private
+      description: Issues are public. Describe the workflow in general terms.
+      options:
+        - label: This contains no private project names, paths, hosts, data, results or people's names.
+          required: true
   - type: checkboxes
     id: fit
     attributes:
