@@ -36,13 +36,14 @@ SCHEMA = 1
 # lowest format that describes it, so older versions keep running everything they can:
 #   1  everything up to 0.2.0a4
 #   2  "limits" (0.2.0a5): an older version would start the job without them, so it holds it instead
-#   3  delay() in the condition (0.3.0): an older version cannot parse it
+#   3  delay(), check(), exists() or cancelled() in the condition (0.3.0): older versions cannot parse them
 JOB_SCHEMA = 3
 
 
 def job_schema(spec: dict) -> int:
     """The lowest job format that describes this spec."""
-    if "delay(" in (spec.get("when") or ""):
+    when = spec.get("when") or ""
+    if any(f"{t}(" in when for t in ("delay", "check", "exists", "cancelled")):
         return 3
     return 2 if spec.get("limits") else SCHEMA
 

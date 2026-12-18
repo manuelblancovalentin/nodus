@@ -385,13 +385,19 @@ def explain_condition(store, jid: int, cond: str, lookup=None, now: float | None
     except C.ConditionError:
         return f"{cond}  (written by a newer nodus; not evaluated here)"
     clock = C.Clock.from_events(store.events(jid)) if C.delays(node) else None
-    return C.explain(node, lookup or _lookup_fn(store), now=now, label=store.label, clock=clock)
+    from . import policy
+
+    return C.explain(node, lookup or _lookup_fn(store), now=now, label=store.label, clock=clock,
+                     paths=not policy.progress_only())
 
 
 def _lookup_fn(store):
+    from .scheduler import check_of
+
     def lookup(jid):
         r = store.db.execute("SELECT state, attempts FROM jobs WHERE id=?", (jid,)).fetchone()
         return (r["state"], r["attempts"] > 0) if r else (S.LOST, False)
+    lookup.check = lambda jid, name: check_of(store, jid, name)
     return lookup
 
 
@@ -821,9 +827,25 @@ def cmd_cancel(args) -> int:
         ids = _resolve(store, args.ids, args)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
+    if args.dependents:
+        ids = ids + [j for j in waiting_dependents(store, ids) if j not in ids]
     for jid, msg in cancel(ids, store):
         print(f"job {jid}: {msg}")
     return 0
+
+
+def waiting_dependents(store, ids: list[int]) -> list[int]:
+    """Jobs not yet started whose condition names any of *ids*, and theirs, transitively."""
+    seen, todo, out = set(ids), list(ids), []
+    while todo:
+        j = todo.pop()
+        for r in store.db.execute("SELECT j.id FROM deps d JOIN jobs j ON j.id = d.job WHERE d.dep=? AND j.state=?",
+                                  (j, S.WAITING)):
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                out.append(r["id"])
+                todo.append(r["id"])
+    return sorted(out)
 
 
 def cmd_slots(args) -> int:
@@ -1497,6 +1519,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("cancel", help="cancel jobs or flows (whole process tree)")
     sp.add_argument("ids", nargs="+", metavar="JOB")
+    sp.add_argument("--dependents", action="store_true",
+                    help="also cancel every job not yet started whose condition names these jobs (transitively)")
     _ref_opts(sp)
     sp.set_defaults(func=cmd_cancel)
 

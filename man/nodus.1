@@ -147,6 +147,20 @@ it ended either way (aliases
 .BI started( JOB )
 it was launched.
 .TP
+.BI cancelled( JOB )
+it was cancelled.
+.TP
+.BI check( JOB ", " NAME )
+the job recorded the named check as passed
+.RB ( "nodus progress \-\-check NAME \-\-result pass" );
+false if it failed, or the job ended without it.
+.TP
+.BI exists( PATH )
+a regular file exists at the absolute
+.IR PATH ;
+never false. The file is never read; nodus looks again every minute while a job waits on it, and
+hides the path in progress\-only views.
+.TP
 .BI after( TIME ) ", " before( TIME )
 wall\-clock windows:
 .BR "HH:MM" ,
@@ -381,8 +395,11 @@ reads another log given with
 prints the output and then each other log, with headers.
 .SS "wait [\-\-timeout DUR] [\-\-json] [\-q] JOB..."
 Wait for jobs; exit with the code of the first that did not succeed. With \-\-timeout, give up after DUR (90, 15m, 2h; a bare number is seconds).
-.SS "cancel JOB..."
+.SS "cancel [\-\-dependents] JOB..."
 Cancel jobs or flows: SIGTERM to the whole process tree, SIGKILL after the grace period.
+With
+.BR \-\-dependents ,
+also cancel every job not yet started whose condition names these jobs, transitively.
 .SS "slots [N|off] [\-p PROJECT] [\-\-json]"
 Show the slot pools (limit, slots in use, jobs queued), or set a limit:
 .B "nodus slots 14"

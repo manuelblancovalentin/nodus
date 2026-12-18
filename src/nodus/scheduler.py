@@ -36,7 +36,22 @@ def _lookup(store):
             cache[jid] = (r["state"], r["attempts"] > 0) if r else (S.LOST, False)
         return cache[jid]
 
+    lookup.check = lambda jid, name: check_of(store, jid, name)
     return lookup, cache
+
+
+def check_of(store, jid: int, name: str) -> str | None:
+    """The latest result of job *jid*'s named check (passed, failed, skipped), or None."""
+    from . import milestones as MS
+
+    try:
+        pg = MS.summary(store, jid)
+    except Exception:  # noqa: BLE001 - an unreadable progress file is no evidence
+        return None
+    for c in (pg or {}).get("checks", []):
+        if c.get("name") == name:
+            return c.get("result")
+    return None
 
 
 def _flow_room(store, flow_id: int, cache: dict) -> list:
@@ -107,6 +122,8 @@ def tick(store, max_rounds: int = 1000) -> dict:
                     _keep_clocks(store, jid, clock)
                 if verdict is None:
                     store.set_queue(jid, None)
+                    if C.file_atoms(node):  # a file can appear without any nodus event: look again
+                        ensure_tick_within(store, C.EXISTS_EVERY)
                 elif verdict is False:
                     kind = "dependency_failed" if C.blames_failure(node, lookup) else "skipped"
                     why = "condition can no longer be met: " + C.explain(node, lookup, label=store.label)
@@ -289,6 +306,18 @@ def _cleanup_flow_envs(store) -> None:
             os.unlink(os.path.join(store.job_dir(r["id"]), "env.json"))
         except FileNotFoundError:
             pass
+
+
+def ensure_tick_within(store, seconds: float) -> None:
+    """Schedule a tick in *seconds* unless one is already due within that time."""
+    from ._shim import boot_id
+    from .util import read_json
+
+    now = time.time()
+    rec = read_json(os.path.join(store.home, "timers.json")) or {}
+    if rec.get("boot_id") == boot_id() and any(now < t <= now + seconds for t in rec.get("at", [])):
+        return
+    schedule_tick(store, now + seconds)
 
 
 def schedule_tick(store, when: float) -> None:

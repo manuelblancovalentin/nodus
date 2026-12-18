@@ -154,7 +154,17 @@ panel count from the recorded clocks, or from now for one not yet recorded. When
 is launched, the tick appends `condition_met` with the explained condition (which parts were
 true) and `late_s`, how long after each elapsed delay's deadline the tick ran (nothing runs
 nodus between ticks, so a missed deadline is caught up at the next one, never skipped). Jobs
-whose condition has `delay(` are written with job schema 3, which 0.2.0 holds.
+whose condition uses `delay`, `check`, `exists` or `cancelled` are written with job schema 3, which
+0.2.0 holds.
+
+**Evidence.** `check(J, NAME)` reads J's progress summary (the same one `show` uses) for the
+latest result of that named check; a job that ended without recording it is False, so nothing
+waits forever. `exists(PATH)` stats an absolute path (resolved at submit, `~` expanded) and is
+True only for a regular file; absence, a directory or an unreadable path are None, never False,
+so a missing marker never rules a job out. Nothing reads file contents. A tick that leaves a job
+waiting on an `exists()` makes sure another tick is due within `EXISTS_EVERY` (60 s,
+`ensure_tick_within`), so markers are noticed without a daemon and without one timer per tick.
+Display hides those paths under `--progress-only`.
 
 ## Resource limits
 

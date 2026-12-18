@@ -197,6 +197,9 @@ The last one starts at 16:30, or one minute after both `a` and `b` succeed, whic
 | `failed(job)` | it ended without success | it succeeded |
 | `done(job)` | it ended, either way | never |
 | `started(job)` | it was launched | it ended without ever launching |
+| `cancelled(job)` | it was cancelled | it ended any other way |
+| `check(job, "name")` | the job recorded that named check as passed (`nodus progress --check name --result pass`) | the check failed, or the job ended without it |
+| `exists("/abs/path")` | a regular file is there (never read) | never: absence is not evidence |
 | `after("T")` | from time T on | never |
 | `before("T")` | until time T | from T on |
 | `delay(E, "D")` | once E has been true for D (`90s`, `5m`, `1h30m`, `2 days`) | when E is false |
@@ -221,6 +224,20 @@ clock, recorded in the job's events, so a restart continues the countdown. Delay
 other term: under `&&` the last one to finish decides, under `||` the first. If E stops being
 true before D has passed (a dependency that is rerun, for example), the clock starts again.
 `nodus show` prints the time left and, once the job starts, which part of the condition started it.
+
+**Evidence.** A process that exits doesn't always mean the work is complete. `check()` waits for
+a job to certify a named check; `exists()` waits for a completion marker written by anything,
+which should be published atomically (write it elsewhere, then rename). nodus never reads the
+marker, looks again every minute while a job waits on one, and hides its path in
+`--progress-only` and blinded views. For example, to evaluate one minute after both runs certify,
+or at a fixed cutoff:
+
+```bash
+nodus submit --when 'after("2026-12-18 16:30") || delay(exists("/data/run-A/VERIFIED") && exists("/data/run-B/VERIFIED"), "1m")' -- ./evaluate.sh
+```
+
+`nodus cancel --dependents JOB` also cancels every job not yet started whose condition names JOB,
+down the chain.
 
 Unknown jobs are rejected at submit time.
 

@@ -8,7 +8,8 @@ Grammar::
     and   := not (('&&' | 'and') not)*
     not   := ('!' | 'not') not | atom
     atom  := '(' expr ')' | 'true' | 'false' | FUNC '(' arg ')' | 'delay' '(' expr ',' duration ')'
-    FUNC  := ok | succeeded | failed | done | ended | finished | started | after | before
+           | 'check' '(' job ',' name ')' | 'exists' '(' path ')'
+    FUNC  := ok | succeeded | failed | done | ended | finished | started | cancelled | after | before
     arg   := job id (12) | task name in a flow (prep, "train[lr=0.1]") | time string ("02:00")
     duration := "90s", "5m", "1h30m", "2 days", "01:30:00", or seconds
 
@@ -27,7 +28,17 @@ ok        the job succeeded                    it ended any other way
 failed    it ended without success             it succeeded
 done      it ended (any terminal state)        never
 started   it was launched                      it ended without ever being launched
+cancelled it was cancelled                     it ended any other way
 ========= ==================================== ======================================
+
+Evidence atoms, for completion that a process's exit does not establish:
+
+- ``check(J, "verified")``: True when job J recorded the named check as passed
+  (``nodus progress --check verified --result pass``), False when it recorded it as failed or
+  ended without recording it, None until then.
+- ``exists("/abs/path/VERIFIED")``: True while a regular file exists at that absolute path, None
+  otherwise (never False). Nothing reads the file: publish it atomically (write elsewhere, then
+  rename). While a job waits on one, the scheduler looks again every minute.
 
 Time atoms: ``after(T)`` is None before T and True from T on; ``before(T)`` is True before T and
 False from T on. T is an absolute time ("2026-12-11 02:00", "2026-12-11T02:00") or a time of
@@ -52,7 +63,8 @@ from datetime import datetime, timedelta
 from . import states as S
 
 JOB_FUNCS = {"ok": "ok", "succeeded": "ok", "failed": "failed", "done": "done", "ended": "done",
-             "finished": "done", "started": "started"}
+             "finished": "done", "started": "started", "cancelled": "cancelled", "canceled": "cancelled"}
+EXISTS_EVERY = 60.0  # seconds between looks for a file a waiting job's exists() names
 TIME_FUNCS = {"after", "before"}
 
 
@@ -78,6 +90,19 @@ class JobAtom:
 class TimeAtom:
     func: str  # after | before
     when: float  # epoch seconds
+
+
+@dataclass(frozen=True)
+class CheckAtom:
+    ref: str  # job id as text, or a name before resolution
+    name: str
+    func: str = "check"
+
+
+@dataclass(frozen=True)
+class FileAtom:
+    path: str  # absolute
+    func: str = "exists"
 
 
 @dataclass(frozen=True)
@@ -189,6 +214,10 @@ class _Parser:
         low = tok.lower()
         if low == "delay":
             return self.delay_()
+        if low == "check":
+            return self.check_()
+        if low == "exists":
+            return self.exists_()
         if low in ("true", "false"):
             return Const(low == "true")
         if low in JOB_FUNCS or low in TIME_FUNCS:
@@ -202,10 +231,44 @@ class _Parser:
                 return TimeAtom(low, parse_time(arg, self.now))
             return JobAtom(JOB_FUNCS[low], arg)
         raise ConditionError(
-            f"unknown term {tok!r} in condition {self.text!r}; use ok(), failed(), done(), started(), after(), before(), "
-            "&&, ||, ^, ! and parentheses"
+            f"unknown term {tok!r} in condition {self.text!r}; use ok(), failed(), done(), started(), cancelled(), "
+            "after(), before(), delay(), check(), exists(), &&, ||, ^, ! and parentheses"
         )
 
+
+    def _unquote(self, tok: str) -> str:
+        return tok[1:-1] if tok[:1] in "\"'" and tok[-1:] == tok[:1] and len(tok) > 1 else tok
+
+    def check_(self):
+        self.take("(")
+        ref = self.take()
+        if ref in ("(", ")", "&&", "||", "^", "!", ","):
+            raise ConditionError(f'check() takes a job and a check name, as in check(12, "verified"): {self.text!r}')
+        name = None
+        if "," in ref and ref[:1] not in "\"'":
+            ref, _, rest = ref.partition(",")
+            name = rest.strip() or self.take()
+        if name is None:
+            sep = self.take()
+            if not sep.startswith(","):
+                raise ConditionError(f'check() takes a job and a check name, as in check(12, "verified"): {self.text!r}')
+            name = sep[1:].strip() or self.take()
+        self.take(")")
+        ref, name = self._unquote(ref), self._unquote(name).strip()
+        if not name or name in (")", "("):
+            raise ConditionError(f'check() needs a check name, as in check(12, "verified"): {self.text!r}')
+        return CheckAtom(ref, name)
+
+    def exists_(self):
+        import os
+
+        self.take("(")
+        path = self.take()
+        self.take(")")
+        path = os.path.expanduser(self._unquote(path))
+        if not os.path.isabs(path):
+            raise ConditionError(f"exists() needs an absolute path (or ~/...), not {path!r}")
+        return FileAtom(os.path.normpath(path))
 
     def delay_(self):
         self.take("(")
@@ -269,6 +332,12 @@ def resolve(node, resolver):
             raise ConditionError(f"unknown job {node.ref!r} in condition")
         atoms = tuple(JobAtom(node.func, str(i)) for i in ids)
         return atoms[0] if len(atoms) == 1 else And(atoms)
+    if isinstance(node, CheckAtom):
+        ids = resolver(node.ref)
+        if not ids:
+            raise ConditionError(f"unknown job {node.ref!r} in condition")
+        atoms = tuple(CheckAtom(str(i), node.name) for i in ids)
+        return atoms[0] if len(atoms) == 1 else And(atoms)
     if isinstance(node, Not):
         return Not(resolve(node.arg, resolver))
     if isinstance(node, Delay):
@@ -278,8 +347,9 @@ def resolve(node, resolver):
     return node
 
 
-def job_atoms(node) -> list[JobAtom]:
-    if isinstance(node, JobAtom):
+def job_atoms(node) -> list:
+    """Every term naming a job (JobAtom, CheckAtom): each has .func and .ref."""
+    if isinstance(node, (JobAtom, CheckAtom)):
         return [node]
     if isinstance(node, (Not, Delay)):
         return job_atoms(node.arg)
@@ -295,6 +365,16 @@ def time_atoms(node) -> list[TimeAtom]:
         return time_atoms(node.arg)
     if isinstance(node, (And, Or, Xor)):
         return [a for x in node.args for a in time_atoms(x)]
+    return []
+
+
+def file_atoms(node) -> list[FileAtom]:
+    if isinstance(node, FileAtom):
+        return [node]
+    if isinstance(node, (Not, Delay)):
+        return file_atoms(node.arg)
+    if isinstance(node, (And, Or, Xor)):
+        return [a for x in node.args for a in file_atoms(x)]
     return []
 
 
@@ -322,6 +402,14 @@ def fmt_seconds(s: float) -> str:
     return out
 
 
+def _quote(s: str) -> str:
+    if '"' not in s:
+        return f'"{s}"'
+    if "'" not in s:
+        return f"'{s}'"
+    raise ConditionError(f"a name or path cannot contain both kinds of quote: {s!r}")
+
+
 _SEP = {And: " && ", Or: " || ", Xor: " ^ "}
 
 
@@ -332,6 +420,10 @@ def unparse(node, top: bool = True) -> str:
         return f"{node.func}({node.ref})"
     if isinstance(node, TimeAtom):
         return f"{node.func}(@{node.when:.0f})"
+    if isinstance(node, CheckAtom):
+        return f"check({node.ref}, {_quote(node.name)})"
+    if isinstance(node, FileAtom):
+        return f"exists({_quote(node.path)})"
     if isinstance(node, Not):
         return "!" + unparse(node.arg, False)
     if isinstance(node, Delay):
@@ -340,18 +432,24 @@ def unparse(node, top: bool = True) -> str:
     return s if top else f"({s})"
 
 
-def pretty(node, top: bool = True, label=None) -> str:
-    """Human form: like unparse, but with readable times and, given *label(id)*, job names."""
+def pretty(node, top: bool = True, label=None, paths: bool = True) -> str:
+    """Human form: like unparse, but with readable times and, given *label(id)*, job names.
+    With *paths* False, exists() paths are hidden (progress-only and blinded views)."""
     if isinstance(node, JobAtom) and label is not None and node.ref.isdigit():
         return f"{node.func}({label(int(node.ref))})"
+    if isinstance(node, CheckAtom):
+        who = label(int(node.ref)) if label is not None and node.ref.isdigit() else node.ref
+        return f"check({who}, {_quote(node.name)})"
+    if isinstance(node, FileAtom):
+        return unparse(node) if paths else 'exists("…")'
     if isinstance(node, TimeAtom):
         return f'{node.func}("{datetime.fromtimestamp(node.when):%Y-%m-%d %H:%M}")'
     if isinstance(node, Not):
-        return "!" + pretty(node.arg, False, label)
+        return "!" + pretty(node.arg, False, label, paths)
     if isinstance(node, Delay):
-        return f'delay({pretty(node.arg, True, label)}, "{fmt_seconds(node.seconds)}")'
+        return f'delay({pretty(node.arg, True, label, paths)}, "{fmt_seconds(node.seconds)}")'
     if isinstance(node, (And, Or, Xor)):
-        s = _SEP[type(node)].join(pretty(a, False, label) for a in node.args)
+        s = _SEP[type(node)].join(pretty(a, False, label, paths) for a in node.args)
         return s if top else f"({s})"
     return unparse(node, top)
 
@@ -369,6 +467,8 @@ def atom_value(func: str, state: str, launched: bool) -> bool | None:
         return None
     if func == "done":
         return True
+    if func == "cancelled":
+        return state == S.CANCELLED
     ok = state == S.SUCCEEDED
     return ok if func == "ok" else not ok
 
@@ -406,6 +506,31 @@ def delay_key(node: Delay) -> str:
     return unparse(node)
 
 
+def check_value(lookup, jid: int, name: str) -> bool | None:
+    """*lookup.check(jid, name)* -> 'passed' | 'failed' | 'skipped' | None. A job that ended without
+    recording the check never will: False."""
+    res = getattr(lookup, "check", lambda j, n: None)(jid, name)
+    if res == "passed":
+        return True
+    if res is not None:
+        return False
+    state, _ = lookup(jid)
+    return False if state in S.TERMINAL else None
+
+
+def file_value(lookup, path: str) -> bool | None:
+    """*lookup.exists(path)* -> bool. Absence is not evidence of anything: None, never False."""
+    probe = getattr(lookup, "exists", None)
+    if probe is None:
+        import os
+
+        probe = os.path.isfile
+    try:
+        return True if probe(path) else None
+    except OSError:
+        return None
+
+
 def evaluate(node, lookup, now: float | None = None, clock: Clock | None = None):
     """Kleene evaluation. *lookup(job_id:int) -> (state, launched: bool)*. *clock* holds the
     delays' clocks; without one, every delay counts from *now*."""
@@ -415,6 +540,10 @@ def evaluate(node, lookup, now: float | None = None, clock: Clock | None = None)
     if isinstance(node, JobAtom):
         state, launched = lookup(int(node.ref))
         return atom_value(node.func, state, launched)
+    if isinstance(node, CheckAtom):
+        return check_value(lookup, int(node.ref), node.name)
+    if isinstance(node, FileAtom):
+        return file_value(lookup, node.path)
     if isinstance(node, TimeAtom):
         if node.func == "after":
             return True if now >= node.when else None
@@ -460,6 +589,8 @@ def blames_failure(node, lookup) -> bool:
     some ok(x) atom that is False in a position where it counts positively."""
 
     def go(n, positive):
+        if isinstance(n, CheckAtom):
+            return positive and check_value(lookup, int(n.ref), n.name) is False
         if isinstance(n, JobAtom):
             if n.func != "ok" or not positive:
                 return False
@@ -475,7 +606,8 @@ def blames_failure(node, lookup) -> bool:
     return go(node, True)
 
 
-def explain(node, lookup, now: float | None = None, label=None, clock: Clock | None = None) -> str:
+def explain(node, lookup, now: float | None = None, label=None, clock: Clock | None = None,
+            paths: bool = True) -> str:
     """Condition annotated with each atom's current value, for `nodus show`/`tree`. A delay that is
     counting shows the time left; one that has not started shows its length."""
     mark = {True: "✓", False: "✗", None: "…"}
@@ -483,8 +615,8 @@ def explain(node, lookup, now: float | None = None, label=None, clock: Clock | N
     view = Clock(clock.since if clock is not None else {})  # never records
 
     def go(n, top):
-        if isinstance(n, (JobAtom, TimeAtom, Const)):
-            return f"{pretty(n, label=label)}{mark[evaluate(n, lookup, now)]}"
+        if isinstance(n, (JobAtom, TimeAtom, Const, CheckAtom, FileAtom)):
+            return f"{pretty(n, label=label, paths=paths)}{mark[evaluate(n, lookup, now)]}"
         if isinstance(n, Not):
             return "!" + go(n.arg, False)
         if isinstance(n, Delay):

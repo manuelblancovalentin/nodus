@@ -291,13 +291,15 @@ options:
 ## nodus cancel
 
 ```text
-usage: nodus cancel [-h] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
+usage: nodus cancel [-h] [--dependents] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
 
 positional arguments:
   JOB
 
 options:
   -h, --help            show this help message and exit
+  --dependents          also cancel every job not yet started whose condition names these jobs
+                        (transitively)
   -p, --project PROJECT
                         look names up in this project (default: $NODUS_PROJECT, git repo name, or
                         'default')
