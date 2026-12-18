@@ -277,6 +277,7 @@ class NodusApp(App):
         Binding("equals_sign", "reset_layout", "Default layout", show=False),
         Binding("f", "toggle_follow", "Follow", show=False),
         Binding("t", "tick", "Tick", show=False),
+        Binding("b", "toggle_bell", "Bell on job end", show=False),
         Binding("right_square_bracket", "priority(1)", "Priority +", show=False),
         Binding("left_square_bracket", "priority(-1)", "Priority -", show=False),
     ]
@@ -289,7 +290,7 @@ class NodusApp(App):
     MIN_TOP, MIN_BOTTOM, MIN_DETAILS, MIN_RIGHT = 5, 5, 20, 24
 
     def __init__(self, store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
-                 max_jobs: int = 2000, read_only: bool = False, no_logs: bool = False):
+                 max_jobs: int = 2000, read_only: bool = False, no_logs: bool = False, bell: bool = False):
         super().__init__()
         from . import policy
 
@@ -298,6 +299,8 @@ class NodusApp(App):
         self.store = store
         self.project_filter = project
         self.interval = interval
+        self.bell_on_end = bell
+        self.bell_since = time.time()  # jobs that end after this ring the bell (when it is on)
         self.active_only = active_only
         self.max_jobs = max_jobs
         self.search = ""
@@ -755,11 +758,35 @@ class NodusApp(App):
         except Exception as e:  # noqa: BLE001 - never let a refresh kill the UI
             self.notify(f"refresh failed: {e}", severity="error")
         self.cycle += 1
+        self._ring_for_ended()
         self.sample_live()
         rows = self.flatten(self.build_tree())
         self.update_table(rows)
         self.update_header()
         self.update_panels()
+
+    def _ring_for_ended(self) -> None:
+        """With the bell on, ring once per refresh in which jobs ended, and say which."""
+        now = time.time()
+        if not self.bell_on_end:
+            self.bell_since = now
+            return
+        q = "SELECT id FROM jobs WHERE kind='task' AND ended > ? AND ended <= ?"
+        args: list = [self.bell_since, now]
+        if self.project_filter:
+            q += " AND project=?"
+            args.append(self.project_filter)
+        ended = [r["id"] for r in self.store.db.execute(q, args)]
+        self.bell_since = now
+        if ended:
+            self.bell()
+            names = ", ".join(self.store.label(j) for j in ended[:3]) + (f" and {len(ended) - 3} more" if len(ended) > 3 else "")
+            self.notify(f"ended: {names}")
+
+    def action_toggle_bell(self) -> None:
+        self.bell_on_end = not self.bell_on_end
+        self.bell_since = time.time()
+        self.notify("bell on job end: " + ("on" if self.bell_on_end else "off"))
 
     def _columns(self) -> tuple:
         """The jobs table's columns as they should be shown: sort arrow, NAME's width in flat mode."""
@@ -1439,7 +1466,7 @@ class NodusApp(App):
 
 
 def run(store, project: str | None = None, interval: float = 1.0, active_only: bool = False,
-        read_only: bool = False, no_logs: bool = False) -> int:
+        read_only: bool = False, no_logs: bool = False, bell: bool = False) -> int:
     NodusApp(store, project=project, interval=interval, active_only=active_only, read_only=read_only,
-             no_logs=no_logs).run()
+             no_logs=no_logs, bell=bell).run()
     return 0

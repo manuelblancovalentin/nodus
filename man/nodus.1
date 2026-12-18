@@ -305,6 +305,16 @@ named resources the job needs (repeatable or comma\-separated), e.g.
 see
 .BR "resource" .
 .TP
+.BI \-\-on\-end " CMD"
+when the job ends, however it ends, run the shell command
+.I CMD
+once, as a job of its own (named
+.IB NAME .on\-end ,
+taking no slot) with
+.B $NODUS_ENDED_JOB
+set; for example
+.BR "notify\-send done" .
+.TP
 .B \-\-within\-window
 start only if
 .B \-\-time\-limit
@@ -393,8 +403,15 @@ reads another log given with
 (by number, name or path; following waits for it to appear);
 .B \-\-all
 prints the output and then each other log, with headers.
-.SS "wait [\-\-timeout DUR] [\-\-json] [\-q] JOB..."
+.SS "wait [\-\-tree] [\-\-any] [\-\-timeout DUR] [\-\-json] [\-q] JOB..."
 Wait for jobs; exit with the code of the first that did not succeed. With \-\-timeout, give up after DUR (90, 15m, 2h; a bare number is seconds).
+With
+.BR \-\-tree ,
+also wait for every job whose condition names these jobs, transitively. With
+.BR \-\-any ,
+return as soon as one ends, with its exit code. An agent that runs
+.B nodus wait
+as a background command is woken when it returns, without polling.
 .SS "cancel [\-\-dependents] JOB..."
 Cancel jobs or flows: SIGTERM to the whole process tree, SIGKILL after the grace period.
 With
@@ -627,7 +644,7 @@ Check this machine and report the isolation tier.
 Print where this installation keeps its files: the interpreter, the package, this man page, the
 tldr page, the agent skills, and the user's store. With a name, print only that path (for
 scripts). Changes nothing.
-.SS "watch [\-p PROJECT] [\-n SEC] [\-a]"
+.SS "watch [\-p PROJECT] [\-n SEC] [\-a] [\-\-bell]"
 The live monitor panel.
 A tree of projects, scopes, flows and jobs with live CPU%, memory and runtime; job details with
 the condition evaluated; the live log; the process tree; the dependency graph.
@@ -652,6 +669,10 @@ log, processes, graph,
 pause log follow,
 .B t
 refresh now,
+.B b
+ring the terminal bell when a job ends
+.RB ( \-\-bell
+starts with it on),
 .B v
 tree or flat list (one row per job, named by its full reference),
 .B s

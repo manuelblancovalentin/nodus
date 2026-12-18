@@ -173,6 +173,13 @@ def cmd_submit(args) -> int:
                                  slots=args.slots, needs=args.needs, within_window=args.within_window,
                                  also_log=args.also_log, cpu_limit=args.cpu_limit, memory_max=args.memory_max,
                                  cpus=args.cpus, pin_cpus=args.pin_cpus)
+        if args.on_end:
+            hook = submit_command(store, [args.on_end], shell=True, project=args.project,
+                                  name=f"{args.name}.on-end" if args.name else None, scope=args.scope,
+                                  tags=["on-end"], when=[f"done({jid})"], tier=args.tier, cwd=args.cwd, slots=0,
+                                  env_overrides={"NODUS_ENDED_JOB": str(jid)})
+            if not args.quiet:
+                print(f"nodus: job {hook} runs --on-end when job {jid} ends", file=sys.stderr)
     except (SubmitError, C.ConditionError, ValueError, RuntimeError) as e:
         return die(str(e))
     st = store.refresh(jid)
@@ -802,19 +809,24 @@ def cmd_wait(args) -> int:
         ids = _resolve(store, args.ids, args, anywhere=True)
     except Exception as e:  # noqa: BLE001
         return die(str(e))
+    if args.tree:
+        ids = ids + [j for j in dependents(store, ids) if j not in ids]
 
     def on_change(j, st):
         if not args.quiet and st["state"] in S.TERMINAL | {S.UNKNOWN}:
             print(f"job {store.label(j)} {paint(st['state'])}", file=sys.stderr)
 
     try:
-        res = wait(ids, store, timeout=args.timeout, on_change=on_change)
+        res = wait(ids, store, timeout=args.timeout, on_change=on_change, first=args.any)
     except TimeoutError:
         return die("timed out", 124)
     except KeyboardInterrupt:
         return 130
     if args.json:
         print(json.dumps(policy.redact(res), default=str))
+    if args.any:
+        ended = [j for j in ids if res[j]["state"] in S.TERMINAL or res[j]["state"] == S.UNKNOWN]
+        return exit_code_for(res[min(ended, key=lambda j: res[j].get("ended") or 0)])
     codes = [exit_code_for(res[j]) for j in ids]
     return next((c for c in codes if c != 0), 0)
 
@@ -836,11 +848,16 @@ def cmd_cancel(args) -> int:
 
 def waiting_dependents(store, ids: list[int]) -> list[int]:
     """Jobs not yet started whose condition names any of *ids*, and theirs, transitively."""
+    return dependents(store, ids, waiting_only=True)
+
+
+def dependents(store, ids: list[int], waiting_only: bool = False) -> list[int]:
+    """Jobs whose condition names any of *ids*, and theirs, transitively."""
     seen, todo, out = set(ids), list(ids), []
+    q = "SELECT j.id FROM deps d JOIN jobs j ON j.id = d.job WHERE d.dep=?" + (" AND j.state=?" if waiting_only else "")
     while todo:
         j = todo.pop()
-        for r in store.db.execute("SELECT j.id FROM deps d JOIN jobs j ON j.id = d.job WHERE d.dep=? AND j.state=?",
-                                  (j, S.WAITING)):
+        for r in store.db.execute(q, (j, S.WAITING) if waiting_only else (j,)):
             if r["id"] not in seen:
                 seen.add(r["id"])
                 out.append(r["id"])
@@ -1332,7 +1349,8 @@ def cmd_doctor(args) -> int:
 def cmd_watch(args) -> int:
     from . import tui
 
-    return tui.run(_store(args), project=args.project, interval=args.interval, active_only=args.active)
+    return tui.run(_store(args), project=args.project, interval=args.interval, active_only=args.active,
+                   bell=args.bell)
 
 
 def cmd_project(args) -> int:
@@ -1422,8 +1440,9 @@ def build_parser() -> argparse.ArgumentParser:
     def submit_parser(name, help_, wait_default):
         sp = sub.add_parser(name, help=help_, description=help_ + (
             "\n\nWith no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml"
-            "\n\nConditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), after(\"HH:MM\"),"
-            " before(...), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep),"
+            "\n\nConditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB),"
+            " after(\"HH:MM\"), before(...), delay(COND, \"5m\"), check(JOB, \"name\"), exists(\"/abs/path\"),"
+            " with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep),"
             " scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job."), formatter_class=argparse.RawDescriptionHelpFormatter)
         sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
         sp.add_argument("-n", "--name", help="job name")
@@ -1460,6 +1479,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--max-parallel", type=int, help="flows: at most N tasks running at once")
         sp.add_argument("-P", "--priority", type=int, metavar="N",
                         help="admission order when slots are limited: higher first (default 0; flows: every task)")
+        sp.add_argument("--on-end", metavar="CMD",
+                        help="when this job ends, however it ends, run CMD (a shell command) as a job of its own, "
+                             "once; it gets $NODUS_ENDED_JOB and takes no slot (e.g. notify-send, touch a file)")
         sp.add_argument("--slots", type=int, default=1, metavar="N",
                         help="slots this job takes from its pools while running (default 1; 0: never waits for one)")
         sp.add_argument("--needs", action="append", default=[], metavar="RES[=N]",
@@ -1514,6 +1536,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=_duration, metavar="DUR", help="give up after DUR (90, 90s, 15m, 2h; a bare number is seconds)")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("-q", "--quiet", action="store_true")
+    sp.add_argument("--tree", action="store_true",
+                    help="also wait for every job whose condition names these jobs, transitively (the whole "
+                         "chain started from them)")
+    sp.add_argument("--any", action="store_true", help="return as soon as one of them ends (its exit code)")
     _ref_opts(sp)
     sp.set_defaults(func=cmd_wait)
 
@@ -1748,6 +1774,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-p", "--project", help="only this project")
     sp.add_argument("-n", "--interval", type=float, default=1.0, metavar="SEC", help="refresh period (default 1)")
     sp.add_argument("-a", "--active", action="store_true", help="start showing active jobs only")
+    sp.add_argument("--bell", action="store_true", help="ring the terminal bell when a job ends (toggle with b)")
     sp.set_defaults(func=cmd_watch)
 
     sp = sub.add_parser("tick", help="run one admission pass (normally automatic)")
@@ -1772,7 +1799,7 @@ def main(argv: list[str] | None = None) -> int:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.print_help()
             return 2
-        args.project, args.interval, args.active = None, 1.0, False  # bare `nodus` in a terminal: the panel
+        args.project, args.interval, args.active, args.bell = None, 1.0, False, False  # bare `nodus`: the panel
         args.func = cmd_watch
     from ._platform import UnsupportedPlatformError
     from .store import StoreVersionError, UnsafeDirectoryError

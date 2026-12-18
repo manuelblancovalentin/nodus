@@ -63,8 +63,10 @@ def exit_code_for(st: dict) -> int:
     return S.EXIT_CODES.get(state, 1)
 
 
-def wait(job_ids, store=None, timeout: float | None = None, poll: float = 0.5, on_change=None) -> dict[int, dict]:
-    """Block until every job is terminal (or ``unknown``). Returns {id: status}."""
+def wait(job_ids, store=None, timeout: float | None = None, poll: float = 0.5, on_change=None,
+         first: bool = False) -> dict[int, dict]:
+    """Block until every job is terminal (or ``unknown``), or with *first* until any one is.
+    Returns {id: status}."""
     from .scheduler import refresh_or_tick
 
     st = _store(store)
@@ -86,7 +88,8 @@ def wait(job_ids, store=None, timeout: float | None = None, poll: float = 0.5, o
             if on_change and seen.get(j) != res[j]["state"]:
                 on_change(j, res[j])
             seen[j] = res[j]["state"]
-        if all(r["state"] in S.TERMINAL or r["state"] == S.UNKNOWN for r in res.values()):
+        done = [r["state"] in S.TERMINAL or r["state"] == S.UNKNOWN for r in res.values()]
+        if all(done) or (first and any(done)):
             return res
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("timed out waiting for jobs")

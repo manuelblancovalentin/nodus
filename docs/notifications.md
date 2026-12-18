@@ -1,5 +1,17 @@
 # Local notifications
 
+## Being told that a job ended
+
+Three ways, none of which needs a daemon:
+
+| You want | Use |
+|---|---|
+| A script or an AI agent to continue when work ends | `nodus wait JOB` (`--tree` for everything downstream, `--any` for the first to end). Its exit code is the outcome. Agents run it as a background command and are woken when it returns, without polling. |
+| Something to happen when a job ends | `nodus submit --on-end 'notify-send "run done"' -- ...`: the command runs once, as a job of its own that takes no slot, with `$NODUS_ENDED_JOB` set |
+| A sound while you watch | `nodus watch --bell`, or `b` in the panel: the terminal bell rings when a job ends |
+
+The rest of this page is about recorded events.
+
 nodus 0.2 records **local** notifications: events written as files in the store. It sends
 nothing anywhere: no email, chat or webhooks. Triggers that run jobs on events are not
 implemented either. Both are described as future work at the end of this page.

@@ -64,15 +64,16 @@ usage: nodus submit [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND
                     [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR]
                     [--grace DUR] [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD]
                     [--cpu-limit DUR] [--memory-max SIZE] [--cpus N] [--pin-cpus LIST]
-                    [--also-log FILE] [--strict] [--max-parallel MAX_PARALLEL] [-P N] [--slots N]
-                    [--needs RES[=N]] [--within-window] [--wait] [--json] [-q]
+                    [--also-log FILE] [--strict] [--max-parallel MAX_PARALLEL] [-P N]
+                    [--on-end CMD] [--slots N] [--needs RES[=N]] [--within-window] [--wait]
+                    [--json] [-q]
                     ...
 
 submit a command or a flow; prints the job id
 
 With no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml
 
-Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), after("HH:MM"), before(...), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
+Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB), after("HH:MM"), before(...), delay(COND, "5m"), check(JOB, "name"), exists("/abs/path"), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
 
 positional arguments:
   command               command and arguments (use -- before it)
@@ -115,6 +116,9 @@ options:
                         flows: at most N tasks running at once
   -P, --priority N      admission order when slots are limited: higher first (default 0; flows:
                         every task)
+  --on-end CMD          when this job ends, however it ends, run CMD (a shell command) as a job of
+                        its own, once; it gets $NODUS_ENDED_JOB and takes no slot (e.g. notify-
+                        send, touch a file)
   --slots N             slots this job takes from its pools while running (default 1; 0: never
                         waits for one)
   --needs RES[=N]       named resources the job needs, e.g. gpu=2 or vivado (repeatable; see
@@ -132,7 +136,7 @@ usage: nodus run [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND] [
                  [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR] [--grace DUR]
                  [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD] [--cpu-limit DUR]
                  [--memory-max SIZE] [--cpus N] [--pin-cpus LIST] [--also-log FILE] [--strict]
-                 [--max-parallel MAX_PARALLEL] [-P N] [--slots N] [--needs RES[=N]]
+                 [--max-parallel MAX_PARALLEL] [-P N] [--on-end CMD] [--slots N] [--needs RES[=N]]
                  [--within-window] [--wait] [--json] [-q]
                  ...
 
@@ -140,7 +144,7 @@ submit a command and wait for it (exit code is the job's)
 
 With no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml
 
-Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), after("HH:MM"), before(...), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
+Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB), after("HH:MM"), before(...), delay(COND, "5m"), check(JOB, "name"), exists("/abs/path"), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
 
 positional arguments:
   command               command and arguments (use -- before it)
@@ -183,6 +187,9 @@ options:
                         flows: at most N tasks running at once
   -P, --priority N      admission order when slots are limited: higher first (default 0; flows:
                         every task)
+  --on-end CMD          when this job ends, however it ends, run CMD (a shell command) as a job of
+                        its own, once; it gets $NODUS_ENDED_JOB and takes no slot (e.g. notify-
+                        send, touch a file)
   --slots N             slots this job takes from its pools while running (default 1; 0: never
                         waits for one)
   --needs RES[=N]       named resources the job needs, e.g. gpu=2 or vivado (repeatable; see
@@ -272,7 +279,8 @@ options:
 ## nodus wait
 
 ```text
-usage: nodus wait [-h] [--timeout DUR] [--json] [-q] [-p PROJECT] [-s SCOPE] JOB [JOB ...]
+usage: nodus wait [-h] [--timeout DUR] [--json] [-q] [--tree] [--any] [-p PROJECT] [-s SCOPE]
+                  JOB [JOB ...]
 
 positional arguments:
   JOB
@@ -282,6 +290,9 @@ options:
   --timeout DUR         give up after DUR (90, 90s, 15m, 2h; a bare number is seconds)
   --json
   -q, --quiet
+  --tree                also wait for every job whose condition names these jobs, transitively
+                        (the whole chain started from them)
+  --any                 return as soon as one of them ends (its exit code)
   -p, --project PROJECT
                         look names up in this project (default: $NODUS_PROJECT, git repo name, or
                         'default')
@@ -659,7 +670,7 @@ options:
 ## nodus watch
 
 ```text
-usage: nodus watch [-h] [-p PROJECT] [-n SEC] [-a]
+usage: nodus watch [-h] [-p PROJECT] [-n SEC] [-a] [--bell]
 
 options:
   -h, --help            show this help message and exit
@@ -667,6 +678,7 @@ options:
                         only this project
   -n, --interval SEC    refresh period (default 1)
   -a, --active          start showing active jobs only
+  --bell                ring the terminal bell when a job ends (toggle with b)
 ```
 
 ## nodus tick
