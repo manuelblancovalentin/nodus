@@ -132,7 +132,7 @@ def render(rep: dict, color: bool = False) -> str:
     """Text histograms, one block per group, bins on rows."""
     lines = [f"{rep['description']}, by {rep['by']}"]
     if not rep["groups"]:
-        return lines[0] + "\n  no finished jobs"
+        return lines[0] + ("\n  no finished jobs with a tag" if rep["by"] == "tag" else "\n  no finished jobs")
     if rep["metric"] == "outcome":
         width = max(len(g["group"]) for g in rep["groups"])
         for g in rep["groups"]:

@@ -317,7 +317,8 @@ class Recap(ModalScreen[None]):
         self.since_text = since_text
 
     def _column(self, title: str, style: str, items: list) -> Text:
-        t = Text(f"{title} ({len(items)})\n", style=f"bold {style}")
+        t = Text()
+        t.append(f"{title} ({len(items)})\n", style=f"bold {style}")  # only the heading is coloured
         for it in items[:self.SHOWN]:
             name = fit_middle(Text(it["label"]), 34)
             t.append_text(name)
@@ -336,7 +337,7 @@ class Recap(ModalScreen[None]):
             with Horizontal(id="recap_cols"):
                 yield Static(self._column("✅ Completed", "green", self.s["succeeded"]), classes="recap_col ok")
                 yield Static(self._column("❌ Failed or stopped", "red", self.s["failed"]), classes="recap_col bad")
-                yield Static(self._column("🔵 Running", "blue", self.s["running"]), classes="recap_col run")
+                yield Static(self._column("🔵 Running", "dodger_blue1", self.s["running"]), classes="recap_col run")
             yield Label("any key closes  ·  nodus recap prints this", id="recap_hint")
 
     def on_key(self, event: events.Key) -> None:

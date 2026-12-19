@@ -98,6 +98,7 @@ class Recorder:
             os.execvpe(argv[0], argv, env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.last_key = None
+        self.shown_at = time.monotonic()  # when the newest frame appeared
 
     # -- driving
     def pump(self, seconds: float) -> None:
@@ -116,8 +117,8 @@ class Recorder:
                 if data:
                     self.stream.feed(data)
             if time.monotonic() >= next_frame:
-                self.capture(1 / FPS)
-                next_frame += 1 / FPS
+                self.capture()
+                next_frame = time.monotonic() + 1 / FPS  # rendering can be slower than FPS: never catch up
 
     def type(self, text: str, cps: float = 18, then: float = 0.4) -> None:
         for ch in text:
@@ -139,13 +140,17 @@ class Recorder:
         return (tuple(tuple((c.data, c.fg, c.bg, c.bold, c.reverse) for c in (sc.buffer[y][x] for x in range(sc.columns)))
                       for y in range(sc.lines)), (sc.cursor.x, sc.cursor.y, sc.cursor.hidden))
 
-    def capture(self, dt: float) -> None:
+    def capture(self) -> None:
+        """Each frame lasts as long as it really was on screen, however long rendering takes."""
+        now = time.monotonic()
+        if self.frames:
+            self.frames[-1][1] += now - self.shown_at
+        self.shown_at = now
         key = self.snapshot_key()
         if key == self.last_key and self.frames:
-            self.frames[-1][1] += dt
             return
         self.last_key = key
-        self.frames.append([self.render(), dt])
+        self.frames.append([self.render(), 0.0])
 
     def render(self) -> Image.Image:
         f, sc = self.fonts, self.screen
@@ -163,6 +168,7 @@ class Recorder:
         ox, oy = 20 + pad, 20 + bar + pad
         for y in range(sc.lines):
             row = sc.buffer[y]
+            wide = []  # two-cell markers, drawn after the row's backgrounds
             for x in range(sc.columns):
                 c = row[x]
                 fg, bg = color(c.fg, FG, c.bold), color(c.bg, BG)
@@ -172,8 +178,12 @@ class Recorder:
                 if bg != BG:
                     d.rectangle((px, py, px + f.w - 1, py + f.h - 1), fill=bg)
                 ch = c.data
-                if ch and ch != " ":
+                if ch in EMOJI:
+                    wide.append((ch, px, py, fg, c.bold))
+                elif ch and ch != " ":
                     self._glyph(d, ch, px, py, fg, c.bold)
+            for args in wide:
+                self._glyph(d, *args)
         if not sc.cursor.hidden and self.title.startswith("$"):
             px, py = ox + sc.cursor.x * f.w, oy + sc.cursor.y * f.h
             d.rectangle((px, py + 1, px + f.w - 1, py + f.h - 2), fill=(200, 204, 212))
@@ -194,6 +204,19 @@ class Recorder:
                 d.line((cx, py, cx, cy), fill=fg, width=w)
             if "d" in box:
                 d.line((cx, cy, cx, py + f.h), fill=fg, width=w)
+            return
+        if ch in EMOJI:  # the recap's markers, drawn: the fonts here have no colour emoji
+            fill, mark = EMOJI[ch]
+            x0, y0, s = px + 1, py + 2, f.h - 4
+            if mark == "o":
+                d.ellipse((x0, y0, x0 + s, y0 + s), fill=fill)
+            elif mark == "v":
+                d.rounded_rectangle((x0, y0, x0 + s, y0 + s), radius=3, fill=fill)
+                d.line((x0 + s * .22, y0 + s * .52, x0 + s * .42, y0 + s * .72, x0 + s * .78, y0 + s * .3),
+                       fill=(255, 255, 255), width=2)
+            else:
+                d.line((x0 + 2, y0 + 2, x0 + s - 2, y0 + s - 2), fill=fill, width=3)
+                d.line((x0 + 2, y0 + s - 2, x0 + s - 2, y0 + 2), fill=fill, width=3)
             return
         if ch in "▁▂▃▄▅▆▇█":
             frac = ("▁▂▃▄▅▆▇█".index(ch) + 1) / 8
@@ -246,6 +269,7 @@ BOX = {"─": "lr", "━": "lr", "│": "ud", "┃": "ud", "┌": "rd", "┐": "
        "▔": "", "▁": ""}
 BOX = {k: v for k, v in BOX.items() if v}
 HEAVY = set("━┃┏┓┗┛╸╺")
+EMOJI = {"✅": ((88, 181, 74), "v"), "❌": ((224, 82, 82), "x"), "🔵": ((64, 140, 235), "o")}
 
 
 # --------------------------------------------------------------------------- scenes
@@ -275,20 +299,31 @@ def scene_cli(home: str, proj: str) -> Recorder:
     r.run("clear", 0.3)
     r.run("nodus ls --all", 3.5)
     r.run("nodus tree sweep", 3.5)
+    r.run("nodus wait --any sweep/train", 1.0)
+    r.pump(9.0)                    # returns when the first training run ends
     r.run("nodus logs -n 4 train", 3.5)
+    r.run("clear", 0.3)
+    r.run("nodus submit -n publish --when 'delay(ok(report), \"10m\")' --on-end 'echo done >> ended.txt' -- python report.py", 1.2)
+    r.run("nodus show publish | grep condition", 3.0)
+    r.run("nodus stats --hist wall --bins 6", 4.0)
+    r.run("nodus recap --since 5m", 4.0)
     return r
 
 
 def scene_watch(home: str, proj: str) -> Recorder:
     env = environment(home)
     r = Recorder(["nodus", "watch"], 150, 42, env, proj, "nodus watch")
-    r.pump(3.0)                    # starts on the first running job, its log streaming
+    r.pump(4.5)                    # what ended while you were away
+    r.key("\x1b", 2.5)             # any key closes it; the first running job, its log streaming
     for _ in range(3):
-        r.key("\x1b[B", 0.45)      # down, to the sweep flow
+        r.key("\x1b[B", 0.45)      # down, to publish: its details show the delay it waits for
+    r.pump(2.5)
+    r.key("\x1b[B", 0.6)           # the sweep flow
     r.key("p", 2.5)                # processes of all its running tasks
     r.key("g", 2.5)                # its graph
     r.key("\x1b[B", 0.6)           # first training task
     r.key("l", 3.0)                # live log
+    r.mark = len(r.frames)         # the still for the guide: a training run's log streaming
     r.key("p", 2.5)                # its process tree
     r.key("l", 0.6)
     r.type("/lr=0.0", cps=8, then=1.2)  # filter
@@ -299,6 +334,10 @@ def scene_watch(home: str, proj: str) -> Recorder:
     r.key("n", 1.0)
     r.key("a", 2.0)                # active only
     r.key("a", 1.5)
+    r.key("2", 3.5)                # stats: how jobs ended, per project
+    r.key("m", 4.5)                # run time
+    r.key("3", 3.5)                # the stores you use, with their projects
+    r.key("1", 2.0)                # back to the jobs
     return r
 
 
@@ -308,15 +347,27 @@ def prepare(env: dict, proj: str) -> None:
         subprocess.run(["nodus", *args], env=env, cwd=proj, check=True, stdout=subprocess.DEVNULL,
                        input=stdin, text=True)
     nodus("slots", "6")
+    nodus("recap")                 # "last looked": now; what ends from here on is in the recap
+    nodus("submit", "-q", "-p", "audio", "-n", "align", "--", "sh", "-c", "sleep 1; exit 2")
+    for i, secs in enumerate((0.6, 1.2, 1.8, 2.5, 3.2)):  # finished work, for the recap and the stats
+        nodus("submit", "-q", "-p", "audio", "-n", f"transcribe-{i}", "--", "python", "-c",
+              f"import time; t=time.time()\nwhile time.time()-t<{secs}: pass")
+        nodus("submit", "-q", "-p", "audio", "-n", f"denoise-{i}", "--", "sleep", str(secs))
+    history = ["@audio/align"] + [f"@audio/{n}-{i}" for n in ("transcribe", "denoise") for i in range(5)]
+    subprocess.run(["nodus", "wait", *history], env=env, cwd=proj, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)  # all ended before the panel opens (align fails on purpose)
     nodus("submit", "-n", "prep", "--", "python", "prep.py")
+    nodus("submit", "-n", "evaluate-checkpoint-epoch-40-with-test-time-augmentation", "--after", "prep",
+          "--", "python", "train.py", "--lr", "0.02", "--epochs", "30")
     nodus("submit", "-n", "baseline", "-s", "ablation", "--", "python", "train.py", "--lr", "0.05", "--epochs", "30")
     nodus("submit", "-n", "nightly", "--when", 'ok(prep) && after("23:30")', "--", "python", "report.py")
     with open(os.path.join(proj, "sweep.toml")) as fh:
         text = fh.read().replace("--epochs 4", "--epochs 40").replace('when = "done(train)"', 'after = ["train"]')
     nodus("submit", "-P", "2", stdin=text)
     nodus("submit", "-n", "export", "--after", "sweep/compare", "--", "python", "report.py")
+    nodus("submit", "-n", "publish", "--when", 'delay(ok(export), "10m")', "--", "python", "report.py")
     nodus("submit", "-n", "lint", "--", "sh", "-c", "echo checking; exit 3")
-    time.sleep(2.5)
+    time.sleep(5)
 
 
 def cleanup(home: str) -> None:
@@ -353,7 +404,7 @@ def main() -> None:
             else:
                 prepare(environment(home), proj)
                 r = scene_watch(home, proj)
-                r.save_png(os.path.join(OUT, "watch.png"), index=len(r.frames) // 3)
+                r.save_png(os.path.join(OUT, "watch.png"), index=r.mark - 1)
                 r.save_gif(os.path.join(OUT, "demo-watch.gif"), scale=0.7)
                 r.key("q", 0.5)
                 r.close()

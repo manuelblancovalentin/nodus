@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/demo-watch.gif" alt="The nodus monitor panel: a live tree of projects, flows and jobs with CPU and memory, streaming logs, process trees and dependency graphs" width="100%"/>
+  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/demo-watch.gif" alt="The nodus monitor panel: a summary of what ended while you were away, a live tree of projects, flows and jobs with CPU and memory, a job waiting on a delay, streaming logs, process trees, dependency graphs, and the stats and stores views" width="100%"/>
 </p>
 
 You run many long jobs on a machine you share and don't administer: parameter sweeps, training runs,
@@ -97,7 +97,7 @@ should not do, and how they can ask for features: [docs/agents.md](https://githu
 ## Quick start
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/demo-cli.gif" alt="Submitting named jobs with dependencies and conditions, piping in a sweep, listing, drawing the tree and reading logs" width="85%"/>
+  <img src="https://raw.githubusercontent.com/manuelblancovalentin/nodus/main/docs/imgs/demo-cli.gif" alt="Submitting named jobs with dependencies and conditions, piping in a sweep, listing, drawing the tree, waiting for the first job to end, reading logs, a delayed job with an on-end command, run-time histograms and a recap" width="85%"/>
 </p>
 
 ```bash
