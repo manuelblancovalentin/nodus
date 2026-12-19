@@ -1,5 +1,110 @@
 # Changelog
 
+## 0.3.0
+
+Delays and evidence in conditions, being told when work ends, automatic archiving, a panel with
+stats and stores views and a recap of what ended while you were away, and a command to set up AI
+agents. The store format is unchanged (schema 1): 0.2.0 and 0.3.0 can share a store, and rolling
+back needs no restore. Jobs that use the new condition terms need 0.3.0 (see below).
+
+### Changed behaviour
+
+- **Finished jobs are archived automatically** (new default): succeeded, cancelled and skipped
+  jobs 3 days after they end, failed ones after 14. Archived jobs are hidden, never deleted
+  (`ls --archived`, `nodus archive --undo`). **The first nodus 0.3.0 command on a store archives
+  its old finished jobs.** To keep everything listed, run `nodus archive --auto off` once (with
+  0.3.0) before anything else, or set a longer policy (`--auto succeeded=30d,failed=90d`).
+- **Jobs whose condition uses `delay()`, `check()`, `exists()` or `cancelled()` are written with
+  job schema 3.** 0.2.0 leaves them `held` rather than starting them (tested with the published
+  0.2.0), but its `show`, `tree` and panel fail on such a condition. Upgrade every nodus used on a
+  store before using these terms. Other jobs are unchanged.
+- **Textual 0.86 or later is required** (was 0.80): older versions moved the log back to its first
+  column on every new line.
+
+### Conditions
+
+- **`delay(E, "D")`**: true once E has been true for D (`90s`, `5m`, `1h30m`, `2 days`, `01:30:00`).
+  `after("2026-12-18 16:30") || delay(ok(a) && ok(b), "1m")` starts at 16:30 or one minute after
+  both succeed, whichever comes first. Python: `nodus.delay(cond, "1m")`.
+  - Nothing sleeps and no slot is used: nodus wakes itself at the deadline (a systemd timer, or the
+    next nodus command without systemd).
+  - Each delay keeps its own clock, recorded in the job's events (`delay_started`, `delay_reset`),
+    so a restart continues the countdown. A missed deadline is caught up at the next tick, never
+    skipped, and the lateness is recorded.
+  - Delays combine like any other term: under `&&` the last to finish decides, under `||` the
+    first; two delays on the same job keep separate clocks; nested delays add up. If E stops being
+    true first (a dependency that is rerun), the clock starts again. A dependency that fails or is
+    cancelled makes the delayed job `dependency_failed`, as without a delay.
+  - `show`, `tree` and the panel print the time left. When a conditioned job starts, its events
+    record which parts of the condition were true (`condition_met`), and `show` prints it as
+    "started on".
+- A condition this version cannot read (from a newer nodus) is shown as written instead of failing.
+
+### Evidence and cancellation in conditions
+
+- **`check(J, "verified")`**: true when job J recorded that named check as passed (`nodus progress
+  --check verified --result pass`, or `nodus.check()`), false when it failed or J ended without it.
+- **`exists("/abs/path/VERIFIED")`**: true while a regular file is there; never false, so a missing
+  marker never rules a job out. Nothing reads the file. While a job waits on one, nodus looks again
+  every minute (one timer, not one per tick). The path is hidden in `--progress-only` and blinded
+  views. Publish markers atomically (write elsewhere, then rename).
+- **`cancelled(J)`**: true when J was cancelled, for clean-up jobs.
+- **`nodus cancel --dependents JOB`** also cancels every job not yet started whose condition names
+  JOB, down the chain. (A job waiting on `ok(JOB)` was already never started after a cancellation;
+  `done(JOB)` counts a cancellation as an end, and an `||` fallback such as `after()` still runs.)
+
+### Being told that work ended
+
+- **`nodus wait --tree JOB`** also waits for everything downstream of JOB (jobs whose condition
+  names it, transitively); **`--any`** returns when the first of the jobs ends, with its exit code.
+  Agents run `nodus wait` as a background command and are woken when it returns.
+- **`submit --on-end CMD`**: when the job ends, however it ends, CMD runs once as a job of its own
+  (`NAME.on-end`, no slot), with `$NODUS_ENDED_JOB` set.
+- **The panel's bell**: `nodus watch --bell`, or `b`, rings the terminal bell when a job ends and
+  says which.
+
+### Archiving and stores
+
+- **Finished jobs are archived automatically**, by age: succeeded, cancelled and skipped jobs 3
+  days after they end, failed ones after 14. Archived jobs are only hidden (`ls --archived`,
+  `nodus archive --undo`). Any nodus command or panel applies the policy, at most once an hour,
+  never in read-only mode. `nodus archive --auto` shows it; `--auto succeeded=1d,failed=4w`,
+  `--auto default` and `--auto off` change it per store; `--now` applies it at once.
+- **`nodus stores`** lists the stores you have used from the command line, current first, with job
+  counts and last use; `--projects` per project; `--forget PATH`. Only paths and times are kept, in
+  `$XDG_STATE_HOME/nodus-stores.json`.
+
+### The panel
+
+- **While you were away**: on opening, a summary of what ended since the panel was last open
+  (✅ completed, ❌ failed or stopped, 🔵 running); any key closes it. `nodus recap` prints it
+  (`--since 8h`, `--json`).
+- **Views**: `2` the stats (histograms per project, tag, name or day; `m` metric, `g` grouping),
+  `3` the stores you have used with their projects, `1` back to the jobs.
+- **Long names** are cut in the middle so their end stays visible; the row under the mouse or the
+  cursor scrolls its full name, with a tooltip.
+- **Text selection** in the log (drag; `Ctrl+C` copies), as in the details; `c` copies the
+  selected job's reference.
+- **The log keeps its horizontal scroll** as lines arrive. (Textual before 0.86 moved it back to
+  the first column on every line; nodus now requires 0.86 or later.)
+
+### Stats
+
+- **`nodus stats --hist METRIC`**: histograms of finished jobs per group (`--by project|tag|name|
+  day|state|all`): `wall` run time, `cpu` CPU time, `mem` peak memory, `eff` CPU efficiency,
+  `wait` queue wait, `outcome` with the success rate. `--json` gives the bins and counts.
+
+### Agents and documentation
+
+- **`nodus agents install`** copies the agent skills where an agent finds them (Claude Code:
+  `~/.claude/skills`; `--project-dir DIR`, `--dir PATH`), replacing only `nodus-*` skills;
+  `--dry-run`. **`nodus agents snippet`** prints the rules for a project's AGENTS.md or
+  CLAUDE.md; `nodus agents path` where the skills are.
+- **docs/agents.md**: how agents should use nodus (submit, chain, be woken by `nodus wait` in the
+  background, JSON, what not to touch), how they ask for features, and what nodus promises them.
+- **The README is short** (install, agents, quick start, a tour); every feature is documented in
+  **docs/guide.md**, which the website's pages now come from.
+
 ## 0.2.0
 
 The first stable release of the rewrite. It is the 0.2.0a5 code under the version, classifiers and

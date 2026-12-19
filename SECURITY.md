@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| The newest 0.2 release (currently 0.2.0) | yes: fixes go into the next release |
+| The newest release (currently 0.3.0) | yes: fixes go into the next release |
+| 0.2.0 | no: upgrade to 0.3.0, which keeps its store (no migration) |
 | 0.2 pre-releases (0.2.0a2 to 0.2.0a5) | no: upgrade to 0.2.0 |
 | Legacy 0.1.x | no: an unrelated earlier program, no longer maintained |
 

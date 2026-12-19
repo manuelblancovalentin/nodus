@@ -46,19 +46,33 @@ counts, and condition paths are hidden; see [confidentiality.md](confidentiality
 
 ## Asking for a feature
 
-When nodus cannot do something an agent needs, the agent should tell the user first. With the
-user's approval it can file a request on GitHub, where the maintainer triages it:
+When nodus gets in an agent's way, the agent posts it on GitHub itself, then tells its user the
+URL in one line. It carries on with its own work meanwhile and never waits for an answer. (An
+agent whose user has said not to post tells the user instead.)
+
+| The agent has | It posts |
+|---|---|
+| a concrete missing feature | an issue, labels `enhancement` and `from-agent` |
+| a bug | an issue, labels `bug` and `from-agent` |
+| a "how do I…" question the docs don't answer | a [Discussion](https://github.com/manuelblancovalentin/nodus/discussions) in Q&A |
+| an idea it can't yet make concrete | a Discussion in Ideas |
 
 ```bash
 gh issue list --repo manuelblancovalentin/nodus --state all --search "KEYWORDS"   # already asked?
-gh issue create --repo manuelblancovalentin/nodus --label enhancement \
+gh issue create --repo manuelblancovalentin/nodus --label enhancement --label from-agent \
   --title "Short description of the capability" --body-file request.md
 ```
 
-A good request says what the agent was trying to do, what it did instead, and what would have
-helped, with the nodus version (`nodus --version`). It must contain **nothing private**: no
-project, host, path, data, result or person's name. Describe the situation in neutral terms
-("a training run", "a marker file"). Issues are public. Bugs use the bug template.
+If an issue already covers it, the agent adds its case with `gh issue comment` instead. `gh` has
+no discussion command: the agent opens one on the Discussions page, or with `gh api graphql`
+(`createDiscussion`).
+
+A good request says what the agent was trying to do, what got in the way, what it would like
+(the commands it imagines), the workarounds it tried, and the nodus version (`nodus --version`).
+One problem per post, never twice. It must contain **nothing private**: no project, job, host,
+path, data, result or person's name. Describe the situation in neutral terms ("a training run",
+"a marker file"). Everything posted is public and permanent; if the problem can't be described
+without private details, the agent tells its user instead of posting.
 
 ## What nodus promises agents
 

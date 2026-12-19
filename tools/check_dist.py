@@ -555,9 +555,9 @@ def mixed_version_checks(prev: str, whl: str, work: str, base_py: str, version: 
         # the new version, while the old work runs
         cli("new", "submit", "-q", "-n", "waits-new", "--after", first, "--", "true")
         cli("new", "submit", "-q", "-n", "future", "--after", first, "--", "true")
-        bump = ("import json,os,sys\nfrom nodus.store import Store, SCHEMA\nst=Store(sys.argv[1])\n"
+        bump = ("import json,os,sys\nfrom nodus.store import Store, JOB_SCHEMA\nst=Store(sys.argv[1])\n"
                 "jid=[r['id'] for r in st.db.execute(\"SELECT id FROM jobs WHERE name='future'\")][0]\n"
-                "p=os.path.join(st.job_dir(jid),'spec.json'); s=json.load(open(p)); s['schema']=SCHEMA+1\n"
+                "p=os.path.join(st.job_dir(jid),'spec.json'); s=json.load(open(p)); s['schema']=JOB_SCHEMA+1\n"
                 "from nodus.util import write_json_atomic; write_json_atomic(p,s)\n")
         run([new_py, "-c", bump, store], env=env, check=True)
         cli("new", "submit", "-q", "-n", "newrun", "--", "sleep", "4")

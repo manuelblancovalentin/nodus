@@ -28,8 +28,8 @@ This machine runs long jobs with [nodus](https://github.com/manuelblancovalentin
   `nodus recap --json` (what ended since the user last looked).
 - A job's state is evidence-based: report `lost` or `unknown` as such, never as success.
 - Only cancel, rerun or archive jobs you or the user started. Never change another user's jobs.
-- If nodus lacks something you need, say so to the user; with their approval, file it as described
-  in https://github.com/manuelblancovalentin/nodus/blob/main/docs/agents.md#asking-for-a-feature
+- If nodus lacks something you need, post it on GitHub yourself, then tell the user the URL;
+  nothing private in it. How: https://github.com/manuelblancovalentin/nodus/blob/main/docs/agents.md#asking-for-a-feature
 """
 
 

@@ -16,7 +16,7 @@ reported only from evidence.
 It is not a cluster scheduler, not a workflow language, and not an experiment tracker. It works
 on one machine, as one user.
 
-## What it does (0.2.0)
+## What it does (0.3.0)
 
 Every item here is covered by the automated test suite. The *Tests* column names the files.
 
@@ -26,13 +26,18 @@ Every item here is covered by the automated test suite. The *Tests* column names
 | Evidence-based states | `succeeded`/`failed` only from a real exit code; otherwise `lost`, `unknown` or `running_unsupervised`, with evidence lines | `test_lifecycle.py`, `test_flows_cli.py` |
 | Whole process trees | Cancellation and CPU accounting cover every descendant, daemonized children included (exact with tier A) | `test_lifecycle.py`, `test_review.py` |
 | Dependencies and conditions | `--after`, and `--when 'ok(a) && !failed(b) && after("02:00")'` with three-valued logic | `test_conditions.py`, `test_flows_cli.py` |
+| Delays and evidence | `delay(E, "5m")` with clocks that survive restarts; `check(J, "verified")`, `exists("/path")`, `cancelled(J)`; `cancel --dependents` | `test_delay.py`, `test_evidence.py` |
 | Flows | A whole graph from TOML/JSON/Python, with matrix expansion and `max_parallel` | `test_flows_cli.py`, `test_session.py` |
 | Names and scopes | `@project/scope/name` references, bound at submit time | `test_names.py` |
 | Slots and priorities | Store-wide and per-project limits, weights, no starvation, no preemption | `test_slots.py` |
 | Named resources | GPUs and other devices handed out by id, licence counts, time windows | `test_resources.py` |
 | Progress and ETAs | Jobs report progress (CLI, Python, or a line in a file); bars and ETAs everywhere | `test_progress.py` |
 | Reruns and history | Numbered attempts, never overwritten; reruns go through admission; per-attempt and cumulative CPU/wall hours | `test_lifecycle.py`, `test_review.py`, `test_flows_cli.py` |
-| Live panel | A terminal dashboard: tree of jobs, logs, process trees, dependency graphs | `test_tui.py` |
+| Live panel | A terminal dashboard: tree of jobs, logs, process trees, dependency graphs; stats and stores views; a recap of what ended while you were away | `test_tui.py`, `test_recap.py` |
+| Being told work ended | `wait --tree`, `wait --any`, `submit --on-end CMD`, the panel's bell | `test_wait_hooks.py` |
+| Archiving and stores | Finished jobs archived by age, per-store policy; `nodus stores` lists the stores you use | `test_archiving.py`, `test_stores.py` |
+| Statistics | `stats --hist`: run time, CPU, memory, efficiency, queue wait and outcome, per project, tag, name or day | `test_histograms.py` |
+| Agent setup | `nodus agents install` copies the agent skills; `nodus agents snippet` prints rules for a project | `test_agents.py`, `test_skills.py` |
 | Passive observation | `nodus adopt PID`: watch a process nodus did not start, without ever acting on it | `test_adopt.py`, `test_observe_gate.py` |
 | Blinded view | `nodus blinded`: opaque ids, liveness, counters and usage only | `test_observe_gate.py` |
 | Local notifications | `nodus notify`: opt-in, deduplicated events in the store, explicit acknowledgement | `test_observe_gate.py` |

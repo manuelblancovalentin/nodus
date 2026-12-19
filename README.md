@@ -36,7 +36,7 @@ and keeps a durable record you can query at any later moment:
   **priority** order, within the **slots** you allow. Whole graphs of jobs can be piped in as one
   *flow*.
 
-> **Status: first stable release (0.2.0), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
+> **Status: stable (0.3.0), a complete rewrite.** It is incompatible with nodus 0.1.x, whose code
 > remains in the history under the tag `legacy-0.1.1`. Linux only.
 
 **Contents:** [Install](#install) · [Use it with your AI agent](#use-it-with-your-ai-agent) · [Quick start](#quick-start) · [What it does](#what-it-does) · [The guide](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md) · [More documentation](#more-documentation)
@@ -46,14 +46,14 @@ and keeps a durable record you can query at any later moment:
 Linux, Python >= 3.10. One install gives the CLI, the Python API and the monitor panel.
 
 ```bash
-pipx install "nodus==0.2.0"      # the nodus command, in its own environment (recommended)
-uv tool install "nodus==0.2.0"   # the same, with uv
-pip install "nodus==0.2.0"       # to `import nodus` from a project's virtual environment
-nodus --version                    # nodus 0.2.0
+pipx install "nodus==0.3.0"      # the nodus command, in its own environment (recommended)
+uv tool install "nodus==0.3.0"   # the same, with uv
+pip install "nodus==0.3.0"       # to `import nodus` from a project's virtual environment
+nodus --version                    # nodus 0.3.0
 nodus doctor                       # isolation tier, linger, store
 ```
 
-> **0.2.0 replaces the unrelated legacy 0.1.x** that `pip install nodus` used to give. A plain
+> **Since 0.2.0, nodus replaces the unrelated legacy 0.1.x** that `pip install nodus` used to give. A plain
 > `pip install nodus` (or `pipx`/`uv tool install nodus`) now installs this version too; naming it,
 > as above, keeps an install reproducible. An environment whose scripts still use the legacy
 > 0.1.x must pin `nodus==0.1.1` (see
@@ -62,7 +62,7 @@ nodus doctor                       # isolation tier, linger, store
 To try unreleased work instead, install a commit from `main` by its full hash:
 `pipx install "git+https://github.com/manuelblancovalentin/nodus@<COMMIT>"`.
 
-**For every user of a machine:** `sudo pipx install --global "nodus==0.2.0"` (pipx 1.5 or
+**For every user of a machine:** `sudo pipx install --global "nodus==0.3.0"` (pipx 1.5 or
 newer). Users share the read-only install, and each keeps a private store. Managed servers can
 install versions side by side, with every dependency locked by hash, and switch the default
 deliberately ([docs/deploy.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/deploy.md)).
