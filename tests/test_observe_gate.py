@@ -37,6 +37,23 @@ def queued(store, project="q"):
                                       env={}, tier="detached"))
 
 
+def no_tick_running(home, timeout=30):
+    """Wait until no admission pass for this store is running (an ended job's supervisor starts
+    one in the background, which may come after the job looks ended)."""
+    def idle():
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                cmd = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+            except OSError:
+                continue
+            if b"tick" in cmd and home.encode() in cmd:
+                return False
+        return True
+    wait_for(idle, timeout)
+
+
 def ended(store, jid, timeout=30):
     """Wait for an observation to settle by refreshing only: unlike api.wait, never ticks."""
     return wait_for(lambda: (st := store.refresh(jid))["state"] not in S.ACTIVE and st, timeout)
@@ -352,6 +369,7 @@ def test_blinded_view_exposes_only_the_allowlist_and_changes_nothing(home, spawn
                           cwd=str(work), env=dict(os.environ, CANARY_ENV="1", PATH=os.path.dirname(sys.executable)
                                                   + os.pathsep + os.environ["PATH"], PYTHONPATH=SRC))
         api.wait([done], st, timeout=30)
+        no_tick_running(home)  # the ended job's own admission pass would start the queued one
         q = queued(st, project="blind")  # runnable, never admitted by the view
         st.refresh(done)  # an unacknowledged notification exists
         acks_before = sorted(n for n in os.listdir(os.path.join(home, "events")) if n.endswith(".ack"))
