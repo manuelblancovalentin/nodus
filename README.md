@@ -132,7 +132,8 @@ nodus                                   # the live monitor panel (same as `nodus
 - **Flows:** a whole graph of jobs, piped in as TOML or JSON, with matrix sweeps. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#flows-a-whole-graph-as-one-job)
 - **Slots, priorities and resources:** at most N jobs at once; GPUs, licences and boards with
   device allocation and time windows. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#slots-and-priorities)
-- **Progress and milestones** reported by jobs, with bars and ETAs. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#progress-and-milestones)
+- **Progress and milestones** reported by jobs, with bars and ETAs; states, cycle counts and
+  gauges for loops and services, which show as stalled when they go silent. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#progress-and-milestones)
 - **Limits** on CPU time, memory and CPUs for a job's whole process tree. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#limits-cpu-time-memory-and-cpus)
 - **Reruns, accounting and stats:** every attempt kept; CPU and wall hours per project;
   histograms of run time, CPU, memory and success rate; automatic archiving. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#reruns-and-accounting)
@@ -153,7 +154,8 @@ runs nodus next does the admission work. [More](https://github.com/manuelblancov
    - supervisor, ledger, evidence-based states, conditions, flows, names and scopes;
    - slot pools and priorities;
    - named resources (GPUs, licences, boards) with device allocation and time windows;
-   - progress and milestones reported by jobs, with bars and ETAs;
+   - progress and milestones reported by jobs, with bars and ETAs; states, cycles, gauges and
+     stall detection for jobs without an end (`state()`, `stalled()` conditions);
    - CPU-time, memory and CPU limits for a job's whole process tree;
    - observing processes started outside nodus (`adopt`), strictly passive and kept apart from
      execution, with per-project blind or no-log defaults;

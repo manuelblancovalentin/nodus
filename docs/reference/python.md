@@ -132,6 +132,10 @@ Tasks of a flow.
 
 Condition: this job ended.
 
+### `Job.entered(self, state: 'str') -> "'Cond'"`
+
+Condition: this job has entered *state* (``nodus.state("ready")`` inside it).
+
 ### `Job.failed` (property)
 
 Condition: this job ended without success.
@@ -185,6 +189,10 @@ Change the priority while the job waits (a flow: its waiting tasks).
 
 The job's recorded specification (command, directory, conditions, limits...).
 
+### `Job.stalled` (property)
+
+Condition: this job has been stalled (silent longer than its stall_after).
+
 ### `Job.started` (property)
 
 Condition: this job started.
@@ -222,7 +230,8 @@ Submit a command (list = argv, str = shell). Returns a :class:`Job`.
 
 Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
 grace, tier, allow_daemons, env (extra variables), shell, and the limits cpu_limit ("40h"),
-memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]).
+memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]); stall_after ("10m": shown as
+stalled after that long without a progress line) and primary (what compact views show).
 
 ## `nodus.flow(spec, *, name: 'str | None' = None, project: 'str | None' = None, scope: 'str | None' = None, max_parallel: 'int | None' = None, tier: 'str | None' = None, cwd: 'str | None' = None, priority: 'int | None' = None) -> 'Job'`
 
@@ -347,6 +356,26 @@ Record a named check and its result from inside a job: ``nodus.check("case1", Tr
 word (``"pass"``, ``"fail"``, ``"skip"``, or the driver's own). Shown beside the job's state, even
 when the job then fails. Checking the same name again replaces its result. Outside nodus it
 does nothing and returns False.
+
+## `nodus.state(name: 'str') -> 'bool'`
+
+Report the job's current state from inside it: ``nodus.state("fetching")``. A state may
+change back and repeat (idle, fetching, idle, ...); nodus shows the time spent in it, and
+``state(JOB, "ready")`` conditions wait for it. Outside nodus it does nothing and returns False.
+
+## `nodus.cycle(count: 'int | None' = None) -> 'bool'`
+
+One more cycle done (``nodus.cycle()``), or the absolute count (``nodus.cycle(1234)``), for
+jobs that loop without an end. nodus shows the count, the last cycle's duration and the rate.
+
+## `nodus.beat() -> 'bool'`
+
+Say the job is alive. Any other progress report also counts; see submit's stall_after.
+
+## `nodus.gauge(name: 'str', value: 'float') -> 'bool'`
+
+A named level that goes up and down (``nodus.gauge("queue", 42)``); never turned into a
+fraction or a finish estimate.
 
 ## `nodus.adopt(pid: 'int', *, job=None, external_id=None, external_attempt=None, name: 'str | None' = None, project: 'str | None' = None, scope: 'str | None' = None, completion_file: 'str | None' = None, completion_map: 'str | None' = None, log: 'str | None' = None, progress_from: 'str | None' = None, progress_regex: 'str | None' = None, progress_file: 'str | None' = None, progress_format: 'str | None' = None, progress_map: 'str | None' = None, tags=(), no_log: 'bool' = False, blind: 'bool' = False, sample_every: 'float | None' = None) -> 'Job'`
 

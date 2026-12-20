@@ -36,7 +36,7 @@ from . import _shim as proc
 from . import milestones as MS
 
 FIELDS = ("id", "liveness", "registered_at", "attempt_started_at", "last_progress_at", "progress",
-          "done", "total", "cpu_s", "rss_bytes", "accounting")
+          "done", "total", "cycles", "cpu_s", "rss_bytes", "accounting")
 
 
 def _json(path: str):
@@ -47,8 +47,9 @@ def _json(path: str):
         return None
 
 
-def _progress(path: str) -> tuple[float | None, float | None, float | None, float | None]:
-    """(overall fraction, done, total, time of the last record): numbers only."""
+def _progress(path: str) -> tuple[float | None, float | None, float | None, float | None, int | None]:
+    """(overall fraction, done, total, time of the last record, cycles): numbers only. States,
+    gauges and their names are never kept."""
     st, last_t = MS.new_state(), None
     try:
         with open(path, errors="replace") as f:
@@ -60,7 +61,7 @@ def _progress(path: str) -> tuple[float | None, float | None, float | None, floa
                 if isinstance(ev.get("t"), (int, float)):
                     last_t = ev["t"]
     except OSError:
-        return None, None, None, None
+        return None, None, None, None, None
     frac = MS.overall(st)
     cur = next((m for m in st["milestones"] if m["name"] == st.get("current")), None) \
         or (st["milestones"][-1] if st["milestones"] else None)
@@ -71,7 +72,7 @@ def _progress(path: str) -> tuple[float | None, float | None, float | None, floa
             last_t = os.stat(path).st_mtime
         except OSError:
             pass
-    return frac, done, total, last_t
+    return frac, done, total, last_t, (st["cycles"] or {}).get("count")
 
 
 def _live_usage(pid: int, start) -> tuple[float | None, int | None]:
@@ -125,9 +126,9 @@ def view(home: str, project: str | None = None) -> list[dict]:
                 row["cpu_s"] = us.get("cpu_s")
                 row["accounting"] = us.get("accounting") or ("unavailable" if not sh else
                                                              "unavailable (ended before nodus recorded usage apart)")
-            frac, done, total, last = _progress(os.path.join(adir, "progress.jsonl"))
+            frac, done, total, last, cycles = _progress(os.path.join(adir, "progress.jsonl"))
             row.update(progress=None if frac is None else round(frac, 4), done=done, total=total,
-                       last_progress_at=last)
+                       last_progress_at=last, cycles=cycles)
         rows.append(row)
     return sorted(rows, key=lambda r: r["id"])
 
@@ -141,7 +142,8 @@ def render(rows: list[dict], now: float) -> str:
     out = [head]
     for r in rows:
         pct = f"{r['progress'] * 100:.0f}%" if r["progress"] is not None else "-"
-        cnt = f"{MS._num(r['done'])}/{MS._num(r['total'])}" if r["done"] is not None and r["total"] else "-"
+        cnt = f"{MS._num(r['done'])}/{MS._num(r['total'])}" if r["done"] is not None and r["total"] else \
+            (f"{r['cycles']:,} cycles" if r.get("cycles") is not None else "-")
         since = fmt_duration(now - r["attempt_started_at"]) if r["attempt_started_at"] else "-"
         last = fmt_duration(now - r["last_progress_at"]) + " ago" if r["last_progress_at"] else "-"
         cpu = fmt_duration(r["cpu_s"]) if r["cpu_s"] is not None else "-"

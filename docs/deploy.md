@@ -167,6 +167,10 @@ For an administrator, it means:
   - 0.3.0 writes job schema 3 for a job whose condition uses `delay()`, `check()`, `exists()` or
     `cancelled()`. 0.2.0 holds such a job, but its `show`, `tree` and panel fail on that
     condition: upgrade every version used on a store before using them.
+  - The next release writes job schema 4 for a job whose condition uses `state()` or
+    `stalled()`. 0.3.0 holds such a job and shows its condition as written. Progress files with
+    the new kinds of report (states, cycles, beats, gauges) are read correctly by 0.3.0, which
+    ignores those lines.
   - Between versions with the same schema, either may start any waiting job.
 - **Observers** (watchers of adopted processes) continue from the old version until the process
   ends or the user runs `nodus unobserve`. They only read `/proc` and write the observation's

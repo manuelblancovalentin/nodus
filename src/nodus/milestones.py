@@ -12,6 +12,18 @@ to. nodus only reads it. One line per update, JSON or a short text form::
 
     0.42        42%        3/10        train 3/10        train 42%        (text forms)
 
+Kinds for jobs without an end (0.4.0), each on a line of its own, never with the keys above (so
+0.3.0, which ignores lines without them, reads files that contain them)::
+
+    {"state": "fetching"}                    the current state: may change back and repeat
+    {"cycle": 1}       {"cycles": 1234}      one more cycle done, or an absolute count
+    {"beat": 1}                              alive (every line of any kind also counts)
+    {"gauge": "queue", "value": 42}          a level that goes up and down
+    {"primary": "state"}                     what compact views show: progress, state, cycles or a gauge
+
+    state=fetching    cycle    cycle=1234    beat    gauge queue=42      (text forms; the last word
+                                                                          is never a number)
+
 A line without ``step`` updates the current milestone. A job that never names one has a single,
 unnamed milestone: the same model, one level. Moving to another milestone closes the current one
 (it then counts as complete, and shows what it last reported if that was short of its total).
@@ -25,6 +37,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 FILE = "progress.jsonl"
@@ -35,7 +48,21 @@ ENV = "NODUS_PROGRESS"
 
 
 def new_state() -> dict:
-    return {"milestones": [], "current": None, "updated": None, "lines": 0, "checks": []}
+    return {"milestones": [], "current": None, "updated": None, "lines": 0, "checks": [],
+            "state": None, "cycles": None, "gauges": {}, "primary": None, "kinds": [],
+            "first_t": None, "last_t": None, "max_gap": None, "beats": 0, "early_untimed": False}
+
+
+# Bounds on what is kept in memory per job (the file itself is the job's and is never rewritten).
+MAX_CHANGES = 64        # recent state changes, with their times
+MAX_STATES = 256        # distinct state names ever entered (exact below this, for state())
+MAX_DURATIONS = 64      # recent cycle durations, for the rate
+MAX_GAUGES = 64         # gauge names
+NAME_LEN = 80
+
+_KEYS = ("state", "cycle", "cycles", "beat", "gauge", "primary")
+_TEXT_KV = re.compile(r"^(state|cycle)=(\S.*)$")
+_TEXT_GAUGE = re.compile(r"^gauge\s+(\S+)=(\S+)$")
 
 
 _RESULTS = {"pass": "passed", "passed": "passed", "ok": "passed", "success": "passed", "succeeded": "passed",
@@ -69,10 +96,34 @@ def _has_data(m: dict) -> bool:
     return m["done"] is not None or m["fraction"] is not None or m["total"] is not None
 
 
+def _text_kind(line: str) -> dict | None:
+    """The 0.4.0 text forms (none of which 0.3.0 reads: no number as the last word)."""
+    if line in ("beat", "cycle"):
+        return {line: 1}
+    m = _TEXT_KV.match(line)
+    if m:
+        if m.group(1) == "state":
+            return {"state": m.group(2).strip()}
+        try:
+            return {"cycles": float(m.group(2))}
+        except ValueError:
+            return None
+    m = _TEXT_GAUGE.match(line)
+    if m:
+        try:
+            return {"gauge": m.group(1), "value": float(m.group(2))}
+        except ValueError:
+            return None
+    return None
+
+
 def parse_line(line: str) -> dict | None:
     line = line.strip()
     if not line:
         return None
+    kind = _text_kind(line)
+    if kind is not None:
+        return kind
     if line.startswith("{"):
         try:
             ev = json.loads(line)
@@ -94,10 +145,94 @@ def parse_line(line: str) -> dict | None:
     return ev
 
 
-def apply(st: dict, ev: dict) -> None:
-    """Fold one event into the state."""
-    t = ev.get("t") if isinstance(ev.get("t"), (int, float)) else None
+def _num_ok(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and abs(x) != float("inf")
+
+
+def _seen(st: dict, kind: str) -> None:
+    if kind not in st["kinds"]:
+        st["kinds"].append(kind)
+
+
+def _activity(st: dict, t: float | None, timed: bool = True) -> None:
+    """Every line is a heartbeat: keep the first and last times and the longest silence between.
+    A line without its own time only moves the last time (to when the file was read, an upper
+    bound): read again from scratch, every such line gets that one time, which says nothing about
+    the silences between them."""
+    if t is None:
+        return
+    if not timed:
+        st["last_t"] = t if st["last_t"] is None else max(st["last_t"], t)
+        if st["first_t"] is None:
+            st["early_untimed"] = True  # the silence before the first timed line is not known
+        return
+    if st["last_t"] is not None and t > st["last_t"]:
+        gap = t - st["last_t"]
+        if st["max_gap"] is None or gap > st["max_gap"][0]:
+            st["max_gap"] = (gap, st["last_t"])
+    if st["first_t"] is None:
+        st["first_t"] = t
+    st["last_t"] = t if st["last_t"] is None else max(st["last_t"], t)
+
+
+def _apply_kind(st: dict, ev: dict, t: float | None) -> bool:
+    """The kinds for jobs without an end. True if *ev* was one of them."""
+    done = False
+    if isinstance(ev.get("state"), str) and ev["state"].strip():
+        name = ev["state"].strip()[:NAME_LEN]
+        cur = st["state"]
+        if cur is None:
+            cur = st["state"] = {"name": None, "since": None, "changes": [], "entered": [], "count": 0}
+        if cur["name"] != name:
+            cur["name"], cur["since"] = name, t
+            cur["count"] += 1
+            cur["changes"] = (cur["changes"] + [[t, name]])[-MAX_CHANGES:]
+            if name not in cur["entered"] and len(cur["entered"]) < MAX_STATES:
+                cur["entered"].append(name)
+        _seen(st, "state")
+        done = True
+    add, absolute = ev.get("cycle"), ev.get("cycles")
+    if (add is True or _num_ok(add)) or _num_ok(absolute):
+        cy = st["cycles"]
+        if cy is None:
+            cy = st["cycles"] = {"count": 0, "last_t": None, "last_s": None, "durations": []}
+        if _num_ok(absolute):
+            cy["count"] = max(0, int(absolute))
+        else:
+            cy["count"] += 1 if add is True else max(0, int(add))
+        if t is not None:
+            if cy["last_t"] is not None and t >= cy["last_t"]:
+                cy["last_s"] = t - cy["last_t"]
+                cy["durations"] = (cy["durations"] + [cy["last_s"]])[-MAX_DURATIONS:]
+            cy["last_t"] = t
+        _seen(st, "cycles")
+        done = True
+    if isinstance(ev.get("gauge"), str) and ev["gauge"].strip() and _num_ok(ev.get("value")):
+        name, v = ev["gauge"].strip()[:NAME_LEN], float(ev["value"])
+        g = st["gauges"].get(name)
+        if g is None and len(st["gauges"]) < MAX_GAUGES:
+            g = st["gauges"][name] = {"value": v, "t": t, "min": v, "max": v}
+            _seen(st, "gauge:" + name)
+        if g is not None:
+            g.update(value=v, t=t, min=min(g["min"], v), max=max(g["max"], v))
+        done = True
+    if ev.get("beat") is not None and ev.get("beat") is not False:
+        st["beats"] += 1
+        done = True
+    if isinstance(ev.get("primary"), str) and ev["primary"].strip():
+        st["primary"] = ev["primary"].strip()[:NAME_LEN]
+        done = True
+    return done
+
+
+def apply(st: dict, ev: dict, t_default: float | None = None) -> None:
+    """Fold one event into the state. *t_default*: the time to count an untimed line as written
+    (the file's modification time when it was read), for heartbeats and states only."""
+    t = ev.get("t") if _num_ok(ev.get("t")) else None
     st["lines"] += 1
+    _activity(st, t if t is not None else t_default, timed=t is not None)
+    if any(k in ev for k in _KEYS) and _apply_kind(st, ev, t if t is not None else t_default):
+        return
     if isinstance(ev.get("check"), str) and ev["check"].strip():
         name, res = ev["check"].strip()[:120], check_result(ev.get("result"))
         if res is None:
@@ -122,6 +257,7 @@ def apply(st: dict, ev: dict) -> None:
     keys = ("progress", "done", "total", "message")
     if "step" not in ev and not any(k in ev for k in keys):
         return
+    _seen(st, "progress")
     name = ev.get("step")
     name = name if isinstance(name, str) else None
     cur = st["current"]
@@ -204,16 +340,22 @@ class Reader:
             for raw in lines:
                 ev = parse_line(raw.decode(errors="replace"))
                 if ev is not None:
-                    apply(st, ev)
+                    apply(st, ev, stt.st_mtime)
             if not st["updated"]:
                 st["updated"] = stt.st_mtime
         self._cache[path] = (off, ino, partial, st)
-        return st if st["milestones"] or st.get("checks") else None
+        return st if has_any(st) else None
 
     def forget_except(self, paths) -> None:
         keep = set(paths)
         for p in [p for p in self._cache if p not in keep]:
             del self._cache[p]
+
+
+def has_any(st: dict) -> bool:
+    """Whether the folded state has anything to show."""
+    return bool(st["milestones"] or st.get("checks") or st.get("state") or st.get("cycles")
+                or st.get("gauges") or st.get("beats"))
 
 
 _reader = Reader()
@@ -269,6 +411,53 @@ def start_eta(store, job_id: int, now: float, reader: Reader | None = None) -> f
 
 
 # --------------------------------------------------------------------------- writing
+
+
+def write_many(path: str | None, evs: list[dict]) -> bool:
+    """Append several events in one write (each on its own line, all with the same time)."""
+    from . import policy
+
+    path = path or os.environ.get(ENV)
+    if not path or not evs:
+        return False
+    policy.guard("writing progress")
+    now = round(time.time(), 3)
+    data = b"".join((json.dumps(dict({k: v for k, v in ev.items() if v is not None}, t=ev.get("t", now)),
+                                separators=(",", ":")) + "\n").encode() for ev in evs)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    return True
+
+
+WATCH_FILE = "progress-watch.json"  # in the store: jobs whose progress some waiting job's condition reads
+
+
+def notify(path: str | None) -> bool:
+    """After writing something a condition may read (a state, a check): if a waiting job's
+    condition reads this job's progress, start an admission tick now (detached) instead of letting
+    it wait for the next scheduled look. The scheduler keeps the list of such jobs. Never raises."""
+    try:
+        path = os.path.abspath(path or os.environ.get(ENV) or "")
+        adir = os.path.dirname(path)                     # <home>/jobs/<id>/attempts/<n>
+        jdir = os.path.dirname(os.path.dirname(adir))    # <home>/jobs/<id>
+        home = os.path.dirname(os.path.dirname(jdir))
+        jid = int(os.path.basename(jdir))
+        with open(os.path.join(home, WATCH_FILE)) as f:
+            watched = json.load(f).get("jobs") or []
+        if jid not in watched:
+            return False
+        import subprocess
+
+        from . import launch as L
+
+        subprocess.Popen(L.tick_command(home), cwd="/", start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        return True
+    except Exception:  # noqa: BLE001 - a missed fast path only means the next scheduled look sees it
+        return False
 
 
 def write(path: str | None, ev: dict) -> bool:
@@ -406,7 +595,8 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
         if not ms:
             return None
         return {"fraction": sum(m["fraction"] for m in ms) / len(ms), "milestones": ms, "message": None,
-                "flow": True, "updated": updated, "checks": checks}
+                "flow": True, "updated": updated, "checks": checks, "state": None, "cycles": None,
+                "gauges": {}, "primary": "progress", "first_t": None, "last_t": None, "max_gap": None}
     st = for_job(store, job_id, reader)
     if st is None:
         return None
@@ -424,7 +614,29 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
     if state == "succeeded":
         frac = 1.0
     return {"fraction": frac, "milestones": ms, "message": cur["message"] if cur else None, "flow": False,
-            "updated": st["updated"], "checks": [dict(c) for c in st.get("checks", [])]}
+            "updated": st["updated"], "checks": [dict(c) for c in st.get("checks", [])],
+            "state": _copy_state(st["state"]), "cycles": dict(st["cycles"]) if st["cycles"] else None,
+            "gauges": {k: dict(v) for k, v in st["gauges"].items()}, "primary": primary_of(st),
+            "first_t": st["first_t"], "last_t": st["last_t"], "early_untimed": st["early_untimed"],
+            "max_gap": list(st["max_gap"]) if st["max_gap"] else None}
+
+
+def _copy_state(s: dict | None) -> dict | None:
+    if s is None:
+        return None
+    return dict(s, changes=[list(c) for c in s["changes"]], entered=list(s["entered"]))
+
+
+def primary_of(st: dict) -> str | None:
+    """What compact views show: the declared primary if the job reported it, else the first kind
+    reported. 'progress' (milestones), 'state', 'cycles' or a gauge's name."""
+    kinds = []
+    for k in st.get("kinds", []):
+        kinds.append(k[6:] if k.startswith("gauge:") else k)
+    want = st.get("primary")
+    if want in kinds:
+        return want
+    return kinds[0] if kinds else None
 
 
 CHECK_MARK = {"passed": "✓", "failed": "✗", "skipped": "–"}
@@ -440,7 +652,122 @@ def checks_line(checks: list[dict]) -> str:
                                                                                  if x[0] in order else 3, x[0])))
 
 
-def as_json(pg: dict | None, state: str | None, started: float | None, now: float) -> dict | None:
+# --------------------------------------------------------------------------- jobs without an end
+
+
+def stall(pg: dict | None, stall_after: float | None, started: float | None, now: float,
+          running: bool) -> dict | None:
+    """The job is stalled now: running, and silent (no progress line of any kind) for longer than
+    *stall_after* since its last line, or since it started if it never wrote one. Display only:
+    it changes no outcome. {"since", "silent_s", "limit_s"} or None."""
+    if not running or not stall_after:
+        return None
+    last = (pg or {}).get("last_t") or started
+    if last is None:
+        return None
+    if now - last <= stall_after:
+        return None
+    return {"since": round(last + stall_after, 3), "silent_s": round(now - last, 1), "limit_s": stall_after}
+
+
+def has_stalled(pg: dict | None, stall_after: float | None, started: float | None, ended: float | None,
+                now: float) -> bool:
+    """Whether the attempt has been stalled at any point: a silence longer than *stall_after*
+    between its start and its first line, between two lines, or after its last line (until it
+    ended, or now). Read from the file's times, so a stall that ended before anyone looked still
+    counts. Lines written without a time count from when the file was read."""
+    if not stall_after or started is None:
+        return False
+    pg = pg or {}
+    gaps = []
+    first, last = pg.get("first_t"), pg.get("last_t")
+    if first is not None:
+        if not pg.get("early_untimed"):
+            gaps.append(first - started)
+    elif last is None:  # never wrote a line
+        gaps.append((ended or now) - started)
+    if pg.get("max_gap"):
+        gaps.append(pg["max_gap"][0])
+    if last is not None:
+        gaps.append((ended or now) - last)
+    return any(g > stall_after for g in gaps)
+
+
+def _int(n: float) -> str:
+    return f"{int(n):,}"
+
+
+def cycles_text(cy: dict, now: float | None = None) -> str:
+    """'cycle 1,234 · 42s · 85/h': the count, the last cycle's duration, the recent rate."""
+    from .util import fmt_duration
+
+    parts = [f"cycle {_int(cy['count'])}"]
+    if cy.get("last_s") is not None:
+        parts.append(fmt_duration(cy["last_s"]))
+    d = cy.get("durations") or []
+    if d and sum(d) > 0:
+        rate = len(d) / sum(d) * 3600
+        parts.append(f"{rate:,.0f}/h" if rate >= 1 else f"{rate * 24:,.1f}/day")
+    return " · ".join(parts)
+
+
+def state_text(s: dict, now: float) -> str:
+    """'fetching 12s': the state and the time spent in it."""
+    from .util import fmt_duration
+
+    if s.get("since") is None:
+        return s["name"]
+    return f"{s['name']} {fmt_duration(max(0.0, now - s['since']))}"
+
+
+def gauge_text(name: str, g: dict) -> str:
+    return f"{name} {_num(g['value'])}"
+
+
+def primary_text(pg: dict, now: float, running: bool = True) -> str | None:
+    """The compact text of the primary kind when it is not progress, else None."""
+    p = pg.get("primary")
+    if p in (None, "progress"):
+        return None
+    if p == "state" and pg.get("state"):
+        return state_text(pg["state"], now) if running else pg["state"]["name"]
+    if p == "cycles" and pg.get("cycles"):
+        return cycles_text(pg["cycles"], now)
+    if p in (pg.get("gauges") or {}):
+        return gauge_text(p, pg["gauges"][p])
+    return None
+
+
+def empty_summary() -> dict:
+    """The summary of a job that reported nothing yet (so a silent job can still show as stalled)."""
+    return {"fraction": None, "milestones": [], "message": None, "flow": False, "updated": None, "checks": [],
+            "state": None, "cycles": None, "gauges": {}, "primary": None, "first_t": None, "last_t": None,
+            "early_untimed": False, "max_gap": None}
+
+
+def stall_after_of(store, job_id: int) -> float | None:
+    try:
+        v = store.spec(job_id).get("stall_after")
+    except Exception:  # noqa: BLE001 - no spec, no stall
+        return None
+    return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
+def job_json(store, job_id: int, state: str | None, started: float | None, now: float,
+             reader: Reader | None = None) -> dict | None:
+    """The `progress` record of one job, stall included (a job that reported nothing at all can
+    still be stalled)."""
+    from . import states as S
+
+    pg = summary(store, job_id, state, reader)
+    sa = stall_after_of(store, job_id) if state in S.LAUNCHED else None
+    if pg is None and stall(None, sa, started, now, True):
+        pg = empty_summary()
+    return as_json(pg, state, started, now, sa)
+
+
+def as_json(pg: dict | None, state: str | None, started: float | None, now: float,
+            stall_after: float | None = None) -> dict | None:
     """The stable progress record of `show --json` and `ls --json` (None: the job reported none)."""
     if pg is None:
         return None
@@ -462,4 +789,21 @@ def as_json(pg: dict | None, state: str | None, started: float | None, now: floa
                        for m in pg["milestones"]],
         "checks": [{"name": c["name"], "result": c["result"], "at": c["t"], "message": c["message"]}
                    for c in pg.get("checks", [])],
+        "primary": pg.get("primary"),
+        "state": None if not pg.get("state") else {
+            "name": pg["state"]["name"], "since": pg["state"]["since"], "changes": pg["state"]["count"],
+            "recent": [{"at": t, "name": n} for t, n in pg["state"]["changes"]]},
+        "cycles": None if not pg.get("cycles") else {
+            "count": pg["cycles"]["count"], "last_at": pg["cycles"]["last_t"],
+            "last_s": None if pg["cycles"]["last_s"] is None else round(pg["cycles"]["last_s"], 3),
+            "per_hour": _rate(pg["cycles"])},
+        "gauges": {k: {"value": g["value"], "at": g["t"], "min": g["min"], "max": g["max"]}
+                   for k, g in (pg.get("gauges") or {}).items()},
+        "last_activity_at": pg.get("last_t"),
+        "stalled": stall(pg, stall_after, started, now, state in S.LAUNCHED),
     }
+
+
+def _rate(cy: dict) -> float | None:
+    d = cy.get("durations") or []
+    return round(len(d) / sum(d) * 3600, 3) if d and sum(d) > 0 else None

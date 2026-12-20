@@ -102,6 +102,11 @@ def progress_cell(pg: dict, state: str, now: float) -> Text:
     """Table cell: a coloured bar, the percentage, and the current milestone with its count."""
     f = pg["fraction"]
     t = bar_text(f, 12, state, now)
+    other = MS.primary_text(pg, now, state not in S.TERMINAL)
+    if other:  # a state, a cycle count or a gauge: no percentage to show
+        t.append(" " + other, style="bold" if state in S.LAUNCHED else "")
+        t.truncate(PROG_W, overflow="ellipsis")
+        return t
     t.append(f" {f * 100:3.0f}%" if f is not None else "    …",
              style="bold" if state in S.LAUNCHED else "")
     cur = next((m for m in pg["milestones"] if m["current"]), None)
@@ -558,6 +563,7 @@ class NodusApp(App):
         self.selected: str | None = None
         self.rates = M.RateTracker()
         self.progress = MS.Reader()
+        self.stall_after: dict[int, float | None] = {}  # --stall-after per job (specs never change)
         self.prog_done: dict[int, tuple] = {}  # finished jobs: (attempts, summary), never re-read
         self.proc_rates = M.RateTracker()
         self.live: dict[int, dict] = {}
@@ -953,6 +959,10 @@ class NodusApp(App):
         label = S.wait_label(st, r["queue"])
         shown = Text(label, style="yellow italic") if label else state_text(st, bool(r["resolved"]))
         pg = self._progress(r)
+        if st in S.LAUNCHED and n.kind != "flow":
+            stalled = MS.stall(pg, self._stall_after(r["id"]), r["started"], now, True)
+            if stalled:
+                shown.append(f" · stalled {fmt_duration(stalled['silent_s'])}", style="yellow")
         prog, left = Text(""), Text("")
         if pg:
             prog = progress_cell(pg, st, now)
@@ -971,6 +981,12 @@ class NodusApp(App):
                      if (lv.get("cpu_s") is not None or r["cpu_s"] is not None) else ""),
                 Text(fmt_time(r["started"])[5:16] if r["started"] else ""),
                 Text(policy.HIDDEN if policy.progress_only() else cli._one_line(r["cmd"])[:200], style="dim"))
+
+    def _stall_after(self, jid: int) -> float | None:
+        """A job's --stall-after (its spec never changes, so it is read once)."""
+        if jid not in self.stall_after:
+            self.stall_after[jid] = MS.stall_after_of(self.store, jid)
+        return self.stall_after[jid]
 
     def _progress(self, r: dict) -> dict | None:
         """Progress to draw for a row; finished jobs are read once."""
@@ -1278,9 +1294,28 @@ class NodusApp(App):
 
     def _details_progress(self, jid: int, st: dict, line, out: Text) -> None:
         pg = MS.summary(self.store, jid, st["state"], self.progress)
+        now = time.time()
+        running = st["state"] in S.LAUNCHED
+        sa = self._stall_after(jid) if running else None
+        stalled = MS.stall(pg, sa, st.get("started"), now, running)
+        if stalled:
+            line("Stalled", Text(f"silent {fmt_duration(stalled['silent_s'])} (limit {fmt_duration(sa)}); "
+                                 "still running, nothing was done to it", style="yellow"))
+        if pg and pg.get("state"):
+            s = pg["state"]
+            t = Text(MS.state_text(s, now) if running else s["name"], style="bold")
+            if s["count"] > 1:
+                shown = [n for _, n in s["changes"][-5:]]
+                t.append(f"  ({s['count']} states: " + ("… → " if s["count"] > len(shown) else "")
+                         + " → ".join(shown) + ")", style="dim")
+            line("State", t)
+        if pg and pg.get("cycles"):
+            line("Cycles", Text(MS.cycles_text(pg["cycles"], now)))
+        for name, g in ((pg or {}).get("gauges") or {}).items():
+            line("Gauge", Text(MS.gauge_text(name, g)).append(
+                f"  (min {MS._num(g['min'])}, max {MS._num(g['max'])})", style="dim"))
         if not pg or not (pg["milestones"] or pg["fraction"] is not None or pg.get("checks")):
             return
-        now = time.time()
         width = max(24, self.query_one("#details").size.width - 2)
         f = pg["fraction"]
         head = bar_text(f, max(8, width - 11 - 14), st["state"], now)

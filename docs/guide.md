@@ -107,6 +107,8 @@ The last one starts at 16:30, or one minute after both `a` and `b` succeed, whic
 | `started(job)` | it was launched | it ended without ever launching |
 | `cancelled(job)` | it was cancelled | it ended any other way |
 | `check(job, "name")` | the job recorded that named check as passed (`nodus progress --check name --result pass`) | the check failed, or the job ended without it |
+| `state(job, "name")` | the job has entered that state (`nodus progress --state name`), even if it moved on since | the job ended without entering it |
+| `stalled(job)` | the job has been silent longer than its `--stall-after` while running, even if it reported again since | the job ended without that happening |
 | `exists("/abs/path")` | a regular file is there (never read) | never: absence is not evidence |
 | `after("T")` | from time T on | never |
 | `before("T")` | until time T | from T on |
@@ -142,6 +144,22 @@ or at a fixed cutoff:
 
 ```bash
 nodus submit --when 'after("2026-12-18 16:30") || delay(exists("/data/run-A/VERIFIED") && exists("/data/run-B/VERIFIED"), "1m")' -- ./evaluate.sh
+```
+
+**What a job reports.** `state()` and `stalled()` read the other job's progress file (see
+[Jobs without an end](#jobs-without-an-end-states-cycles-heartbeats-gauges)). They mean that
+something **has happened**, not that it is true right now: nothing runs nodus continuously, so a
+`ready` that lasts a second between two looks is still seen, and a job that was released is never
+held again. A job that ends without it happening makes its dependents skip. While a job waits on
+`check()` or `state()` of a running job, nodus looks again every 15 seconds, and at once when the
+job reports through `nodus progress` or the Python helpers; for `stalled()` it looks at the moment
+the silence would pass the limit. `stalled(job)` is refused at submit if that job declares no
+`--stall-after`.
+
+```bash
+nodus submit -n server --stall-after 10m -- ./serve.sh
+nodus submit --when 'state(server, "ready")' -- ./client.sh      # start once the server is ready
+nodus submit --when 'stalled(server)' -- ./notify.sh             # act on a hang
 ```
 
 `nodus cancel --dependents JOB` also cancels every job not yet started whose condition names JOB,
@@ -341,6 +359,49 @@ nodus.check("val_loss_below_0.3", loss < 0.3)        # a named check: True/False
   `0.42`, `42%`, `3/10`, `train 3/10`. Lines nodus can't read are skipped. Each job also gets
   `$NODUS_JOB` and `$NODUS_ATTEMPT`.
 
+### Jobs without an end: states, cycles, heartbeats, gauges
+
+Some jobs have no fraction to report: a polling or ingest loop, a service, a watcher. They report
+these instead, combined freely with each other and with the progress above:
+
+```bash
+nodus progress --state fetching          # the current state; it may change back and repeat
+nodus progress --cycle                   # one more cycle done (or --cycle 1234: the count)
+nodus progress --gauge queue=42          # a level that goes up and down (repeatable)
+nodus progress --beat                    # alive; any other report counts too
+nodus progress --primary state           # what compact views show: progress, state, cycles or a gauge
+nodus submit --stall-after 10m -- ./serve.sh
+```
+
+```python
+nodus.state("fetching"); nodus.cycle(); nodus.gauge("queue", 42); nodus.beat()
+nodus.submit("./client.sh", when=server.entered("ready"))   # or when=server.stalled
+```
+
+- **State:** nodus shows the current one and the time spent in it (`fetching 12s`), and keeps the
+  recent changes. It never moves the bar or the ETA.
+- **Cycles:** the count, the last cycle's duration and the recent rate (`cycle 1,234 · 42s · 85/h`).
+  No ETA: there is no end.
+- **Gauges:** the last value, with its minimum and maximum. Never turned into a fraction or an ETA.
+- **Stalled:** with `--stall-after DUR`, a running job that writes no progress line of any kind for
+  longer than DUR (counted from its start if it never writes one) shows as `running · stalled 14m`
+  in `ls`, the panel and `show`. That is distinct from `lost` and `unknown`, which are about the
+  process; here the process is alive but silent, which is what a job stuck on a lock or a dead
+  mount looks like. **It is only shown, and testable with `stalled()`:** nodus never stops,
+  fails or retries the job for it.
+- **Which one shows:** compact views (the `PROGRESS` column, the panel's row) show the primary
+  kind: the one named with `--primary` (at submit, or by the job), or else the first one the job
+  reported. `show`, the panel's details and `show --json` show all of them; the JSON `progress`
+  record gains `primary`, `state`, `cycles`, `gauges`, `last_activity_at` and `stalled`.
+- **In the file:** `{"state": "fetching"}`, `{"cycle": 1}`, `{"cycles": 1234}`, `{"beat": 1}`,
+  `{"gauge": "queue", "value": 42}`, `{"primary": "state"}`, or the text forms `state=fetching`,
+  `cycle`, `cycle=1234`, `beat`, `gauge queue=42`. nodus 0.3.0 ignores all of these, so jobs on a
+  store shared with an older version are read correctly by both. Lines written without a time
+  (plain `echo`) count as written when nodus reads the file; `nodus progress` and the Python
+  helpers add exact times, which `stalled()` needs to see a silence that is already over.
+- **Hidden views:** `--progress-only` shows state and gauge names (like step names); `nodus
+  blinded` shows cycle counts and the time of the last report, never names.
+
 ## Limits: CPU time, memory and CPUs
 
 ```bash
@@ -443,7 +504,8 @@ nodus --progress-only watch      # both, and progress messages hidden: bars, cou
 - **Progress only** also hides, in every view (text, JSON, the panel), the fields that can carry a
   result: progress messages, commands and their arguments, working directories, git details,
   environments, evidence lines and log or completion paths. It still shows names, tags, states,
-  exit codes, timings, progress numbers and resource usage, and the store still holds everything.
+  exit codes, timings, progress numbers, state and gauge names, and resource usage, and the store
+  still holds everything.
 - Both read-only modes also refuse writing progress (`nodus progress`, `nodus.progress()`,
   `steps()`, `track()`), so a monitor started with them cannot append records by mistake.
 
@@ -462,7 +524,8 @@ for the threat model and exactly what each mode covers.
 ### The blinded view
 
 For a blinded audience, use `nodus blinded -p PROJECT` instead. It is an allowlist view: opaque
-ids, `not started`/`alive`/`not alive`, timestamps, numeric progress and resource use. It reads
+ids, `not started`/`alive`/`not alive`, timestamps, numeric progress (cycle counts included) and
+resource use. It reads
 only allowlisted files and changes nothing. See
 [docs/observation.md](https://github.com/manuelblancovalentin/nodus/blob/main/docs/observation.md#the-blinded-view).
 

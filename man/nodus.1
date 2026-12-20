@@ -155,6 +155,29 @@ the job recorded the named check as passed
 .RB ( "nodus progress \-\-check NAME \-\-result pass" );
 false if it failed, or the job ended without it.
 .TP
+.BI state( JOB ", " NAME )
+the job has entered the named state
+.RB ( "nodus progress \-\-state NAME" ),
+even if it moved on since; false if it ended without entering it.
+.TP
+.BI stalled( JOB )
+the job has been silent (no progress line of any kind) for longer than its
+.B \-\-stall\-after
+while running, even if it reported again since; false if it ended without that. Refused at
+submit if the job declares no
+.BR \-\-stall\-after .
+.B state
+and
+.B stalled
+read what has happened, so a state or a stall that is already over still counts; nodus looks
+again every 15 seconds while a job waits on
+.B check
+or
+.BR state ,
+at once when the job reports through
+.BR "nodus progress" ,
+and when a silence would pass the limit.
+.TP
 .BI exists( PATH )
 a regular file exists at the absolute
 .IR PATH ;
@@ -285,6 +308,20 @@ do not kill processes the job leaves behind.
 .TP
 .BI \-\-cwd " DIR"
 working directory.
+.TP
+.BI \-\-stall\-after " DUR"
+show the job as stalled once it has been running for
+.I DUR
+without a progress line of any kind (counted from its start if it writes none); also what
+.BI stalled( JOB )
+tests. Display only: the job is never stopped or failed for it.
+.TP
+.BI \-\-primary " NAME"
+what compact views show of the job's progress:
+.BR progress ,
+.BR state ,
+.B cycles
+or a gauge's name (default: the first kind the job reports).
 .TP
 .BI \-\-also\-log " FILE"
 another file the job writes its output to, such as a tool's own log (repeatable; it may not exist
@@ -453,7 +490,7 @@ stops jobs still running when a window closes (exit code 122).
 replaces the windows;
 .B "resource rm NAME"
 removes a definition.
-.SS "progress [VALUE] [\-s STEP] [\-m MESSAGE] [\-\-steps NAME...] [\-\-check NAME \-\-result RESULT] [\-\-job JOB]"
+.SS "progress [VALUE] [\-s STEP] [\-m MESSAGE] [\-\-steps NAME...] [\-\-check NAME \-\-result RESULT] [\-\-state NAME] [\-\-cycle [N]] [\-\-gauge NAME=VALUE] [\-\-beat] [\-\-primary NAME] [\-\-job JOB]"
 Report progress from inside a job: a fraction
 .RB ( 0.42 ),
 a percentage
@@ -493,6 +530,35 @@ or a word of your own (JSON:
 .BR {"check":"case1","result":"pass"} ).
 Checks show beside the job's state, also when the job then fails; the same name again replaces its
 result.
+.IP
+For jobs without an end:
+.B \-\-state
+.I NAME
+sets the current state (it may change back and repeat; shown with the time spent in it);
+.B \-\-cycle
+counts one more cycle, or with
+.I N
+sets the count (shown with the last cycle's duration and the rate);
+.B \-\-gauge
+.I NAME=VALUE
+reports a level that goes up and down;
+.B \-\-beat
+says the job is alive (any other report counts too; see
+.BR "submit \-\-stall\-after" );
+.B \-\-primary
+picks what compact views show. In the file:
+.BR {"state":"fetching"} ,
+.BR {"cycle":1} ,
+.BR {"cycles":1234} ,
+.BR {"beat":1} ,
+.BR {"gauge":"queue","value":42} ,
+or the text forms
+.BR state=fetching ,
+.BR cycle ,
+.BR cycle=1234 ,
+.BR beat ,
+.BR "gauge queue=42" ,
+which nodus 0.3.0 ignores. None of them moves the bar or the ETA.
 .SS "priority N JOB..."
 Change the priority of waiting jobs (for a flow: its waiting tasks).
 .SS "archive [\-\-undo] JOB...  |  archive \-\-auto [POLICY] [\-\-now] [\-\-json]"

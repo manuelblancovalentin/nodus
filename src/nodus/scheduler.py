@@ -37,7 +37,30 @@ def _lookup(store):
         return cache[jid]
 
     lookup.check = lambda jid, name: check_of(store, jid, name)
+    lookup.progress = lambda jid, func, name: progress_of(store, jid, func, name)
     return lookup, cache
+
+
+def progress_of(store, jid: int, func: str, name: str, now: float | None = None) -> bool:
+    """Whether state(jid, name) or stalled(jid) has happened in the job's latest attempt."""
+    from . import milestones as MS
+
+    try:
+        pg = MS.summary(store, jid)
+    except Exception:  # noqa: BLE001 - an unreadable progress file is no evidence
+        pg = None
+    if func == "state":
+        return bool(pg and pg.get("state") and name in pg["state"]["entered"])
+    if func == "stalled":
+        r = store.db.execute("SELECT state, started, ended FROM jobs WHERE id=?", (jid,)).fetchone()
+        if r is None or r["started"] is None:
+            return False
+        ended = r["ended"] if r["state"] in S.TERMINAL else None
+        if r["state"] in S.TERMINAL and ended is None:
+            ended = r["started"]  # no recorded end: no silence can be claimed after its last line
+        return MS.has_stalled(pg, MS.stall_after_of(store, jid), r["started"], ended,
+                              time.time() if now is None else now)
+    return False
 
 
 def check_of(store, jid: int, name: str) -> str | None:
@@ -86,6 +109,7 @@ def tick(store, max_rounds: int = 1000) -> dict:
 
     policy.guard("an admission pass (tick)")
     launched, ruled_out = [], []
+    watched: set[int] = set()
     with store.lock():
         store.refresh_active()
         lim = SL.limits(store)
@@ -124,6 +148,8 @@ def tick(store, max_rounds: int = 1000) -> dict:
                     store.set_queue(jid, None)
                     if C.file_atoms(node):  # a file can appear without any nodus event: look again
                         ensure_tick_within(store, C.EXISTS_EVERY)
+                    if node is not None:
+                        _watch_progress(store, node, watched, now)
                 elif verdict is False:
                     kind = "dependency_failed" if C.blames_failure(node, lookup) else "skipped"
                     why = "condition can no longer be met: " + C.explain(node, lookup, label=store.label)
@@ -205,6 +231,7 @@ def tick(store, max_rounds: int = 1000) -> dict:
                 break
             store.refresh_active()  # flows and anything that moved meanwhile
         _cleanup_flow_envs(store)
+        _write_watch(store, watched)
         try:
             from . import archiving
 
@@ -212,6 +239,50 @@ def tick(store, max_rounds: int = 1000) -> dict:
         except Exception:  # noqa: BLE001 - tidying never blocks admission
             pass
     return {"launched": launched, "ruled_out": ruled_out}
+
+
+def _watch_progress(store, node, watched: set, now: float) -> None:
+    """A job left waiting on what other jobs report: look again soon (a job may append to its
+    progress file without running nodus), and at the moment a silence would become a stall."""
+    from . import milestones as MS
+
+    polled = False
+    for a in C.progress_atoms(node):
+        jid = int(a.ref)
+        r = store.db.execute("SELECT state, started FROM jobs WHERE id=?", (jid,)).fetchone()
+        if r is None or r["state"] not in S.LAUNCHED:
+            continue  # not running: nothing to report yet (its start ticks), or it never will
+        if a.func != "stalled":
+            watched.add(jid)  # `nodus progress` / nodus.state() then tick at once
+            if not polled:
+                ensure_tick_within(store, C.PROGRESS_EVERY)
+                polled = True
+            continue
+        sa = MS.stall_after_of(store, jid)
+        if not sa or r["started"] is None:
+            continue
+        try:
+            pg = MS.summary(store, jid)
+        except Exception:  # noqa: BLE001
+            pg = None
+        last = max(x for x in ((pg or {}).get("last_t"), r["started"]) if x is not None)
+        due = last + sa + 1
+        if due > now:
+            schedule_tick(store, due)
+
+
+def _write_watch(store, watched: set) -> None:
+    """The jobs whose reports a waiting job reads (for the writers' fast path), if it changed."""
+    from . import milestones as MS
+    from ._shim import write_json_atomic
+    from .util import read_json
+
+    path = os.path.join(store.home, MS.WATCH_FILE)
+    old = read_json(path)
+    new = sorted(watched)
+    if (old or {}).get("jobs", []) == new and (old is not None or not new):
+        return
+    write_json_atomic(path, {"jobs": new})
 
 
 def _keep_clocks(store, jid: int, clock) -> None:

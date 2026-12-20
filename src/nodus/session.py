@@ -38,7 +38,7 @@ from . import conditions as C
 from . import states as S
 
 _DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell", "priority", "slots",
-                 "needs", "within_window", "cpu_limit", "memory_max", "cpus", "pin_cpus")
+                 "needs", "within_window", "cpu_limit", "memory_max", "cpus", "pin_cpus", "stall_after", "primary")
 _stack: contextvars.ContextVar[tuple] = contextvars.ContextVar("nodus_context", default=())
 _default_store = None
 
@@ -356,6 +356,14 @@ class Job(int):
     failed = property(lambda self: failed(self), doc="Condition: this job ended without success.")
     done = property(lambda self: done(self), doc="Condition: this job ended.")
     started = property(lambda self: started(self), doc="Condition: this job started.")
+    stalled = property(lambda self: Cond(C.CheckAtom(_ref(self), "", "stalled")),
+                       doc="Condition: this job has been stalled (silent longer than its stall_after).")
+
+    def entered(self, state: str) -> "Cond":
+        """Condition: this job has entered *state* (``nodus.state("ready")`` inside it)."""
+        if not isinstance(state, str) or not state.strip():
+            raise ValueError(f"a state is a non-empty name, not {state!r}")
+        return Cond(C.CheckAtom(_ref(self), state.strip(), "state"))
 
     def __and__(self, other):
         return ok(self) & other
@@ -508,7 +516,8 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
 
     Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
     grace, tier, allow_daemons, env (extra variables), shell, and the limits cpu_limit ("40h"),
-    memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]).
+    memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]); stall_after ("10m": shown as
+    stalled after that long without a progress line) and primary (what compact views show).
     """
     from .jobspec import submit_command
 
@@ -525,7 +534,7 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
         within_window=bool(opts.get("within_window", False)),
         also_log=[also_log] if isinstance(also_log, str) else list(also_log or ()),
         cpu_limit=opts.get("cpu_limit"), memory_max=opts.get("memory_max"), cpus=opts.get("cpus"),
-        pin_cpus=opts.get("pin_cpus"),
+        pin_cpus=opts.get("pin_cpus"), stall_after=opts.get("stall_after"), primary=opts.get("primary"),
     )
     return Job(jid, ctx.store)
 
@@ -784,7 +793,51 @@ def check(name: str, result, message: str | None = None) -> bool:
 
     if MS.check_result(result) is None:
         raise ValueError(f"a check's result is True/False or a word, not {result!r}")
-    return MS.write(None, {"check": name, "result": result, "message": message})
+    ok = MS.write(None, {"check": name, "result": result, "message": message})
+    MS.notify(None)
+    return ok
+
+
+def state(name: str) -> bool:
+    """Report the job's current state from inside it: ``nodus.state("fetching")``. A state may
+    change back and repeat (idle, fetching, idle, ...); nodus shows the time spent in it, and
+    ``state(JOB, "ready")`` conditions wait for it. Outside nodus it does nothing and returns False."""
+    from . import milestones as MS
+
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"a state is a non-empty name, not {name!r}")
+    ok = MS.write(None, {"state": name.strip()})
+    MS.notify(None)
+    return ok
+
+
+def cycle(count: int | None = None) -> bool:
+    """One more cycle done (``nodus.cycle()``), or the absolute count (``nodus.cycle(1234)``), for
+    jobs that loop without an end. nodus shows the count, the last cycle's duration and the rate."""
+    from . import milestones as MS
+
+    if count is not None and (isinstance(count, bool) or not isinstance(count, (int, float)) or count < 0):
+        raise ValueError(f"a cycle count is a number of cycles, not {count!r}")
+    return MS.write(None, {"cycle": 1} if count is None else {"cycles": int(count)})
+
+
+def beat() -> bool:
+    """Say the job is alive. Any other progress report also counts; see submit's stall_after."""
+    from . import milestones as MS
+
+    return MS.write(None, {"beat": 1})
+
+
+def gauge(name: str, value: float) -> bool:
+    """A named level that goes up and down (``nodus.gauge("queue", 42)``); never turned into a
+    fraction or a finish estimate."""
+    from . import milestones as MS
+
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"a gauge needs a name, not {name!r}")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"a gauge's value is a number, not {value!r}")
+    return MS.write(None, {"gauge": name.strip(), "value": value})
 
 
 def steps(*names, **weights) -> bool:

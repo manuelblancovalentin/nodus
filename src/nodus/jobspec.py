@@ -204,10 +204,14 @@ def deps_of(cond: str | None) -> list[dict]:
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
               env_overrides=None, git_cache=None, scope="", priority=0, slots=1, needs=None,
-              within_window=False, also_logs=None, limits=None) -> dict:
+              within_window=False, also_logs=None, limits=None, stall_after=None, primary=None) -> dict:
     if name is not None and key is None:
         check_name(name)
     extra = {"also_logs": also_logs} if also_logs else {}  # absent when unused: older records stay alike
+    if stall_after is not None:
+        extra["stall_after"] = check_stall_after(stall_after)
+    if primary is not None:
+        extra["primary"] = check_primary(primary)
     if limits:
         check_tier_for_limits(limits, tier)
         extra["limits"] = limits
@@ -220,6 +224,45 @@ def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, tim
         "parent": parent, "key": key, "env_overrides": env_overrides or {},
         "provenance": provenance.capture(argv, cwd, env or {}, git_cache),
     }
+
+
+def check_stall_after(v) -> float:
+    """--stall-after: how long the job may stay silent (no progress line of any kind) while running
+    before it shows as stalled. Display and the stalled() condition only."""
+    try:
+        s = _duration(v)
+    except ValueError as e:
+        raise SubmitError(f"stall_after: {e}") from None
+    if s is None or s <= 0:
+        raise SubmitError(f"stall_after must be a positive duration (90s, 10m, 1h), not {v!r}")
+    return s
+
+
+def check_primary(v) -> str:
+    if not isinstance(v, str) or not v.strip() or len(v.strip()) > 80:
+        raise SubmitError(f"primary must be progress, state, cycles or a gauge's name, not {v!r}")
+    return v.strip()
+
+
+def check_stall_refs(store, cond: str | None, pending: dict | None = None) -> None:
+    """stalled(J) needs J to declare stall_after: otherwise nothing can ever stall, and the
+    condition would only wait for J to end to be ruled out. *pending*: specs of a flow's tasks
+    being created ({id: spec})."""
+    if not cond:
+        return
+    for a in C.job_atoms(C.parse(cond)):
+        if getattr(a, "func", None) != "stalled":
+            continue
+        jid = int(a.ref)
+        spec = (pending or {}).get(jid)
+        if spec is None:
+            try:
+                spec = store.spec(jid)
+            except Exception:  # noqa: BLE001 - resolution already checked it exists
+                spec = {}
+        if not spec.get("stall_after"):
+            raise SubmitError(f"stalled({store.label(jid) if hasattr(store, 'label') else jid}) can never be true: "
+                              "that job does not declare --stall-after (stall_after), so it never stalls")
 
 
 def check_also_logs(paths, cwd: str) -> list[str]:
@@ -386,7 +429,7 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
                    allow_daemons=False, env=None, scope=None, env_overrides=None, priority=0, slots=1,
                    needs=None, within_window=False, also_log=(), cpu_limit=None, memory_max=None, cpus=None,
-                   pin_cpus=None) -> int:
+                   pin_cpus=None, stall_after=None, primary=None) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
     from . import policy
@@ -407,7 +450,9 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
                      grace=float(grace), tier=tier, allow_daemons=allow_daemons, env=env,
                      priority=priority, slots=slots, needs=_needs(store, needs, within_window, _duration(time_limit)),
                      within_window=within_window, also_logs=check_also_logs(list(also_log), cwd),
-                     limits=check_limits(cpu_limit, memory_max, cpus, pin_cpus))
+                     limits=check_limits(cpu_limit, memory_max, cpus, pin_cpus),
+                     stall_after=stall_after, primary=primary)
+    check_stall_refs(store, cond)
     jid = store.create_job(spec, env=env)
     for t in C.time_atoms(C.parse(cond)) if cond else []:
         if t.when > time.time():
@@ -473,7 +518,7 @@ def expand_tasks(data: dict) -> list[dict]:
     out, groups = [], {}
     allowed = {"name", "cmd", "after", "after_any", "after_fail", "when", "matrix", "cwd", "time_limit",
                "grace", "tags", "env", "tier", "allow_daemons", "shell", "priority", "slots", "needs",
-               "within_window", "also_log", "cpu_limit", "memory_max", "cpus", "pin_cpus"}
+               "within_window", "also_log", "cpu_limit", "memory_max", "cpus", "pin_cpus", "stall_after", "primary"}
     for i, t in enumerate(data.get("task", data.get("tasks"))):
         if not isinstance(t, dict):
             raise SubmitError(f"task #{i + 1} must be a table")
@@ -606,8 +651,10 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
                              within_window=bool(t.get("within_window")),
                              also_logs=check_also_logs(t.get("also_log"), tcwd),
                              limits=check_limits(t.get("cpu_limit"), t.get("memory_max"), t.get("cpus"),
-                                                 t.get("pin_cpus")))
+                                                 t.get("pin_cpus")),
+                             stall_after=t.get("stall_after"), primary=t.get("primary"))
             spec["params"] = t.get("params") or {}
+            check_stall_refs(store, cond)
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json
             for ta in C.time_atoms(parsed[key]) if key in parsed else []:
                 if ta.when > time.time():

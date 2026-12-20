@@ -27,6 +27,7 @@ Every item here is covered by the automated test suite. The *Tests* column names
 | Whole process trees | Cancellation and CPU accounting cover every descendant, daemonized children included (exact with tier A) | `test_lifecycle.py`, `test_review.py` |
 | Dependencies and conditions | `--after`, and `--when 'ok(a) && !failed(b) && after("02:00")'` with three-valued logic | `test_conditions.py`, `test_flows_cli.py` |
 | Delays and evidence | `delay(E, "5m")` with clocks that survive restarts; `check(J, "verified")`, `exists("/path")`, `cancelled(J)`; `cancel --dependents` | `test_delay.py`, `test_evidence.py` |
+| Jobs without an end | states, cycle counts, gauges and heartbeats; `--stall-after` shows a silent job as stalled; `state(J, "ready")` and `stalled(J)` conditions | `test_progress_kinds.py` |
 | Flows | A whole graph from TOML/JSON/Python, with matrix expansion and `max_parallel` | `test_flows_cli.py`, `test_session.py` |
 | Names and scopes | `@project/scope/name` references, bound at submit time | `test_names.py` |
 | Slots and priorities | Store-wide and per-project limits, weights, no starvation, no preemption | `test_slots.py` |

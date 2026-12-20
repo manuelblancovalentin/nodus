@@ -155,7 +155,7 @@ is launched, the tick appends `condition_met` with the explained condition (whic
 true) and `late_s`, how long after each elapsed delay's deadline the tick ran (nothing runs
 nodus between ticks, so a missed deadline is caught up at the next one, never skipped). Jobs
 whose condition uses `delay`, `check`, `exists` or `cancelled` are written with job schema 3, which
-0.2.0 holds.
+0.2.0 holds; those using `state` or `stalled`, with job schema 4, which 0.3.0 holds.
 
 **The panel's views and recap.** Stats and Stores are full screens pushed over the jobs view
 (`InfoView`), so the jobs table and its timers keep running underneath; they read only the index
@@ -179,6 +179,20 @@ so a missing marker never rules a job out. Nothing reads file contents. A tick t
 waiting on an `exists()` makes sure another tick is due within `EXISTS_EVERY` (60 s,
 `ensure_tick_within`), so markers are noticed without a daemon and without one timer per tick.
 Display hides those paths under `--progress-only`.
+
+**What a job reports.** `state(J, NAME)` and `stalled(J)` are `CheckAtom`s with `func` "state" or
+"stalled", evaluated through `lookup.progress` (`scheduler.progress_of`). Both are monotone,
+"has happened" terms read from the history in J's latest progress file: `state()` from the set of
+state names ever entered, `stalled()` from `milestones.has_stalled` (the silence before the first
+timed line, the longest between two, and the one after the last, until J ended or now, compared
+with J's `stall_after`). So a state or a stall that is already over when the tick runs still
+counts, and a released job is never held again. None while J runs, False once J ended without
+it (a skip, never `dependency_failed`). A tick leaving a job waiting on `check()` or `state()` of a
+running job calls `ensure_tick_within(PROGRESS_EVERY)` (15 s) and lists that job in
+`<store>/progress-watch.json`; `nodus progress --state/--check` and `nodus.state()`/`check()`
+read that file and start a detached tick at once when their job is listed. For `stalled()` the
+tick schedules one tick at (last line, or start) + `stall_after` + 1 s; a job that reported
+meanwhile just gets the next one. Such jobs are written with job schema 4.
 
 ## Resource limits
 
@@ -272,6 +286,19 @@ for good. Flows aggregate their tasks: succeeded = 1, others by their own overal
 none), skipped tasks excluded. ETA = elapsed × (1 − f) / f, shown only once f ≥ 2 % and the job
 has run a minute (a line through the first moments says little). Nothing is indexed: the files are
 the truth and are read on demand.
+
+**Jobs without an end.** Lines with `state`, `cycle`/`cycles`, `beat`, `gauge`/`value` or `primary`
+(and none of the older keys) fold into separate fields: the current state with its start, its
+last 64 changes and every name entered (up to 256); the cycle count, last duration and the last 64
+durations (for the rate); per gauge (up to 64) the value, time, min and max; `beats`; the primary
+kind's name; and, from every line of any kind, the first and last times and the longest gap
+between two timed lines. Untimed lines (written by hand) take the file's modification time when
+read, and only move the last time: re-read from scratch they would all share it, which says
+nothing about the silences between them. The text forms (`state=x`, `cycle`, `cycle=N`, `beat`,
+`gauge q=N`) never end with a number, so 0.3.0's parser ignores them, as it ignores JSON lines
+without its keys (tested against a frozen copy, `tests/compat/milestones_0_3_0.py`). Stalled
+(`milestones.stall`) is computed on read from the spec's `stall_after`, the attempt's start and
+the last line's time; nothing records it, and it never touches the outcome.
 
 ## Admission (ticks)
 

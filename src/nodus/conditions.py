@@ -8,7 +8,8 @@ Grammar::
     and   := not (('&&' | 'and') not)*
     not   := ('!' | 'not') not | atom
     atom  := '(' expr ')' | 'true' | 'false' | FUNC '(' arg ')' | 'delay' '(' expr ',' duration ')'
-           | 'check' '(' job ',' name ')' | 'exists' '(' path ')'
+           | 'check' '(' job ',' name ')' | 'state' '(' job ',' name ')' | 'stalled' '(' job ')'
+           | 'exists' '(' path ')'
     FUNC  := ok | succeeded | failed | done | ended | finished | started | cancelled | after | before
     arg   := job id (12) | task name in a flow (prep, "train[lr=0.1]") | time string ("02:00")
     duration := "90s", "5m", "1h30m", "2 days", "01:30:00", or seconds
@@ -36,6 +37,14 @@ Evidence atoms, for completion that a process's exit does not establish:
 - ``check(J, "verified")``: True when job J recorded the named check as passed
   (``nodus progress --check verified --result pass``), False when it recorded it as failed or
   ended without recording it, None until then.
+- ``state(J, "ready")``: True once job J's latest attempt has entered the named state
+  (``nodus progress --state ready``), even if it has moved on since; False if it ended without
+  entering it; None until then. "Has entered", not "is in": nothing runs between ticks, so a
+  state that lasted a moment is not missed, and a released job is never held again.
+- ``stalled(J)``: True once job J's latest attempt has been silent (no progress line of any kind)
+  for longer than its ``stall_after`` while running, read from the file's times, so a stall that
+  is already over still counts; False if it ended without one; None until then. J must declare
+  ``--stall-after``. Stalled never changes J's outcome or stops it.
 - ``exists("/abs/path/VERIFIED")``: True while a regular file exists at that absolute path, None
   otherwise (never False). Nothing reads the file: publish it atomically (write elsewhere, then
   rename). While a job waits on one, the scheduler looks again every minute.
@@ -65,6 +74,7 @@ from . import states as S
 JOB_FUNCS = {"ok": "ok", "succeeded": "ok", "failed": "failed", "done": "done", "ended": "done",
              "finished": "done", "started": "started", "cancelled": "cancelled", "canceled": "cancelled"}
 EXISTS_EVERY = 60.0  # seconds between looks for a file a waiting job's exists() names
+PROGRESS_EVERY = 15.0  # seconds between looks at the progress a waiting job's check() or state() reads
 TIME_FUNCS = {"after", "before"}
 
 
@@ -94,9 +104,10 @@ class TimeAtom:
 
 @dataclass(frozen=True)
 class CheckAtom:
+    """A term over what a job reported: check(J, NAME), state(J, NAME) or stalled(J) (name "")."""
     ref: str  # job id as text, or a name before resolution
     name: str
-    func: str = "check"
+    func: str = "check"  # check | state | stalled
 
 
 @dataclass(frozen=True)
@@ -214,8 +225,10 @@ class _Parser:
         low = tok.lower()
         if low == "delay":
             return self.delay_()
-        if low == "check":
-            return self.check_()
+        if low in ("check", "state"):
+            return self.check_(low)
+        if low == "stalled":
+            return self.stalled_()
         if low == "exists":
             return self.exists_()
         if low in ("true", "false"):
@@ -232,18 +245,20 @@ class _Parser:
             return JobAtom(JOB_FUNCS[low], arg)
         raise ConditionError(
             f"unknown term {tok!r} in condition {self.text!r}; use ok(), failed(), done(), started(), cancelled(), "
-            "after(), before(), delay(), check(), exists(), &&, ||, ^, ! and parentheses"
+            "after(), before(), delay(), check(), state(), stalled(), exists(), &&, ||, ^, ! and parentheses"
         )
 
 
     def _unquote(self, tok: str) -> str:
         return tok[1:-1] if tok[:1] in "\"'" and tok[-1:] == tok[:1] and len(tok) > 1 else tok
 
-    def check_(self):
+    def check_(self, func: str = "check"):
+        ex = {"check": 'check(12, "verified")', "state": 'state(server, "ready")'}[func]
+        what = {"check": "a check name", "state": "a state name"}[func]
         self.take("(")
         ref = self.take()
         if ref in ("(", ")", "&&", "||", "^", "!", ","):
-            raise ConditionError(f'check() takes a job and a check name, as in check(12, "verified"): {self.text!r}')
+            raise ConditionError(f"{func}() takes a job and {what}, as in {ex}: {self.text!r}")
         name = None
         if "," in ref and ref[:1] not in "\"'":
             ref, _, rest = ref.partition(",")
@@ -251,13 +266,21 @@ class _Parser:
         if name is None:
             sep = self.take()
             if not sep.startswith(","):
-                raise ConditionError(f'check() takes a job and a check name, as in check(12, "verified"): {self.text!r}')
+                raise ConditionError(f"{func}() takes a job and {what}, as in {ex}: {self.text!r}")
             name = sep[1:].strip() or self.take()
         self.take(")")
         ref, name = self._unquote(ref), self._unquote(name).strip()
         if not name or name in (")", "("):
-            raise ConditionError(f'check() needs a check name, as in check(12, "verified"): {self.text!r}')
-        return CheckAtom(ref, name)
+            raise ConditionError(f"{func}() needs {what}, as in {ex}: {self.text!r}")
+        return CheckAtom(ref, name, func)
+
+    def stalled_(self):
+        self.take("(")
+        ref = self.take()
+        if ref in ("(", ")", "&&", "||", "^", "!") or ref.startswith(","):
+            raise ConditionError(f"stalled() takes a job, as in stalled(worker): {self.text!r}")
+        self.take(")")
+        return CheckAtom(self._unquote(ref), "", "stalled")
 
     def exists_(self):
         import os
@@ -336,7 +359,7 @@ def resolve(node, resolver):
         ids = resolver(node.ref)
         if not ids:
             raise ConditionError(f"unknown job {node.ref!r} in condition")
-        atoms = tuple(CheckAtom(str(i), node.name) for i in ids)
+        atoms = tuple(CheckAtom(str(i), node.name, node.func) for i in ids)
         return atoms[0] if len(atoms) == 1 else And(atoms)
     if isinstance(node, Not):
         return Not(resolve(node.arg, resolver))
@@ -366,6 +389,11 @@ def time_atoms(node) -> list[TimeAtom]:
     if isinstance(node, (And, Or, Xor)):
         return [a for x in node.args for a in time_atoms(x)]
     return []
+
+
+def progress_atoms(node) -> list[CheckAtom]:
+    """Terms reading what jobs reported: check(), state(), stalled()."""
+    return [a for a in job_atoms(node) if isinstance(a, CheckAtom)]
 
 
 def file_atoms(node) -> list[FileAtom]:
@@ -421,7 +449,9 @@ def unparse(node, top: bool = True) -> str:
     if isinstance(node, TimeAtom):
         return f"{node.func}(@{node.when:.0f})"
     if isinstance(node, CheckAtom):
-        return f"check({node.ref}, {_quote(node.name)})"
+        if node.func == "stalled":
+            return f"stalled({node.ref})"
+        return f"{node.func}({node.ref}, {_quote(node.name)})"
     if isinstance(node, FileAtom):
         return f"exists({_quote(node.path)})"
     if isinstance(node, Not):
@@ -439,7 +469,9 @@ def pretty(node, top: bool = True, label=None, paths: bool = True) -> str:
         return f"{node.func}({label(int(node.ref))})"
     if isinstance(node, CheckAtom):
         who = label(int(node.ref)) if label is not None and node.ref.isdigit() else node.ref
-        return f"check({who}, {_quote(node.name)})"
+        if node.func == "stalled":
+            return f"stalled({who})"
+        return f"{node.func}({who}, {_quote(node.name)})"
     if isinstance(node, FileAtom):
         return unparse(node) if paths else 'exists("…")'
     if isinstance(node, TimeAtom):
@@ -518,6 +550,15 @@ def check_value(lookup, jid: int, name: str) -> bool | None:
     return False if state in S.TERMINAL else None
 
 
+def progress_value(lookup, jid: int, func: str, name: str) -> bool | None:
+    """state() / stalled(): *lookup.progress(jid, func, name)* -> True once it has happened (in the
+    latest attempt), else None. A job that ended without it never will: False."""
+    if getattr(lookup, "progress", lambda j, f, n: None)(jid, func, name):
+        return True
+    state, _ = lookup(jid)
+    return False if state in S.TERMINAL else None
+
+
 def file_value(lookup, path: str) -> bool | None:
     """*lookup.exists(path)* -> bool. Absence is not evidence of anything: None, never False."""
     probe = getattr(lookup, "exists", None)
@@ -541,6 +582,8 @@ def evaluate(node, lookup, now: float | None = None, clock: Clock | None = None)
         state, launched = lookup(int(node.ref))
         return atom_value(node.func, state, launched)
     if isinstance(node, CheckAtom):
+        if node.func != "check":
+            return progress_value(lookup, int(node.ref), node.func, node.name)
         return check_value(lookup, int(node.ref), node.name)
     if isinstance(node, FileAtom):
         return file_value(lookup, node.path)
@@ -589,8 +632,8 @@ def blames_failure(node, lookup) -> bool:
     some ok(x) atom that is False in a position where it counts positively."""
 
     def go(n, positive):
-        if isinstance(n, CheckAtom):
-            return positive and check_value(lookup, int(n.ref), n.name) is False
+        if isinstance(n, CheckAtom):  # state() and stalled() not happening is no failure: skipped
+            return n.func == "check" and positive and check_value(lookup, int(n.ref), n.name) is False
         if isinstance(n, JobAtom):
             if n.func != "ok" or not positive:
                 return False

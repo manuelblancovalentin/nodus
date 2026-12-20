@@ -517,3 +517,30 @@ def test_stats_and_stores_views(store):
     assert seen["metric"] == "wall" and seen["group"] == "tag"
     assert seen["stores"][0] == "StoresView" and "views" in seen["stores"][1] and "2 jobs" in seen["stores"][1]
     assert seen["back"] not in ("StatsView", "StoresView")
+
+
+def test_states_cycles_gauges_and_stalls_in_the_panel(store):
+    """A job reporting a state, cycles and a gauge, then going silent past its --stall-after."""
+    from nodus.jobspec import submit_command
+
+    j = submit_command(store, ["/bin/sh", "-c", "nodus progress --state fetching --cycle --gauge queue=7 "
+                               "&& nodus progress --cycle && sleep 30"], project="kinds", tier="detached",
+                       stall_after="1s")
+    from nodus import milestones as MS
+    assert wait_for(lambda: ((MS.summary(store, j) or {}).get("cycles") or {}).get("count") == 2, 20)
+    time.sleep(1.5)
+
+    async def steps(app, pilot):
+        app.refresh_view()
+        await pilot.pause(0.3)
+        t = app.query_one("#jobs")
+        row = " ".join(str(c) for c in t.get_row_at(app.row_keys.index(f"j:{j}")))
+        assert "stalled" in row and "fetching" in row, row
+        app.selected = f"j:{j}"
+        app.refresh_view()
+        await pilot.pause(0.3)
+        details = str(app.query_one("#details").render())
+        assert "Stalled" in details and "State      fetching" in details, details
+        assert "Cycles     cycle 2" in details and "Gauge      queue 7" in details, details
+    drive(store, steps)
+    api.cancel([j], store)

@@ -68,6 +68,10 @@ in a `set -e` script that may run without nodus, write `nodus progress 3/10 || t
 `nodus show JOB` prints a job's milestones and checks; `show --json` has them under `progress`.
 Report each test case as a check, so a job that failed after its cases passed says so.
 
+Loops and services, which have no fraction: `nodus progress --state fetching`, `--cycle`,
+`--gauge queue=42`, `--beat`. Submit them with `--stall-after 10m`: a silent one then shows as
+`stalled` (it is never stopped for it), and others can wait on `state(J, "ready")` or `stalled(J)`.
+
 **How often:** at most about once a second. `nodus.progress()` and a line appended to
 `$NODUS_PROGRESS` cost microseconds; `nodus progress` costs a few milliseconds (a process start).
 `nodus.track()` already throttles itself.

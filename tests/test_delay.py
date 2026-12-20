@@ -162,7 +162,7 @@ def sub(store, cmd, tier, when=None, **kw):
 def test_a_job_starts_after_its_delay_without_a_sleeping_job(store, tier):
     a = sub(store, ["true"], tier)
     b = sub(store, ["true"], tier, when=f'delay(ok({a}), "3s")')
-    assert store.spec(b)["schema"] == 3 == JOB_SCHEMA
+    assert store.spec(b)["schema"] == 3 <= JOB_SCHEMA
     assert wait_for(lambda: store.refresh(a)["state"] == S.SUCCEEDED, 20)
     tick(store)
     started = [e for e in store.events(b) if e["type"] == "delay_started"]

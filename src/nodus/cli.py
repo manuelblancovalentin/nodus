@@ -272,7 +272,8 @@ def cmd_submit(args) -> int:
                                  cwd=args.cwd, scope=args.scope, priority=args.priority or 0,
                                  slots=args.slots, needs=args.needs, within_window=args.within_window,
                                  also_log=args.also_log, cpu_limit=args.cpu_limit, memory_max=args.memory_max,
-                                 cpus=args.cpus, pin_cpus=args.pin_cpus)
+                                 cpus=args.cpus, pin_cpus=args.pin_cpus, stall_after=args.stall_after,
+                                 primary=args.primary)
         if args.on_end:
             hook = submit_command(store, [args.on_end], shell=True, project=args.project,
                                   name=f"{args.name}.on-end" if args.name else None, scope=args.scope,
@@ -361,8 +362,8 @@ def cmd_ls(args) -> int:
         now = time.time()
         print(json.dumps(policy.redact([dict(r) | {"tags": json.loads(r["tags"]),
                                                    "evidence": json.loads(r["evidence"] or "[]"),
-                                                   "progress": MS.as_json(MS.summary(store, r["id"], r["state"]),
-                                                                          r["state"], r["started"], now)}
+                                                   "progress": MS.job_json(store, r["id"], r["state"],
+                                                                           r["started"], now)}
                                         for r in rows]), default=str))
         return 0
     if not rows:
@@ -373,12 +374,17 @@ def cmd_ls(args) -> int:
 
     prog = {r["id"]: MS.summary(store, r["id"], r["state"]) for r in rows}
     show_prog = any(prog.values())
+    now = time.time()
+    stalls = {r["id"]: MS.stall(prog[r["id"]], MS.stall_after_of(store, r["id"]), r["started"], now, True)
+              for r in rows if r["state"] in S.LAUNCHED}
     head = ("ID", "STATE", "PROJECT", "NAME", "SUBMITTED", "ELAPSED", "CPU", "COMMAND")
     if show_prog:
         head = head[:6] + ("PROGRESS",) + head[6:]
     table = []
     for r in rows:
         state = _shown_state(r)
+        if stalls.get(r["id"]):
+            state += f" · stalled {fmt_duration(stalls[r['id']]['silent_s'])}"
         name = "/".join(x for x in (r["scope"], r["name"]) if x) or "-"
         if show_pri and r["priority"]:
             name += f" (p{r['priority']})"
@@ -415,6 +421,9 @@ def _progress_cell(pg: dict, state: str) -> str:
     f = pg["fraction"]
     bar = "".join(t for t, _ in MS.bar_segments(f, _BAR_W, state))
     pct = f"{f * 100:3.0f}%" if f is not None else "   …"
+    other = MS.primary_text(pg, time.time(), state not in S.TERMINAL)
+    if other:
+        return f"{bar} {other}"
     cur = next((m for m in pg["milestones"] if m["current"]), None)
     extra = ""
     if cur and (cur["name"] or cur["count"]) and state not in S.TERMINAL:
@@ -445,10 +454,29 @@ def _show_progress(store, jid: int, st: dict, p) -> None:
     from . import milestones as MS
 
     pg = MS.summary(store, jid, st["state"])
+    now = time.time()
+    running = st["state"] in S.LAUNCHED
+    sa = MS.stall_after_of(store, jid)
+    stalled = MS.stall(pg, sa, st.get("started"), now, running)
+    if stalled:
+        p(f"  stalled    {paint(S.STOPPING, 'since ' + fmt_time(stalled['since'])[11:19])}: silent "
+          f"{fmt_duration(stalled['silent_s'])}, limit {fmt_duration(sa)} (still running; nothing was done to it)")
     if not pg:
         return
     if pg["milestones"] or pg["fraction"] is not None:
         _show_bars(pg, st, p)
+    if pg.get("state"):
+        s = pg["state"]
+        shown = [n for _, n in s["changes"][-6:]]
+        recent = ("… → " if s["count"] > len(shown) else "") + " → ".join(shown)
+        p(f"  state      {MS.state_text(s, now) if running else s['name']}"
+          + (f"   ({s['count']} states: {recent})" if s["count"] > 1 else ""))
+    if pg.get("cycles"):
+        p(f"  cycles     {MS.cycles_text(pg['cycles'], now)}")
+    for name, g in (pg.get("gauges") or {}).items():
+        p(f"  gauge      {MS.gauge_text(name, g)}   (min {MS._num(g['min'])}, max {MS._num(g['max'])})")
+    if sa and pg.get("last_t") and running and not stalled:
+        p(f"  last sign  {fmt_duration(now - pg['last_t'])} ago (stalled after {fmt_duration(sa)})")
     if pg.get("checks"):
         p(f"  checks     {MS.checks_line(pg['checks'])}")
         w = min(32, max(len(c["name"]) for c in pg["checks"]))
@@ -499,12 +527,13 @@ def explain_condition(store, jid: int, cond: str, lookup=None, now: float | None
 
 
 def _lookup_fn(store):
-    from .scheduler import check_of
+    from .scheduler import check_of, progress_of
 
     def lookup(jid):
         r = store.db.execute("SELECT state, attempts FROM jobs WHERE id=?", (jid,)).fetchone()
         return (r["state"], r["attempts"] > 0) if r else (S.LOST, False)
     lookup.check = lambda jid, name: check_of(store, jid, name)
+    lookup.progress = lambda jid, func, name: progress_of(store, jid, func, name)
     return lookup
 
 
@@ -529,7 +558,7 @@ def cmd_show(args) -> int:
         if q and q["queue"] and st.get("state") == S.WAITING:  # why it is not starting, as the text says
             st = dict(st, waiting=S.wait_label(S.WAITING, q["queue"]), queue=q["queue"])
         from . import milestones as MS
-        progress = MS.as_json(MS.summary(store, jid, st["state"]), st["state"], st.get("started"), time.time())
+        progress = MS.job_json(store, jid, st["state"], st.get("started"), time.time())
         lv = _limits_view(spec, st, atts)
         if lv:
             st = dict(st, limits=lv)
@@ -1061,11 +1090,49 @@ def cmd_progress(args) -> int:
         return die("not inside a nodus job ($NODUS_PROGRESS is not set); use --job JOB to report for one")
     if (args.check is None) != (args.result is None):
         return die("--check NAME and --result RESULT go together (nodus progress --check case1 --result pass)")
+    kinds = []
+    if args.state is not None:
+        if not args.state.strip():
+            return die("--state needs a name")
+        kinds.append({"state": args.state.strip()})
+    if args.cycle is not None:
+        if args.cycle is True:
+            kinds.append({"cycle": 1})
+        else:
+            try:
+                n = int(args.cycle)
+            except ValueError:
+                return die(f"--cycle takes nothing (one more) or a whole count, not {args.cycle!r}")
+            if n < 0:
+                return die("--cycle: a count cannot be negative")
+            kinds.append({"cycles": n})
+    for g in args.gauge:
+        name, sep, val = g.partition("=")
+        try:
+            v = float(val)
+        except ValueError:
+            v = None
+        if not sep or not name.strip() or v is None or v != v:
+            return die(f"--gauge takes NAME=VALUE (queue=42), not {g!r}")
+        kinds.append({"gauge": name.strip(), "value": v})
+    if args.beat:
+        kinds.append({"beat": 1})
+    if args.primary is not None:
+        if not args.primary.strip():
+            return die("--primary needs a name: progress, state, cycles or a gauge's name")
+        kinds.append({"primary": args.primary.strip()})
     if args.check is not None:
-        if args.value is not None or args.step or args.steps:
+        if args.value is not None or args.step or args.steps or kinds:
             return die("a check is reported on its own: --check NAME --result RESULT [-m MESSAGE]")
         MS.write(path, {"check": args.check, "result": args.result, "message": args.message})
+        MS.notify(path)
         return 0
+    if kinds:
+        MS.write_many(path, kinds)
+        if args.state is not None:
+            MS.notify(path)
+        if args.value is None and not args.step and not args.message and not args.steps:
+            return 0
     if args.steps:
         MS.write(path, {"steps": args.steps})
     if args.value is not None:
@@ -1076,8 +1143,8 @@ def cmd_progress(args) -> int:
         MS.write(path, ev)
     elif args.step or args.message:
         MS.write(path, {"step": args.step, "message": args.message})
-    elif not args.steps:
-        return die("give a value (0.42, 42%, 3/10), --step, --message or --steps")
+    elif not args.steps and not kinds:
+        return die("give a value (0.42, 42%, 3/10), --step, --message, --steps, --state, --cycle, --gauge or --beat")
     return 0
 
 
@@ -1577,7 +1644,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_, description=help_ + (
             "\n\nWith no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml"
             "\n\nConditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB),"
-            " after(\"HH:MM\"), before(...), delay(COND, \"5m\"), check(JOB, \"name\"), exists(\"/abs/path\"),"
+            " after(\"HH:MM\"), before(...), delay(COND, \"5m\"), check(JOB, \"name\"), state(JOB, \"name\"),"
+            " stalled(JOB), exists(\"/abs/path\"),"
             " with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep),"
             " scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job."), formatter_class=argparse.RawDescriptionHelpFormatter)
         sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
@@ -1607,6 +1675,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "CPUs you may use). systemd tier only")
         sp.add_argument("--pin-cpus", metavar="LIST",
                         help="run the job and everything it starts only on these CPUs (0-7, 0,2,4-7, all)")
+        sp.add_argument("--stall-after", metavar="DUR",
+                        help="show the job as stalled once it has been running DUR without a progress line of any "
+                             "kind (nodus progress --beat, or any other report); display and stalled(JOB) only, "
+                             "it never stops the job")
+        sp.add_argument("--primary", metavar="NAME",
+                        help="what compact views show of the job's progress: progress, state, cycles or a gauge")
         sp.add_argument("--also-log", action="append", default=[], metavar="FILE",
                         help="another file the job writes its output to (a tool's own log; may not exist yet); "
                              "`nodus logs JOB --file 1` reads it. Repeatable")
@@ -1740,6 +1814,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--steps", nargs="+", metavar="NAME", help="declare the milestones up front, in order")
     sp.add_argument("--check", metavar="NAME", help="record a named check (with --result), e.g. a test case")
     sp.add_argument("--result", metavar="RESULT", help="the check's result: pass, fail, skip, or your own word")
+    sp.add_argument("--state", metavar="NAME",
+                    help="the job's current state (idle, fetching, ...): it may change back and repeat; "
+                         "nodus shows the time spent in it")
+    sp.add_argument("--cycle", nargs="?", const=True, metavar="N",
+                    help="one more cycle done, or with N the absolute count (loops without an end)")
+    sp.add_argument("--gauge", action="append", default=[], metavar="NAME=VALUE",
+                    help="a level that goes up and down, e.g. queue=42 (repeatable)")
+    sp.add_argument("--beat", action="store_true",
+                    help="say the job is alive (any other report counts too); see submit --stall-after")
+    sp.add_argument("--primary", metavar="NAME",
+                    help="what compact views show: progress, state, cycles or a gauge's name")
     sp.add_argument("--job", metavar="JOB", help="report for this job instead of the one we are running in")
     sp.set_defaults(func=cmd_progress)
 

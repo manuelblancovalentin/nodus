@@ -37,12 +37,17 @@ SCHEMA = 1
 #   1  everything up to 0.2.0a4
 #   2  "limits" (0.2.0a5): an older version would start the job without them, so it holds it instead
 #   3  delay(), check(), exists() or cancelled() in the condition (0.3.0): older versions cannot parse them
-JOB_SCHEMA = 3
+#   4  state() or stalled() in the condition (0.4.0)
+JOB_SCHEMA = 4
 
 
 def job_schema(spec: dict) -> int:
     """The lowest job format that describes this spec."""
+    import re
+
     when = spec.get("when") or ""
+    if re.search(r"(?<![\w.\-])(state|stalled)\(", when):
+        return 4
     if any(f"{t}(" in when for t in ("delay", "check", "exists", "cancelled")):
         return 3
     return 2 if spec.get("limits") else SCHEMA
