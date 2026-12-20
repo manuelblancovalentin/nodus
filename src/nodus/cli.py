@@ -273,7 +273,7 @@ def cmd_submit(args) -> int:
                                  slots=args.slots, needs=args.needs, within_window=args.within_window,
                                  also_log=args.also_log, cpu_limit=args.cpu_limit, memory_max=args.memory_max,
                                  cpus=args.cpus, pin_cpus=args.pin_cpus, stall_after=args.stall_after,
-                                 primary=args.primary)
+                                 primary=args.primary, metric_spec=args.metric_spec or None)
         if args.on_end:
             hook = submit_command(store, [args.on_end], shell=True, project=args.project,
                                   name=f"{args.name}.on-end" if args.name else None, scope=args.scope,
@@ -363,7 +363,7 @@ def cmd_ls(args) -> int:
         print(json.dumps(policy.redact([dict(r) | {"tags": json.loads(r["tags"]),
                                                    "evidence": json.loads(r["evidence"] or "[]"),
                                                    "progress": MS.job_json(store, r["id"], r["state"],
-                                                                           r["started"], now)}
+                                                                           r["started"], now, series=False)}
                                         for r in rows]), default=str))
         return 0
     if not rows:
@@ -423,11 +423,14 @@ def _progress_cell(pg: dict, state: str) -> str:
     pct = f"{f * 100:3.0f}%" if f is not None else "   …"
     other = MS.primary_text(pg, time.time(), state not in S.TERMINAL)
     if other:
-        return f"{bar} {other}"
+        return f"{bar} {other if len(other) <= 48 else other[:47] + '…'}"
     cur = next((m for m in pg["milestones"] if m["current"]), None)
     extra = ""
     if cur and (cur["name"] or cur["count"]) and state not in S.TERMINAL:
         extra = " " + " ".join(x for x in (cur["name"], cur["count"]) if x)
+    best = MS.best_text(pg)
+    if best:
+        extra += " · " + best
     return f"{bar} {pct}{extra}"
 
 
@@ -475,6 +478,16 @@ def _show_progress(store, jid: int, st: dict, p) -> None:
         p(f"  cycles     {MS.cycles_text(pg['cycles'], now)}")
     for name, g in (pg.get("gauges") or {}).items():
         p(f"  gauge      {MS.gauge_text(name, g)}   (min {MS._num(g['min'])}, max {MS._num(g['max'])})")
+    if pg.get("metrics"):
+        from . import metrics as MT
+
+        for name, m in pg["metrics"].items():
+            p(f"  metric     {MT.text(name, m)}")
+            if not m.get("hidden"):
+                spark = MT.sparkline(m, 48)
+                spec = MT.spec_text(name, m["spec"]) if m.get("spec") else None
+                p(f"             {spark}  {m['n']:,} points, low {MT.num(m['low'])}, high {MT.num(m['high'])}"
+                  + (f"   ({spec}, from {m['spec_source']})" if spec else ""))
     if sa and pg.get("last_t") and running and not stalled:
         p(f"  last sign  {fmt_duration(now - pg['last_t'])} ago (stalled after {fmt_duration(sa)})")
     if pg.get("checks"):
@@ -533,7 +546,7 @@ def _lookup_fn(store):
         r = store.db.execute("SELECT state, attempts FROM jobs WHERE id=?", (jid,)).fetchone()
         return (r["state"], r["attempts"] > 0) if r else (S.LOST, False)
     lookup.check = lambda jid, name: check_of(store, jid, name)
-    lookup.progress = lambda jid, func, name: progress_of(store, jid, func, name)
+    lookup.progress = lambda jid, atom: progress_of(store, jid, atom)
     return lookup
 
 
@@ -1115,6 +1128,23 @@ def cmd_progress(args) -> int:
         if not sep or not name.strip() or v is None or v != v:
             return die(f"--gauge takes NAME=VALUE (queue=42), not {g!r}")
         kinds.append({"gauge": name.strip(), "value": v})
+    from . import metrics as MT
+
+    for spec_text in args.metric_spec:
+        try:
+            name, spec = MT.parse_spec(spec_text)
+        except MT.SpecError as e:
+            return die(f"--metric-spec: {e}")
+        kinds.append({"metric_spec": name, **{k: v for k, v in spec.items() if v is not None}})
+    for mv in args.metric:
+        name, sep, val = mv.partition("=")
+        try:
+            v = float(val)
+        except ValueError:
+            v = None
+        if not sep or not name.strip() or " " in name.strip() or v is None or v != v:
+            return die(f"--metric takes NAME=VALUE (loss=0.231), not {mv!r}")
+        kinds.append({"metric": name.strip(), "value": v})
     if args.beat:
         kinds.append({"beat": 1})
     if args.primary is not None:
@@ -1129,7 +1159,7 @@ def cmd_progress(args) -> int:
         return 0
     if kinds:
         MS.write_many(path, kinds)
-        if args.state is not None:
+        if args.state is not None or args.metric or args.metric_spec:
             MS.notify(path)
         if args.value is None and not args.step and not args.message and not args.steps:
             return 0
@@ -1144,7 +1174,8 @@ def cmd_progress(args) -> int:
     elif args.step or args.message:
         MS.write(path, {"step": args.step, "message": args.message})
     elif not args.steps and not kinds:
-        return die("give a value (0.42, 42%, 3/10), --step, --message, --steps, --state, --cycle, --gauge or --beat")
+        return die("give a value (0.42, 42%, 3/10), --step, --message, --steps, --state, --cycle, --gauge, "
+                   "--metric or --beat")
     return 0
 
 
@@ -1645,7 +1676,7 @@ def build_parser() -> argparse.ArgumentParser:
             "\n\nWith no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml"
             "\n\nConditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB),"
             " after(\"HH:MM\"), before(...), delay(COND, \"5m\"), check(JOB, \"name\"), state(JOB, \"name\"),"
-            " stalled(JOB), exists(\"/abs/path\"),"
+            " stalled(JOB), plateau(JOB, \"metric\"), metric(JOB, \"metric\") < X, exists(\"/abs/path\"),"
             " with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep),"
             " scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job."), formatter_class=argparse.RawDescriptionHelpFormatter)
         sp.add_argument("-p", "--project", help="project (default: $NODUS_PROJECT, git repo name, or 'default')")
@@ -1680,7 +1711,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "kind (nodus progress --beat, or any other report); display and stalled(JOB) only, "
                              "it never stops the job")
         sp.add_argument("--primary", metavar="NAME",
-                        help="what compact views show of the job's progress: progress, state, cycles or a gauge")
+                        help="what compact views show of the job's progress: progress, state, cycles, a gauge or a metric")
+        sp.add_argument("--metric-spec", action="append", default=[], metavar="SPEC",
+                        help="declare how to read a metric the job reports: NAME:min|max[,target=X][,plateau=R/N]"
+                             "[,smooth=W] (repeatable); the job's own spec, if it sends one, wins")
         sp.add_argument("--also-log", action="append", default=[], metavar="FILE",
                         help="another file the job writes its output to (a tool's own log; may not exist yet); "
                              "`nodus logs JOB --file 1` reads it. Repeatable")
@@ -1821,10 +1855,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="one more cycle done, or with N the absolute count (loops without an end)")
     sp.add_argument("--gauge", action="append", default=[], metavar="NAME=VALUE",
                     help="a level that goes up and down, e.g. queue=42 (repeatable)")
+    sp.add_argument("--metric", action="append", default=[], metavar="NAME=VALUE",
+                    help="a named number over time, e.g. loss=0.231 (repeatable): nodus keeps the last and best "
+                         "values, the trend and a short history")
+    sp.add_argument("--metric-spec", action="append", default=[], metavar="SPEC",
+                    help="how to read a metric: NAME:min|max[,target=X][,plateau=R/N][,smooth=W], e.g. "
+                         "'loss:min,target=0.05,plateau=0.1%%/20' (plateau: improved by less than R over N points)")
     sp.add_argument("--beat", action="store_true",
                     help="say the job is alive (any other report counts too); see submit --stall-after")
     sp.add_argument("--primary", metavar="NAME",
-                    help="what compact views show: progress, state, cycles or a gauge's name")
+                    help="what compact views show: progress, state, cycles, a gauge's or a metric's name")
     sp.add_argument("--job", metavar="JOB", help="report for this job instead of the one we are running in")
     sp.set_defaults(func=cmd_progress)
 

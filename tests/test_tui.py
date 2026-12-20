@@ -544,3 +544,26 @@ def test_states_cycles_gauges_and_stalls_in_the_panel(store):
         assert "Cycles     cycle 2" in details and "Gauge      queue 7" in details, details
     drive(store, steps)
     api.cancel([j], store)
+
+
+def test_metrics_in_the_panel(store):
+    from nodus.jobspec import submit_command
+    from nodus import milestones as MS
+    import sys
+
+    j = submit_command(store, [sys.executable, "-c", "import nodus, time\n"
+                               "[nodus.metric('loss', 1 / k) for k in range(1, 200)]\ntime.sleep(30)"],
+                       project="metrics", tier="detached", metric_spec="loss:min,plateau=5%/20,target=0.001")
+    assert wait_for(lambda: ((MS.summary(store, j) or {}).get("metrics", {}).get("loss") or {}).get("n") == 199, 20)
+
+    async def steps(app, pilot):
+        app.selected = f"j:{j}"
+        app.refresh_view()
+        await pilot.pause(0.3)
+        row = " ".join(str(c) for c in app.query_one("#jobs").get_row_at(app.row_keys.index(f"j:{j}")))
+        assert "loss 0.005025" in row, row
+        details = str(app.query_one("#details").render())
+        assert "Metric     loss 0.005025 · improving" in details and "target 0.001" in details, details
+        assert "▁" in details
+    drive(store, steps)
+    api.cancel([j], store)

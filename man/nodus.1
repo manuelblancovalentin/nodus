@@ -166,15 +166,28 @@ the job has been silent (no progress line of any kind) for longer than its
 while running, even if it reported again since; false if it ended without that. Refused at
 submit if the job declares no
 .BR \-\-stall\-after .
-.B state
+.TP
+.BI plateau( JOB ", " NAME )
+the job's metric has reached a plateau by its spec's rule
+.RB ( "\-\-metric\-spec NAME:min,plateau=R/N" );
+false if it ended without one.
+.TP
+.BI metric( JOB ", " NAME ") < " X
+some value the job reported for that metric satisfied the comparison (also
+.BR <= ,
+.BR > ,
+.BR >= ):
+"has been below", not "is below now"; false if it ended without that.
+.IP
+.BR state ,
+.BR stalled ,
+.B plateau
 and
-.B stalled
+.B metric
 read what has happened, so a state or a stall that is already over still counts; nodus looks
 again every 15 seconds while a job waits on
 .B check
-or
-.BR state ,
-at once when the job reports through
+or a progress term, at most once a second when the job reports through
 .BR "nodus progress" ,
 and when a silence would pass the limit.
 .TP
@@ -320,8 +333,15 @@ tests. Display only: the job is never stopped or failed for it.
 what compact views show of the job's progress:
 .BR progress ,
 .BR state ,
-.B cycles
-or a gauge's name (default: the first kind the job reports).
+.BR cycles ,
+a gauge's or a metric's name (default: the first kind the job reports).
+.TP
+.BI \-\-metric\-spec " SPEC"
+how to read a metric the job reports (repeatable):
+.IR NAME : min | max [ ,target=X ][ ,plateau=R/N ][ ,smooth=W ],
+as for
+.BR "progress \-\-metric\-spec" ;
+a spec the job sends wins.
 .TP
 .BI \-\-also\-log " FILE"
 another file the job writes its output to, such as a tool's own log (repeatable; it may not exist
@@ -490,7 +510,7 @@ stops jobs still running when a window closes (exit code 122).
 replaces the windows;
 .B "resource rm NAME"
 removes a definition.
-.SS "progress [VALUE] [\-s STEP] [\-m MESSAGE] [\-\-steps NAME...] [\-\-check NAME \-\-result RESULT] [\-\-state NAME] [\-\-cycle [N]] [\-\-gauge NAME=VALUE] [\-\-beat] [\-\-primary NAME] [\-\-job JOB]"
+.SS "progress [VALUE] [\-s STEP] [\-m MESSAGE] [\-\-steps NAME...] [\-\-check NAME \-\-result RESULT] [\-\-state NAME] [\-\-cycle [N]] [\-\-gauge NAME=VALUE] [\-\-beat] [\-\-metric NAME=VALUE] [\-\-metric\-spec SPEC] [\-\-primary NAME] [\-\-job JOB]"
 Report progress from inside a job: a fraction
 .RB ( 0.42 ),
 a percentage
@@ -559,6 +579,29 @@ or the text forms
 .BR beat ,
 .BR "gauge queue=42" ,
 which nodus 0.3.0 ignores. None of them moves the bar or the ETA.
+.IP
+.B \-\-metric
+.I NAME=VALUE
+reports a named number over time (shown with its best value, trend and a small chart);
+.B \-\-metric\-spec
+.IR NAME : min | max [ ,target=X ][ ,plateau=R/N ][ ,smooth=W ]
+says how to read it: which way is better, a target (shown with an estimate of when it will be
+reached), and a plateau rule: the best improved by less than
+.I R
+(relative with %, else absolute) over the last
+.I N
+points, on the median of the last
+.I W
+values with
+.BR smooth .
+In the file:
+.BR {"metric":"loss","value":0.231} ,
+.BR {"metric_spec":"loss","goal":"min","plateau":"0.1%/20"} ,
+or
+.BR "metric loss=0.231" .
+Under
+.B \-\-progress\-only
+only a metric's name and number of points show.
 .SS "priority N JOB..."
 Change the priority of waiting jobs (for a flow: its waiting tasks).
 .SS "archive [\-\-undo] JOB...  |  archive \-\-auto [POLICY] [\-\-now] [\-\-json]"

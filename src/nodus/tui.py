@@ -121,6 +121,9 @@ def progress_cell(pg: dict, state: str, now: float) -> Text:
     elif pg.get("flow") and state in S.TERMINAL:
         done = sum(1 for m in pg["milestones"] if m["state"] == S.SUCCEEDED)
         t.append(f" {done}/{len(pg['milestones'])}", style="dim")
+    best = MS.best_text(pg)
+    if best:
+        t.append(" · " + best, style="dim")
     t.truncate(PROG_W, overflow="ellipsis")
     return t
 
@@ -1314,6 +1317,15 @@ class NodusApp(App):
         for name, g in ((pg or {}).get("gauges") or {}).items():
             line("Gauge", Text(MS.gauge_text(name, g)).append(
                 f"  (min {MS._num(g['min'])}, max {MS._num(g['max'])})", style="dim"))
+        if pg and pg.get("metrics"):
+            from . import metrics as MT
+
+            sw = max(16, self.query_one("#details").size.width - 14)
+            for name, m in pg["metrics"].items():
+                style = "yellow" if m.get("plateau_since") is not None else ""
+                line("Metric", Text(MT.text(name, m), style=style))
+                if not m.get("hidden"):
+                    line("", Text(MT.sparkline(m, sw), style=MS.STYLE["running"]))
         if not pg or not (pg["milestones"] or pg["fraction"] is not None or pg.get("checks")):
             return
         width = max(24, self.query_one("#details").size.width - 2)

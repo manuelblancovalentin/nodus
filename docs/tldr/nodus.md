@@ -44,6 +44,10 @@
 
 `nodus submit --when 'state({{server}}, "{{ready}}")' -- {{command}}`
 
+- Evaluate once a training job's loss stops improving (`nodus progress --metric loss=0.2` inside it):
+
+`nodus submit --when 'plateau({{train}}, "loss")' -- {{command}}`
+
 - Submit with a CPU-time budget for the whole process tree and a memory limit:
 
 `nodus submit -n {{name}} --cpu-limit {{40h}} --memory-max {{8G}} -- {{command}}`

@@ -71,6 +71,7 @@ Report each test case as a check, so a job that failed after its cases passed sa
 Loops and services, which have no fraction: `nodus progress --state fetching`, `--cycle`,
 `--gauge queue=42`, `--beat`. Submit them with `--stall-after 10m`: a silent one then shows as
 `stalled` (it is never stopped for it), and others can wait on `state(J, "ready")` or `stalled(J)`.
+Metrics: `--metric loss=0.2`, `--metric-spec 'loss:min,plateau=0.1%/20'`; wait on `plateau(J, "loss")`.
 
 **How often:** at most about once a second. `nodus.progress()` and a line appended to
 `$NODUS_PROGRESS` cost microseconds; `nodus progress` costs a few milliseconds (a process start).

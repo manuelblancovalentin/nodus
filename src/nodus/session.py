@@ -38,7 +38,8 @@ from . import conditions as C
 from . import states as S
 
 _DEFAULT_KEYS = ("cwd", "tags", "time_limit", "grace", "tier", "allow_daemons", "env", "shell", "priority", "slots",
-                 "needs", "within_window", "cpu_limit", "memory_max", "cpus", "pin_cpus", "stall_after", "primary")
+                 "needs", "within_window", "cpu_limit", "memory_max", "cpus", "pin_cpus", "stall_after", "primary",
+                 "metric_spec")
 _stack: contextvars.ContextVar[tuple] = contextvars.ContextVar("nodus_context", default=())
 _default_store = None
 
@@ -517,7 +518,8 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
     Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
     grace, tier, allow_daemons, env (extra variables), shell, and the limits cpu_limit ("40h"),
     memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]); stall_after ("10m": shown as
-    stalled after that long without a progress line) and primary (what compact views show).
+    stalled after that long without a progress line), primary (what compact views show) and
+    metric_spec ("loss:min,plateau=0.1%/20", or a list).
     """
     from .jobspec import submit_command
 
@@ -535,6 +537,7 @@ def submit(cmd, *, name: str | None = None, when=None, after=None, project: str 
         also_log=[also_log] if isinstance(also_log, str) else list(also_log or ()),
         cpu_limit=opts.get("cpu_limit"), memory_max=opts.get("memory_max"), cpus=opts.get("cpus"),
         pin_cpus=opts.get("pin_cpus"), stall_after=opts.get("stall_after"), primary=opts.get("primary"),
+        metric_spec=opts.get("metric_spec"),
     )
     return Job(jid, ctx.store)
 
@@ -838,6 +841,40 @@ def gauge(name: str, value: float) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"a gauge's value is a number, not {value!r}")
     return MS.write(None, {"gauge": name.strip(), "value": value})
+
+
+def metric(name: str, value: float) -> bool:
+    """Report a named number from inside a job: ``nodus.metric("loss", 0.231)``. nodus keeps the
+    last and best values, the trend and a short history; see :func:`metric_spec`. Outside nodus it
+    does nothing and returns False."""
+    from . import milestones as MS
+
+    if not isinstance(name, str) or not name.strip() or any(c.isspace() for c in name.strip()):
+        raise ValueError(f"a metric needs a name without spaces, not {name!r}")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        raise ValueError(f"a metric's value is a number, not {value!r}")
+    ok = MS.write(None, {"metric": name.strip(), "value": value})
+    MS.notify(None)
+    return ok
+
+
+def metric_spec(name: str, goal: str | None = None, *, target: float | None = None, plateau: str | None = None,
+                smooth: int | None = None) -> bool:
+    """Declare how to read a metric: ``nodus.metric_spec("loss", "min", target=0.05,
+    plateau="0.1%/20")``, or the spec as one string, ``nodus.metric_spec("loss:min,plateau=0.1%/20")``.
+    ``goal`` is min or max (which way is better); ``plateau="R/N"``: improved by less than R (``0.1%``
+    or an absolute ``0.001``) over the last N points; ``smooth=W``: use the median of the last W
+    values for noisy metrics. It overrides a spec given at submit."""
+    from . import metrics as MT
+    from . import milestones as MS
+
+    if ":" in name and goal is None and target is None and plateau is None and smooth is None:
+        name, spec = MT.parse_spec(name)
+    else:
+        spec = MT.check_spec(goal, target, plateau, smooth)
+    ok = MS.write(None, {"metric_spec": name.strip(), **{k: v for k, v in spec.items() if v is not None}})
+    MS.notify(None)
+    return ok
 
 
 def steps(*names, **weights) -> bool:

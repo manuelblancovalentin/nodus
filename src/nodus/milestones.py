@@ -19,10 +19,13 @@ Kinds for jobs without an end (0.4.0), each on a line of its own, never with the
     {"cycle": 1}       {"cycles": 1234}      one more cycle done, or an absolute count
     {"beat": 1}                              alive (every line of any kind also counts)
     {"gauge": "queue", "value": 42}          a level that goes up and down
-    {"primary": "state"}                     what compact views show: progress, state, cycles or a gauge
+    {"primary": "state"}                     what compact views show: progress, state, cycles, a gauge
+                                             or a metric
+    {"metric": "loss", "value": 0.231}       a named number over time (see ``metrics``)
+    {"metric_spec": "loss", "goal": "min", "target": 0.05, "plateau": "0.1%/20", "smooth": 5}
 
-    state=fetching    cycle    cycle=1234    beat    gauge queue=42      (text forms; the last word
-                                                                          is never a number)
+    state=fetching    cycle    cycle=1234    beat    gauge queue=42    metric loss=0.231
+                                                     (text forms; the last word is never a number)
 
 A line without ``step`` updates the current milestone. A job that never names one has a single,
 unnamed milestone: the same model, one level. Moving to another milestone closes the current one
@@ -47,10 +50,12 @@ ENV = "NODUS_PROGRESS"
 # --------------------------------------------------------------------------- reading
 
 
-def new_state() -> dict:
+def new_state(metric_specs: dict | None = None) -> dict:
+    """*metric_specs*: {name: spec} declared at submit; the job's own (in the file) win."""
     return {"milestones": [], "current": None, "updated": None, "lines": 0, "checks": [],
             "state": None, "cycles": None, "gauges": {}, "primary": None, "kinds": [],
-            "first_t": None, "last_t": None, "max_gap": None, "beats": 0, "early_untimed": False}
+            "first_t": None, "last_t": None, "max_gap": None, "beats": 0, "early_untimed": False,
+            "metrics": {}, "metric_specs": {k: (v, "submit") for k, v in (metric_specs or {}).items()}}
 
 
 # Bounds on what is kept in memory per job (the file itself is the job's and is never rewritten).
@@ -60,9 +65,9 @@ MAX_DURATIONS = 64      # recent cycle durations, for the rate
 MAX_GAUGES = 64         # gauge names
 NAME_LEN = 80
 
-_KEYS = ("state", "cycle", "cycles", "beat", "gauge", "primary")
+_KEYS = ("state", "cycle", "cycles", "beat", "gauge", "primary", "metric", "metric_spec")
 _TEXT_KV = re.compile(r"^(state|cycle)=(\S.*)$")
-_TEXT_GAUGE = re.compile(r"^gauge\s+(\S+)=(\S+)$")
+_TEXT_GAUGE = re.compile(r"^(gauge|metric)\s+(\S+)=(\S+)$")
 
 
 _RESULTS = {"pass": "passed", "passed": "passed", "ok": "passed", "success": "passed", "succeeded": "passed",
@@ -111,7 +116,7 @@ def _text_kind(line: str) -> dict | None:
     m = _TEXT_GAUGE.match(line)
     if m:
         try:
-            return {"gauge": m.group(1), "value": float(m.group(2))}
+            return {m.group(1): m.group(2), "value": float(m.group(3))}
         except ValueError:
             return None
     return None
@@ -222,6 +227,27 @@ def _apply_kind(st: dict, ev: dict, t: float | None) -> bool:
     if isinstance(ev.get("primary"), str) and ev["primary"].strip():
         st["primary"] = ev["primary"].strip()[:NAME_LEN]
         done = True
+    if isinstance(ev.get("metric_spec"), str) and ev["metric_spec"].strip():
+        from . import metrics as MT
+
+        name, spec = ev["metric_spec"].strip()[:NAME_LEN], MT.spec_from_event(ev)
+        if spec is not None:
+            st["metric_specs"][name] = (spec, "job")
+            if name in st["metrics"]:
+                MT.set_spec(st["metrics"][name], spec, "job")
+        done = True
+    if isinstance(ev.get("metric"), str) and ev["metric"].strip() and _num_ok(ev.get("value")):
+        from . import metrics as MT
+
+        name = ev["metric"].strip()[:NAME_LEN]
+        m = st["metrics"].get(name)
+        if m is None and len(st["metrics"]) < MT.MAX_METRICS:
+            spec, src = st["metric_specs"].get(name, (None, None))
+            m = st["metrics"][name] = MT.new(spec, src)
+            _seen(st, "metric:" + name)
+        if m is not None:
+            MT.point(m, float(ev["value"]), t)
+        done = True
     return done
 
 
@@ -317,7 +343,7 @@ class Reader:
     def __init__(self):
         self._cache: dict[str, tuple[int, int, bytes, dict]] = {}
 
-    def read(self, path: str) -> dict | None:
+    def read(self, path: str, metric_specs: dict | None = None) -> dict | None:
         try:
             stt = os.stat(path)
         except OSError:
@@ -326,7 +352,7 @@ class Reader:
         ino, size = stt.st_ino, stt.st_size
         off, cino, partial, st = self._cache.get(path, (0, ino, b"", None))
         if st is None or cino != ino or size < off:
-            off, partial, st = 0, b"", new_state()
+            off, partial, st = 0, b"", new_state(metric_specs)
         if size > off:
             try:
                 with open(path, "rb") as f:
@@ -355,7 +381,7 @@ class Reader:
 def has_any(st: dict) -> bool:
     """Whether the folded state has anything to show."""
     return bool(st["milestones"] or st.get("checks") or st.get("state") or st.get("cycles")
-                or st.get("gauges") or st.get("beats"))
+                or st.get("gauges") or st.get("beats") or st.get("metrics"))
 
 
 _reader = Reader()
@@ -366,7 +392,23 @@ def for_job(store, job_id: int, reader: Reader | None = None) -> dict | None:
     atts = store.attempts(job_id)
     if not atts:
         return None
-    return (reader or _reader).read(os.path.join(store.attempt_dir(job_id, atts[-1]), FILE))
+    return (reader or _reader).read(os.path.join(store.attempt_dir(job_id, atts[-1]), FILE),
+                                    _metric_specs(store, job_id))
+
+
+_SPECS: dict = {}  # (store home, job id) -> the metric specs given at submit (a spec never changes)
+
+
+def _metric_specs(store, job_id: int) -> dict:
+    key = (store.home, job_id)
+    if key not in _SPECS:
+        try:
+            _SPECS[key] = store.spec(job_id).get("metric_specs") or {}
+        except Exception:  # noqa: BLE001 - no spec: no declared metrics
+            _SPECS[key] = {}
+        if len(_SPECS) > 4096:
+            _SPECS.clear()
+    return _SPECS[key]
 
 
 # A straight line through the first moments of a run says little (start-up, caches, a first step
@@ -449,6 +491,15 @@ def notify(path: str | None) -> bool:
             watched = json.load(f).get("jobs") or []
         if jid not in watched:
             return False
+        stamp = os.path.join(adir, ".notified")  # at most one tick a second from one job's reports
+        try:
+            if time.time() - os.stat(stamp).st_mtime < 1.0:
+                return False
+        except FileNotFoundError:
+            pass
+        with open(stamp, "w"):
+            pass
+        os.utime(stamp)
         import subprocess
 
         from . import launch as L
@@ -568,10 +619,16 @@ def summary(store, job_id: int, state: str | None = None, reader: Reader | None 
             m["message"] = None
         for c in pg.get("checks", []):
             c["message"] = None
+        if pg.get("metrics"):  # values are results: only that a metric is reported, and how often
+            from . import metrics as MT
+
+            pg["metrics"] = {k: MT.hidden(m) for k, m in pg["metrics"].items()}
     return pg
 
 
 def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> dict | None:
+    from . import metrics as MT
+
     row = store.db.execute("SELECT kind, state FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
         return None
@@ -596,7 +653,7 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
             return None
         return {"fraction": sum(m["fraction"] for m in ms) / len(ms), "milestones": ms, "message": None,
                 "flow": True, "updated": updated, "checks": checks, "state": None, "cycles": None,
-                "gauges": {}, "primary": "progress", "first_t": None, "last_t": None, "max_gap": None}
+                "gauges": {}, "metrics": {}, "primary": "progress", "first_t": None, "last_t": None, "max_gap": None}
     st = for_job(store, job_id, reader)
     if st is None:
         return None
@@ -617,6 +674,7 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
             "updated": st["updated"], "checks": [dict(c) for c in st.get("checks", [])],
             "state": _copy_state(st["state"]), "cycles": dict(st["cycles"]) if st["cycles"] else None,
             "gauges": {k: dict(v) for k, v in st["gauges"].items()}, "primary": primary_of(st),
+            "metrics": {k: MT.public(m) for k, m in st.get("metrics", {}).items()},
             "first_t": st["first_t"], "last_t": st["last_t"], "early_untimed": st["early_untimed"],
             "max_gap": list(st["max_gap"]) if st["max_gap"] else None}
 
@@ -632,7 +690,7 @@ def primary_of(st: dict) -> str | None:
     reported. 'progress' (milestones), 'state', 'cycles' or a gauge's name."""
     kinds = []
     for k in st.get("kinds", []):
-        kinds.append(k[6:] if k.startswith("gauge:") else k)
+        kinds.append(k.split(":", 1)[1] if k.startswith(("gauge:", "metric:")) else k)
     want = st.get("primary")
     if want in kinds:
         return want
@@ -735,14 +793,29 @@ def primary_text(pg: dict, now: float, running: bool = True) -> str | None:
         return cycles_text(pg["cycles"], now)
     if p in (pg.get("gauges") or {}):
         return gauge_text(p, pg["gauges"][p])
+    if p in (pg.get("metrics") or {}):
+        from . import metrics as MT
+
+        return MT.text(p, pg["metrics"][p])
+    return None
+
+
+def best_text(pg: dict) -> str | None:
+    """'best 0.081': the best of the first metric with a direction, shown beside a fraction (a search
+    with a budget: trials 37/200 · best 0.081)."""
+    from . import metrics as MT
+
+    for m in (pg.get("metrics") or {}).values():
+        if not m.get("hidden") and (m.get("spec") or {}).get("goal") and m.get("best") is not None:
+            return f"best {MT.num(m['best'])}"
     return None
 
 
 def empty_summary() -> dict:
     """The summary of a job that reported nothing yet (so a silent job can still show as stalled)."""
     return {"fraction": None, "milestones": [], "message": None, "flow": False, "updated": None, "checks": [],
-            "state": None, "cycles": None, "gauges": {}, "primary": None, "first_t": None, "last_t": None,
-            "early_untimed": False, "max_gap": None}
+            "state": None, "cycles": None, "gauges": {}, "metrics": {}, "primary": None, "first_t": None,
+            "last_t": None, "early_untimed": False, "max_gap": None}
 
 
 def stall_after_of(store, job_id: int) -> float | None:
@@ -754,7 +827,7 @@ def stall_after_of(store, job_id: int) -> float | None:
 
 
 def job_json(store, job_id: int, state: str | None, started: float | None, now: float,
-             reader: Reader | None = None) -> dict | None:
+             reader: Reader | None = None, series: bool = True) -> dict | None:
     """The `progress` record of one job, stall included (a job that reported nothing at all can
     still be stalled)."""
     from . import states as S
@@ -763,12 +836,15 @@ def job_json(store, job_id: int, state: str | None, started: float | None, now: 
     sa = stall_after_of(store, job_id) if state in S.LAUNCHED else None
     if pg is None and stall(None, sa, started, now, True):
         pg = empty_summary()
-    return as_json(pg, state, started, now, sa)
+    return as_json(pg, state, started, now, sa, series)
 
 
 def as_json(pg: dict | None, state: str | None, started: float | None, now: float,
-            stall_after: float | None = None) -> dict | None:
-    """The stable progress record of `show --json` and `ls --json` (None: the job reported none)."""
+            stall_after: float | None = None, series: bool = True) -> dict | None:
+    """The stable progress record of `show --json` and `ls --json` (None: the job reported none).
+    *series*: include each metric's display series (``show``), or not (``ls``)."""
+    from . import metrics as MT
+
     if pg is None:
         return None
     cur = next((m for m in pg["milestones"] if m["current"]), None)
@@ -799,6 +875,7 @@ def as_json(pg: dict | None, state: str | None, started: float | None, now: floa
             "per_hour": _rate(pg["cycles"])},
         "gauges": {k: {"value": g["value"], "at": g["t"], "min": g["min"], "max": g["max"]}
                    for k, g in (pg.get("gauges") or {}).items()},
+        "metrics": {k: MT.as_json(m, series) for k, m in (pg.get("metrics") or {}).items()},
         "last_activity_at": pg.get("last_t"),
         "stalled": stall(pg, stall_after, started, now, state in S.LAUNCHED),
     }

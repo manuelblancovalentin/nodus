@@ -204,7 +204,8 @@ def deps_of(cond: str | None) -> list[dict]:
 def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, time_limit=None,
               grace=30.0, tier=None, allow_daemons=False, env=None, parent=None, key=None,
               env_overrides=None, git_cache=None, scope="", priority=0, slots=1, needs=None,
-              within_window=False, also_logs=None, limits=None, stall_after=None, primary=None) -> dict:
+              within_window=False, also_logs=None, limits=None, stall_after=None, primary=None,
+              metric_specs=None) -> dict:
     if name is not None and key is None:
         check_name(name)
     extra = {"also_logs": also_logs} if also_logs else {}  # absent when unused: older records stay alike
@@ -212,6 +213,9 @@ def task_spec(*, argv, display, cwd, project, name=None, tags=(), when=None, tim
         extra["stall_after"] = check_stall_after(stall_after)
     if primary is not None:
         extra["primary"] = check_primary(primary)
+    specs = check_metric_specs(metric_specs)
+    if specs:
+        extra["metric_specs"] = specs
     if limits:
         check_tier_for_limits(limits, tier)
         extra["limits"] = limits
@@ -236,6 +240,25 @@ def check_stall_after(v) -> float:
     if s is None or s <= 0:
         raise SubmitError(f"stall_after must be a positive duration (90s, 10m, 1h), not {v!r}")
     return s
+
+
+def check_metric_specs(v) -> dict:
+    """--metric-spec 'loss:min,target=0.05,plateau=0.1%/20' (one, or a list): {name: spec}."""
+    from . import metrics as MT
+
+    if v is None or v == () or v == []:
+        return {}
+    items = [v] if isinstance(v, str) else v
+    if not isinstance(items, (list, tuple)):
+        raise SubmitError(f"metric_spec is a spec like 'loss:min,plateau=0.1%/20', or a list of them, not {v!r}")
+    out = {}
+    for it in items:
+        try:
+            name, spec = MT.parse_spec(it)
+        except (MT.SpecError, TypeError) as e:
+            raise SubmitError(f"metric_spec: {e}") from None
+        out[name] = spec
+    return out
 
 
 def check_primary(v) -> str:
@@ -429,7 +452,7 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
                    when=(), after=(), time_limit=None, grace=30.0, tier=None,
                    allow_daemons=False, env=None, scope=None, env_overrides=None, priority=0, slots=1,
                    needs=None, within_window=False, also_log=(), cpu_limit=None, memory_max=None, cpus=None,
-                   pin_cpus=None, stall_after=None, primary=None) -> int:
+                   pin_cpus=None, stall_after=None, primary=None, metric_spec=None) -> int:
     """Submit one command. Returns its job id (the job may wait for its condition)."""
     from .scheduler import schedule_tick, tick
     from . import policy
@@ -451,7 +474,7 @@ def submit_command(store, cmd, *, shell=False, cwd=None, project=None, name=None
                      priority=priority, slots=slots, needs=_needs(store, needs, within_window, _duration(time_limit)),
                      within_window=within_window, also_logs=check_also_logs(list(also_log), cwd),
                      limits=check_limits(cpu_limit, memory_max, cpus, pin_cpus),
-                     stall_after=stall_after, primary=primary)
+                     stall_after=stall_after, primary=primary, metric_specs=metric_spec)
     check_stall_refs(store, cond)
     jid = store.create_job(spec, env=env)
     for t in C.time_atoms(C.parse(cond)) if cond else []:
@@ -518,7 +541,8 @@ def expand_tasks(data: dict) -> list[dict]:
     out, groups = [], {}
     allowed = {"name", "cmd", "after", "after_any", "after_fail", "when", "matrix", "cwd", "time_limit",
                "grace", "tags", "env", "tier", "allow_daemons", "shell", "priority", "slots", "needs",
-               "within_window", "also_log", "cpu_limit", "memory_max", "cpus", "pin_cpus", "stall_after", "primary"}
+               "within_window", "also_log", "cpu_limit", "memory_max", "cpus", "pin_cpus", "stall_after", "primary",
+               "metric_spec"}
     for i, t in enumerate(data.get("task", data.get("tasks"))):
         if not isinstance(t, dict):
             raise SubmitError(f"task #{i + 1} must be a table")
@@ -652,7 +676,8 @@ def submit_flow(store, text, *, cwd=None, project=None, name=None, tier=None, en
                              also_logs=check_also_logs(t.get("also_log"), tcwd),
                              limits=check_limits(t.get("cpu_limit"), t.get("memory_max"), t.get("cpus"),
                                                  t.get("pin_cpus")),
-                             stall_after=t.get("stall_after"), primary=t.get("primary"))
+                             stall_after=t.get("stall_after"), primary=t.get("primary"),
+                             metric_specs=t.get("metric_spec"))
             spec["params"] = t.get("params") or {}
             check_stall_refs(store, cond)
             ids[key] = store.create_job(spec, env=None)  # env comes from the flow's env.json

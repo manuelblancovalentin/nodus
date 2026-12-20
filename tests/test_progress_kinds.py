@@ -166,7 +166,7 @@ def test_untimed_lines_do_not_invent_silences():
 
 def look(states, happened=()):
     f = lambda j: states[j]  # noqa: E731
-    f.progress = lambda j, func, name: (j, func, name) in happened
+    f.progress = lambda j, a: (j, a.func, a.name) in happened
     return f
 
 

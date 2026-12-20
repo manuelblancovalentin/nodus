@@ -231,7 +231,8 @@ Submit a command (list = argv, str = shell). Returns a :class:`Job`.
 Options (also settable as defaults on JobManager/Project/Scope): cwd, tags, time_limit,
 grace, tier, allow_daemons, env (extra variables), shell, and the limits cpu_limit ("40h"),
 memory_max ("8G"), cpus (12) and pin_cpus ("0-7" or [0, 1]); stall_after ("10m": shown as
-stalled after that long without a progress line) and primary (what compact views show).
+stalled after that long without a progress line), primary (what compact views show) and
+metric_spec ("loss:min,plateau=0.1%/20", or a list).
 
 ## `nodus.flow(spec, *, name: 'str | None' = None, project: 'str | None' = None, scope: 'str | None' = None, max_parallel: 'int | None' = None, tier: 'str | None' = None, cwd: 'str | None' = None, priority: 'int | None' = None) -> 'Job'`
 
@@ -376,6 +377,20 @@ Say the job is alive. Any other progress report also counts; see submit's stall_
 
 A named level that goes up and down (``nodus.gauge("queue", 42)``); never turned into a
 fraction or a finish estimate.
+
+## `nodus.metric(name: 'str', value: 'float') -> 'bool'`
+
+Report a named number from inside a job: ``nodus.metric("loss", 0.231)``. nodus keeps the
+last and best values, the trend and a short history; see :func:`metric_spec`. Outside nodus it
+does nothing and returns False.
+
+## `nodus.metric_spec(name: 'str', goal: 'str | None' = None, *, target: 'float | None' = None, plateau: 'str | None' = None, smooth: 'int | None' = None) -> 'bool'`
+
+Declare how to read a metric: ``nodus.metric_spec("loss", "min", target=0.05,
+plateau="0.1%/20")``, or the spec as one string, ``nodus.metric_spec("loss:min,plateau=0.1%/20")``.
+``goal`` is min or max (which way is better); ``plateau="R/N"``: improved by less than R (``0.1%``
+or an absolute ``0.001``) over the last N points; ``smooth=W``: use the median of the last W
+values for noisy metrics. It overrides a spec given at submit.
 
 ## `nodus.adopt(pid: 'int', *, job=None, external_id=None, external_attempt=None, name: 'str | None' = None, project: 'str | None' = None, scope: 'str | None' = None, completion_file: 'str | None' = None, completion_map: 'str | None' = None, log: 'str | None' = None, progress_from: 'str | None' = None, progress_regex: 'str | None' = None, progress_file: 'str | None' = None, progress_format: 'str | None' = None, progress_map: 'str | None' = None, tags=(), no_log: 'bool' = False, blind: 'bool' = False, sample_every: 'float | None' = None) -> 'Job'`
 

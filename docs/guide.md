@@ -109,6 +109,8 @@ The last one starts at 16:30, or one minute after both `a` and `b` succeed, whic
 | `check(job, "name")` | the job recorded that named check as passed (`nodus progress --check name --result pass`) | the check failed, or the job ended without it |
 | `state(job, "name")` | the job has entered that state (`nodus progress --state name`), even if it moved on since | the job ended without entering it |
 | `stalled(job)` | the job has been silent longer than its `--stall-after` while running, even if it reported again since | the job ended without that happening |
+| `plateau(job, "loss")` | the job's metric has reached a plateau by its spec's rule | the job ended without one |
+| `metric(job, "loss") < 0.05` | some value the job reported satisfied it (also `<=`, `>`, `>=`) | the job ended without that |
 | `exists("/abs/path")` | a regular file is there (never read) | never: absence is not evidence |
 | `after("T")` | from time T on | never |
 | `before("T")` | until time T | from T on |
@@ -146,13 +148,16 @@ or at a fixed cutoff:
 nodus submit --when 'after("2026-12-18 16:30") || delay(exists("/data/run-A/VERIFIED") && exists("/data/run-B/VERIFIED"), "1m")' -- ./evaluate.sh
 ```
 
-**What a job reports.** `state()` and `stalled()` read the other job's progress file (see
-[Jobs without an end](#jobs-without-an-end-states-cycles-heartbeats-gauges)). They mean that
+**What a job reports.** `state()`, `stalled()`, `plateau()` and `metric()` read the other job's
+progress file (see [Jobs without an end](#jobs-without-an-end-states-cycles-heartbeats-gauges) and
+[Metrics and convergence](#metrics-and-convergence)). They mean that
 something **has happened**, not that it is true right now: nothing runs nodus continuously, so a
 `ready` that lasts a second between two looks is still seen, and a job that was released is never
-held again. A job that ends without it happening makes its dependents skip. While a job waits on
-`check()` or `state()` of a running job, nodus looks again every 15 seconds, and at once when the
-job reports through `nodus progress` or the Python helpers; for `stalled()` it looks at the moment
+held again; `metric(train, "loss") < 0.05` means "has been below", not "is below now". A job that
+ends without it happening makes its dependents skip. While a job waits on `check()`, `state()`,
+`plateau()` or `metric()` of a running job, nodus looks again every 15 seconds, and at once (at
+most once a second) when the job reports through `nodus progress` or the Python helpers; for
+`stalled()` it looks at the moment
 the silence would pass the limit. `stalled(job)` is refused at submit if that job declares no
 `--stall-after`.
 
@@ -160,6 +165,7 @@ the silence would pass the limit. `stalled(job)` is refused at submit if that jo
 nodus submit -n server --stall-after 10m -- ./serve.sh
 nodus submit --when 'state(server, "ready")' -- ./client.sh      # start once the server is ready
 nodus submit --when 'stalled(server)' -- ./notify.sh             # act on a hang
+nodus submit --when 'plateau(train, "loss")' -- ./evaluate.sh    # evaluate once training stops improving
 ```
 
 `nodus cancel --dependents JOB` also cancels every job not yet started whose condition names JOB,
@@ -402,6 +408,57 @@ nodus.submit("./client.sh", when=server.entered("ready"))   # or when=server.sta
 - **Hidden views:** `--progress-only` shows state and gauge names (like step names); `nodus
   blinded` shows cycle counts and the time of the last report, never names.
 
+### Metrics and convergence
+
+For an optimisation or a training run, "epoch 40/100" says how much of the budget is spent, not
+whether it is still worth spending. A metric is a named number over time:
+
+```bash
+nodus progress --metric loss=0.231 --metric val_acc=0.912
+nodus progress --metric-spec 'loss:min,target=0.05,plateau=0.1%/20'
+nodus submit --metric-spec 'loss:min,plateau=0.1%/20,smooth=5' -- python train.py   # or declared up front
+```
+
+```python
+nodus.metric_spec("loss", "min", target=0.05, plateau="0.1%/20")
+nodus.metric("loss", loss)
+```
+
+- **The spec** says how to read it: `min` or `max` (which way is better), `target=X` (good
+  enough), `plateau=R/N` and `smooth=W`. A spec the job sends wins over one given at submit;
+  `show` says which applied. Without a direction a metric is a named number with a history: no
+  best, no trend, no plateau.
+- **Plateau:** the metric is on a plateau when its best value improved by less than R over the
+  last N points. R is relative (`0.1%`) or absolute (`0.001`); `0/N` means no improvement at all.
+  For a curve like 1/t with `0.1%/20`, the improvement over 20 points from point k is 20/k, so
+  the plateau comes at point 20,001.
+- **Noise:** a lucky low value from noise sets a best that the real curve takes a while to reach,
+  and the best stays flat meanwhile, which looks like a plateau. `smooth=W` uses the median of the
+  last W values, which ignores single outliers; use it for noisy metrics such as a training loss,
+  not for exact ones such as an error count. Noise that remains still moves the plateau a little,
+  earlier or later; choose R well above it.
+- **Target:** shown as the distance to it and an estimate of when it will be reached, linear in
+  time over the last N points (20 without a plateau rule): `target 0.05 in ~35m`. It reads
+  "unknown" when the value is flat or going the wrong way, and the estimate is optimistic for a
+  curve that slows down. A plateau short of the target is shown as `plateau above target`, the
+  useful warning ("stuck at 12").
+- **What shows:** `loss 0.0612 (best 0.0598) · improving 2.1%/20 · target 0.05 in ~35m`, or
+  `loss 0.0601 · plateau since 14:20`. `show` and the panel's details add a small chart;
+  `show --json` has each metric under `progress.metrics` with its last, best, lowest and highest
+  values, the spec, the trend, the plateau and target times and the series (`ls --json` leaves
+  the series out). A search with a budget is a fraction plus a metric: `trials 37/200 · best 0.081`.
+- **Storage:** the file is the job's and is never rewritten. nodus keeps at most 512 points per
+  metric for the chart, merging neighbours with their low and high values (older points are
+  coarser); the last, best, lowest and highest values and the count are kept exactly.
+- **Only shown:** a plateau never changes a job's outcome or stops it. A job that should stop at a
+  plateau stops itself; another job can start on `plateau()`.
+- **In the file:** `{"metric": "loss", "value": 0.231}`, `{"metric_spec": "loss", "goal": "min",
+  "target": 0.05, "plateau": "0.1%/20", "smooth": 5}`, or the text form `metric loss=0.231`. nodus
+  0.3.0 ignores them.
+- **Hidden views:** a metric's value is a result. `--progress-only` shows only that a metric is
+  reported and how many points (`loss: reported, 312 points`); `nodus blinded` shows nothing of
+  metrics.
+
 ## Limits: CPU time, memory and CPUs
 
 ```bash
@@ -505,7 +562,7 @@ nodus --progress-only watch      # both, and progress messages hidden: bars, cou
   result: progress messages, commands and their arguments, working directories, git details,
   environments, evidence lines and log or completion paths. It still shows names, tags, states,
   exit codes, timings, progress numbers, state and gauge names, and resource usage, and the store
-  still holds everything.
+  still holds everything. Metric values are results: only their names and point counts show.
 - Both read-only modes also refuse writing progress (`nodus progress`, `nodus.progress()`,
   `steps()`, `track()`), so a monitor started with them cannot append records by mistake.
 

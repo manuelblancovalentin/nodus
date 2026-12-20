@@ -155,7 +155,7 @@ is launched, the tick appends `condition_met` with the explained condition (whic
 true) and `late_s`, how long after each elapsed delay's deadline the tick ran (nothing runs
 nodus between ticks, so a missed deadline is caught up at the next one, never skipped). Jobs
 whose condition uses `delay`, `check`, `exists` or `cancelled` are written with job schema 3, which
-0.2.0 holds; those using `state` or `stalled`, with job schema 4, which 0.3.0 holds.
+0.2.0 holds; those using `state`, `stalled`, `plateau` or `metric`, with job schema 4, which 0.3.0 holds.
 
 **The panel's views and recap.** Stats and Stores are full screens pushed over the jobs view
 (`InfoView`), so the jobs table and its timers keep running underneath; they read only the index
@@ -192,7 +192,10 @@ running job calls `ensure_tick_within(PROGRESS_EVERY)` (15 s) and lists that job
 `<store>/progress-watch.json`; `nodus progress --state/--check` and `nodus.state()`/`check()`
 read that file and start a detached tick at once when their job is listed. For `stalled()` the
 tick schedules one tick at (last line, or start) + `stall_after` + 1 s; a job that reported
-meanwhile just gets the next one. Such jobs are written with job schema 4.
+meanwhile just gets the next one. `plateau(J, NAME)` and `metric(J, NAME) OP X` work the same way
+as `state()` (a `CheckAtom` with `op` and `value` for the comparison). Such jobs are written with
+job schema 4. The writers' fast path starts at most one tick a second per job (a stamp file in the
+attempt directory).
 
 ## Resource limits
 
@@ -299,6 +302,18 @@ nothing about the silences between them. The text forms (`state=x`, `cycle`, `cy
 without its keys (tested against a frozen copy, `tests/compat/milestones_0_3_0.py`). Stalled
 (`milestones.stall`) is computed on read from the spec's `stall_after`, the attempt's start and
 the last line's time; nothing records it, and it never touches the outcome.
+
+**Metrics** (`metrics.py`). `{"metric": NAME, "value": V}` folds into, per metric (up to 32): the
+count, last, lowest and highest values (exact: `metric(J, NAME) < X` compares the lowest or the
+highest ever seen), the best by goal (exact), a ring of the last N + 1 best values with their times
+(N from the plateau rule, else 20) for the plateau rule and the trend, and a display series of at
+most 512 `[t, low, high]` points, halved by merging neighbours when full. With `smooth=W` the ring
+holds the best of the running median of the last W values instead. The plateau rule is evaluated
+at each point as it arrives, so the spec in force must be known while folding: specs given at
+submit (`metric_specs` in the job spec) seed the folded state, and a `{"metric_spec": …}` line
+replaces one from then on. `plateau_reached_at` is kept once set (for `plateau()`);
+`plateau_since` is the current run. Under `--progress-only`, `summary` replaces each metric with
+its count; conditions read the unhidden state.
 
 ## Admission (ticks)
 

@@ -133,7 +133,8 @@ nodus                                   # the live monitor panel (same as `nodus
 - **Slots, priorities and resources:** at most N jobs at once; GPUs, licences and boards with
   device allocation and time windows. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#slots-and-priorities)
 - **Progress and milestones** reported by jobs, with bars and ETAs; states, cycle counts and
-  gauges for loops and services, which show as stalled when they go silent. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#progress-and-milestones)
+  gauges for loops and services, which show as stalled when they go silent; metrics with their
+  best value, trend and plateau. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#progress-and-milestones)
 - **Limits** on CPU time, memory and CPUs for a job's whole process tree. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#limits-cpu-time-memory-and-cpus)
 - **Reruns, accounting and stats:** every attempt kept; CPU and wall hours per project;
   histograms of run time, CPU, memory and success rate; automatic archiving. [More](https://github.com/manuelblancovalentin/nodus/blob/main/docs/guide.md#reruns-and-accounting)
@@ -155,7 +156,8 @@ runs nodus next does the admission work. [More](https://github.com/manuelblancov
    - slot pools and priorities;
    - named resources (GPUs, licences, boards) with device allocation and time windows;
    - progress and milestones reported by jobs, with bars and ETAs; states, cycles, gauges and
-     stall detection for jobs without an end (`state()`, `stalled()` conditions);
+     stall detection for jobs without an end; metrics with plateaus and targets (`state()`,
+     `stalled()`, `plateau()`, `metric()` conditions);
    - CPU-time, memory and CPU limits for a job's whole process tree;
    - observing processes started outside nodus (`adopt`), strictly passive and kept apart from
      execution, with per-project blind or no-log defaults;

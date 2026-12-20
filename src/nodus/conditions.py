@@ -9,6 +9,7 @@ Grammar::
     not   := ('!' | 'not') not | atom
     atom  := '(' expr ')' | 'true' | 'false' | FUNC '(' arg ')' | 'delay' '(' expr ',' duration ')'
            | 'check' '(' job ',' name ')' | 'state' '(' job ',' name ')' | 'stalled' '(' job ')'
+           | 'plateau' '(' job ',' name ')' | 'metric' '(' job ',' name ')' ('<'|'<='|'>'|'>=') number
            | 'exists' '(' path ')'
     FUNC  := ok | succeeded | failed | done | ended | finished | started | cancelled | after | before
     arg   := job id (12) | task name in a flow (prep, "train[lr=0.1]") | time string ("02:00")
@@ -45,6 +46,11 @@ Evidence atoms, for completion that a process's exit does not establish:
   for longer than its ``stall_after`` while running, read from the file's times, so a stall that
   is already over still counts; False if it ended without one; None until then. J must declare
   ``--stall-after``. Stalled never changes J's outcome or stops it.
+- ``plateau(J, "loss")``: True once J's metric has reached a plateau by its spec's rule
+  (``--metric-spec loss:min,plateau=0.1%/20``); False if J ended without one.
+- ``metric(J, "loss") < 0.05`` (also ``<=``, ``>``, ``>=``): True once some value J reported for
+  that metric satisfied the comparison ("has been below", not "is below now"); False if J ended
+  without that.
 - ``exists("/abs/path/VERIFIED")``: True while a regular file exists at that absolute path, None
   otherwise (never False). Nothing reads the file: publish it atomically (write elsewhere, then
   rename). While a job waits on one, the scheduler looks again every minute.
@@ -107,7 +113,9 @@ class CheckAtom:
     """A term over what a job reported: check(J, NAME), state(J, NAME) or stalled(J) (name "")."""
     ref: str  # job id as text, or a name before resolution
     name: str
-    func: str = "check"  # check | state | stalled
+    func: str = "check"  # check | state | stalled | plateau | metric
+    op: str = ""  # metric: < <= > >=
+    value: float = 0.0  # metric: the number compared with
 
 
 @dataclass(frozen=True)
@@ -145,7 +153,7 @@ class Xor:
 # --------------------------------------------------------------------------- parsing
 
 _TOKEN = re.compile(
-    r"\s*(?:(?P<op>&&|\|\||\^|!|\(|\))|(?P<str>\"[^\"]*\"|'[^']*')|(?P<word>[A-Za-z0-9_.:\-\[\]=*/+@,]+))"
+    r"\s*(?:(?P<op>&&|\|\||\^|<=|>=|<|>|!|\(|\))|(?P<str>\"[^\"]*\"|'[^']*')|(?P<word>[A-Za-z0-9_.:\-\[\]=*/+@,]+))"
 )
 
 
@@ -225,8 +233,9 @@ class _Parser:
         low = tok.lower()
         if low == "delay":
             return self.delay_()
-        if low in ("check", "state"):
-            return self.check_(low)
+        if low in ("check", "state", "plateau", "metric"):
+            node = self.check_(low)
+            return self.compare_(node) if low == "metric" else node
         if low == "stalled":
             return self.stalled_()
         if low == "exists":
@@ -245,7 +254,8 @@ class _Parser:
             return JobAtom(JOB_FUNCS[low], arg)
         raise ConditionError(
             f"unknown term {tok!r} in condition {self.text!r}; use ok(), failed(), done(), started(), cancelled(), "
-            "after(), before(), delay(), check(), state(), stalled(), exists(), &&, ||, ^, ! and parentheses"
+            "after(), before(), delay(), check(), state(), stalled(), plateau(), metric(), exists(), &&, ||, ^, ! "
+            "and parentheses"
         )
 
 
@@ -253,8 +263,10 @@ class _Parser:
         return tok[1:-1] if tok[:1] in "\"'" and tok[-1:] == tok[:1] and len(tok) > 1 else tok
 
     def check_(self, func: str = "check"):
-        ex = {"check": 'check(12, "verified")', "state": 'state(server, "ready")'}[func]
-        what = {"check": "a check name", "state": "a state name"}[func]
+        ex = {"check": 'check(12, "verified")', "state": 'state(server, "ready")',
+              "plateau": 'plateau(train, "loss")', "metric": 'metric(train, "loss") < 0.05'}[func]
+        what = {"check": "a check name", "state": "a state name", "plateau": "a metric name",
+                "metric": "a metric name"}[func]
         self.take("(")
         ref = self.take()
         if ref in ("(", ")", "&&", "||", "^", "!", ","):
@@ -273,6 +285,20 @@ class _Parser:
         if not name or name in (")", "("):
             raise ConditionError(f"{func}() needs {what}, as in {ex}: {self.text!r}")
         return CheckAtom(ref, name, func)
+
+    def compare_(self, node):
+        op = self.peek()
+        if op not in ("<", "<=", ">", ">="):
+            raise ConditionError(f'metric() is compared with a number, as in metric(train, "loss") < 0.05: {self.text!r}')
+        self.take()
+        num = self.take()
+        try:
+            value = float(num)
+        except ValueError:
+            raise ConditionError(f"metric() is compared with a number, not {num!r}: {self.text!r}") from None
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ConditionError(f"metric() is compared with a finite number, not {num!r}")
+        return CheckAtom(node.ref, node.name, "metric", op, value)
 
     def stalled_(self):
         self.take("(")
@@ -359,7 +385,7 @@ def resolve(node, resolver):
         ids = resolver(node.ref)
         if not ids:
             raise ConditionError(f"unknown job {node.ref!r} in condition")
-        atoms = tuple(CheckAtom(str(i), node.name, node.func) for i in ids)
+        atoms = tuple(CheckAtom(str(i), node.name, node.func, node.op, node.value) for i in ids)
         return atoms[0] if len(atoms) == 1 else And(atoms)
     if isinstance(node, Not):
         return Not(resolve(node.arg, resolver))
@@ -392,7 +418,7 @@ def time_atoms(node) -> list[TimeAtom]:
 
 
 def progress_atoms(node) -> list[CheckAtom]:
-    """Terms reading what jobs reported: check(), state(), stalled()."""
+    """Terms reading what jobs reported: check(), state(), stalled(), plateau(), metric()."""
     return [a for a in job_atoms(node) if isinstance(a, CheckAtom)]
 
 
@@ -451,6 +477,8 @@ def unparse(node, top: bool = True) -> str:
     if isinstance(node, CheckAtom):
         if node.func == "stalled":
             return f"stalled({node.ref})"
+        if node.func == "metric":
+            return f"metric({node.ref}, {_quote(node.name)}) {node.op} {node.value:g}"
         return f"{node.func}({node.ref}, {_quote(node.name)})"
     if isinstance(node, FileAtom):
         return f"exists({_quote(node.path)})"
@@ -471,6 +499,8 @@ def pretty(node, top: bool = True, label=None, paths: bool = True) -> str:
         who = label(int(node.ref)) if label is not None and node.ref.isdigit() else node.ref
         if node.func == "stalled":
             return f"stalled({who})"
+        if node.func == "metric":
+            return f"metric({who}, {_quote(node.name)}) {node.op} {node.value:g}"
         return f"{node.func}({who}, {_quote(node.name)})"
     if isinstance(node, FileAtom):
         return unparse(node) if paths else 'exists("…")'
@@ -550,10 +580,10 @@ def check_value(lookup, jid: int, name: str) -> bool | None:
     return False if state in S.TERMINAL else None
 
 
-def progress_value(lookup, jid: int, func: str, name: str) -> bool | None:
-    """state() / stalled(): *lookup.progress(jid, func, name)* -> True once it has happened (in the
-    latest attempt), else None. A job that ended without it never will: False."""
-    if getattr(lookup, "progress", lambda j, f, n: None)(jid, func, name):
+def progress_value(lookup, jid: int, atom) -> bool | None:
+    """state() / stalled() / plateau() / metric(): *lookup.progress(jid, atom)* -> True once it has
+    happened (in the latest attempt), else None. A job that ended without it never will: False."""
+    if getattr(lookup, "progress", lambda j, a: None)(jid, atom):
         return True
     state, _ = lookup(jid)
     return False if state in S.TERMINAL else None
@@ -583,7 +613,7 @@ def evaluate(node, lookup, now: float | None = None, clock: Clock | None = None)
         return atom_value(node.func, state, launched)
     if isinstance(node, CheckAtom):
         if node.func != "check":
-            return progress_value(lookup, int(node.ref), node.func, node.name)
+            return progress_value(lookup, int(node.ref), node)
         return check_value(lookup, int(node.ref), node.name)
     if isinstance(node, FileAtom):
         return file_value(lookup, node.path)

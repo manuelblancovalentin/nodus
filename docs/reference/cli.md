@@ -67,8 +67,8 @@ usage: nodus submit [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND
                     [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR]
                     [--grace DUR] [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD]
                     [--cpu-limit DUR] [--memory-max SIZE] [--cpus N] [--pin-cpus LIST]
-                    [--stall-after DUR] [--primary NAME] [--also-log FILE] [--strict]
-                    [--max-parallel MAX_PARALLEL] [-P N] [--on-end CMD] [--slots N]
+                    [--stall-after DUR] [--primary NAME] [--metric-spec SPEC] [--also-log FILE]
+                    [--strict] [--max-parallel MAX_PARALLEL] [-P N] [--on-end CMD] [--slots N]
                     [--needs RES[=N]] [--within-window] [--wait] [--json] [-q]
                     ...
 
@@ -76,7 +76,7 @@ submit a command or a flow; prints the job id
 
 With no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml
 
-Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB), after("HH:MM"), before(...), delay(COND, "5m"), check(JOB, "name"), state(JOB, "name"), stalled(JOB), exists("/abs/path"), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
+Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB), after("HH:MM"), before(...), delay(COND, "5m"), check(JOB, "name"), state(JOB, "name"), stalled(JOB), plateau(JOB, "metric"), metric(JOB, "metric") < X, exists("/abs/path"), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
 
 positional arguments:
   command               command and arguments (use -- before it)
@@ -114,8 +114,11 @@ options:
   --stall-after DUR     show the job as stalled once it has been running DUR without a progress
                         line of any kind (nodus progress --beat, or any other report); display and
                         stalled(JOB) only, it never stops the job
-  --primary NAME        what compact views show of the job's progress: progress, state, cycles or
-                        a gauge
+  --primary NAME        what compact views show of the job's progress: progress, state, cycles, a
+                        gauge or a metric
+  --metric-spec SPEC    declare how to read a metric the job reports:
+                        NAME:min|max[,target=X][,plateau=R/N][,smooth=W] (repeatable); the job's
+                        own spec, if it sends one, wins
   --also-log FILE       another file the job writes its output to (a tool's own log; may not exist
                         yet); `nodus logs JOB --file 1` reads it. Repeatable
   --strict              refuse, rather than warn, when the program, script or --cwd does not exist
@@ -144,16 +147,16 @@ usage: nodus run [-h] [-p PROJECT] [-n NAME] [-s SCOPE] [-t TAG] [--when COND] [
                  [--after-any JOB] [--after-fail JOB] [--shell] [--time-limit DUR] [--grace DUR]
                  [--tier {auto,systemd,detached}] [--allow-daemons] [--cwd CWD] [--cpu-limit DUR]
                  [--memory-max SIZE] [--cpus N] [--pin-cpus LIST] [--stall-after DUR]
-                 [--primary NAME] [--also-log FILE] [--strict] [--max-parallel MAX_PARALLEL]
-                 [-P N] [--on-end CMD] [--slots N] [--needs RES[=N]] [--within-window] [--wait]
-                 [--json] [-q]
+                 [--primary NAME] [--metric-spec SPEC] [--also-log FILE] [--strict]
+                 [--max-parallel MAX_PARALLEL] [-P N] [--on-end CMD] [--slots N] [--needs RES[=N]]
+                 [--within-window] [--wait] [--json] [-q]
                  ...
 
 submit a command and wait for it (exit code is the job's)
 
 With no command, a flow (TOML or JSON) is read from stdin:  nodus submit < flow.toml
 
-Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB), after("HH:MM"), before(...), delay(COND, "5m"), check(JOB, "name"), state(JOB, "name"), stalled(JOB), exists("/abs/path"), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
+Conditions (--when) combine ok(JOB), failed(JOB), done(JOB), started(JOB), cancelled(JOB), after("HH:MM"), before(...), delay(COND, "5m"), check(JOB, "name"), state(JOB, "name"), stalled(JOB), plateau(JOB, "metric"), metric(JOB, "metric") < X, exists("/abs/path"), with &&, ||, ^ (xor), ! and parentheses. JOB is an id (12), a name (prep), scope/name, flow/task, flow/task:0 or @project/scope/name; names mean the latest such job.
 
 positional arguments:
   command               command and arguments (use -- before it)
@@ -191,8 +194,11 @@ options:
   --stall-after DUR     show the job as stalled once it has been running DUR without a progress
                         line of any kind (nodus progress --beat, or any other report); display and
                         stalled(JOB) only, it never stops the job
-  --primary NAME        what compact views show of the job's progress: progress, state, cycles or
-                        a gauge
+  --primary NAME        what compact views show of the job's progress: progress, state, cycles, a
+                        gauge or a metric
+  --metric-spec SPEC    declare how to read a metric the job reports:
+                        NAME:min|max[,target=X][,plateau=R/N][,smooth=W] (repeatable); the job's
+                        own spec, if it sends one, wins
   --also-log FILE       another file the job writes its output to (a tool's own log; may not exist
                         yet); `nodus logs JOB --file 1` reads it. Repeatable
   --strict              refuse, rather than warn, when the program, script or --cwd does not exist
@@ -375,8 +381,9 @@ options:
 
 ```text
 usage: nodus progress [-h] [-s STEP] [-m MESSAGE] [--steps NAME [NAME ...]] [--check NAME]
-                      [--result RESULT] [--state NAME] [--cycle [N]] [--gauge NAME=VALUE] [--beat]
-                      [--primary NAME] [--job JOB]
+                      [--result RESULT] [--state NAME] [--cycle [N]] [--gauge NAME=VALUE]
+                      [--metric NAME=VALUE] [--metric-spec SPEC] [--beat] [--primary NAME]
+                      [--job JOB]
                       [value]
 
 Examples, from a job's script: nodus progress 0.42 | nodus progress 3/10 | nodus progress --steps
@@ -399,9 +406,15 @@ options:
                         repeat; nodus shows the time spent in it
   --cycle [N]           one more cycle done, or with N the absolute count (loops without an end)
   --gauge NAME=VALUE    a level that goes up and down, e.g. queue=42 (repeatable)
+  --metric NAME=VALUE   a named number over time, e.g. loss=0.231 (repeatable): nodus keeps the
+                        last and best values, the trend and a short history
+  --metric-spec SPEC    how to read a metric: NAME:min|max[,target=X][,plateau=R/N][,smooth=W],
+                        e.g. 'loss:min,target=0.05,plateau=0.1%/20' (plateau: improved by less
+                        than R over N points)
   --beat                say the job is alive (any other report counts too); see submit --stall-
                         after
-  --primary NAME        what compact views show: progress, state, cycles or a gauge's name
+  --primary NAME        what compact views show: progress, state, cycles, a gauge's or a metric's
+                        name
   --job JOB             report for this job instead of the one we are running in
 ```
 

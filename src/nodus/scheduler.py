@@ -37,12 +37,15 @@ def _lookup(store):
         return cache[jid]
 
     lookup.check = lambda jid, name: check_of(store, jid, name)
-    lookup.progress = lambda jid, func, name: progress_of(store, jid, func, name)
+    lookup.progress = lambda jid, atom: progress_of(store, jid, atom)
     return lookup, cache
 
 
-def progress_of(store, jid: int, func: str, name: str, now: float | None = None) -> bool:
-    """Whether state(jid, name) or stalled(jid) has happened in the job's latest attempt."""
+def progress_of(store, jid: int, atom, now: float | None = None) -> bool:
+    """Whether state(), stalled(), plateau() or metric() has happened in the job's latest attempt."""
+    from . import metrics as MT
+
+    func, name = atom.func, atom.name
     from . import milestones as MS
 
     try:
@@ -51,6 +54,13 @@ def progress_of(store, jid: int, func: str, name: str, now: float | None = None)
         pg = None
     if func == "state":
         return bool(pg and pg.get("state") and name in pg["state"]["entered"])
+    if func in ("plateau", "metric"):
+        m = (pg or {}).get("metrics", {}).get(name)
+        if not m or m.get("hidden"):  # --progress-only hides values; ask the raw summary
+            m = (_raw_metric(store, jid, name) if m else None)
+        if func == "plateau":
+            return bool(m and m.get("plateau_reached_at") is not None)
+        return MT.has_reached(m, atom.op, atom.value)
     if func == "stalled":
         r = store.db.execute("SELECT state, started, ended FROM jobs WHERE id=?", (jid,)).fetchone()
         if r is None or r["started"] is None:
@@ -61,6 +71,16 @@ def progress_of(store, jid: int, func: str, name: str, now: float | None = None)
         return MS.has_stalled(pg, MS.stall_after_of(store, jid), r["started"], ended,
                               time.time() if now is None else now)
     return False
+
+
+def _raw_metric(store, jid: int, name: str) -> dict | None:
+    """A metric with its values even under --progress-only (deciding is not showing)."""
+    from . import metrics as MT
+    from . import milestones as MS
+
+    st = MS.for_job(store, jid)
+    m = (st or {}).get("metrics", {}).get(name)
+    return MT.public(m) if m else None
 
 
 def check_of(store, jid: int, name: str) -> str | None:
