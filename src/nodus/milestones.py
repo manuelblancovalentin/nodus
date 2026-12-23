@@ -55,13 +55,16 @@ def new_state(metric_specs: dict | None = None) -> dict:
     return {"milestones": [], "current": None, "updated": None, "lines": 0, "checks": [],
             "state": None, "cycles": None, "gauges": {}, "primary": None, "kinds": [],
             "first_t": None, "last_t": None, "max_gap": None, "beats": 0, "early_untimed": False,
-            "metrics": {}, "metric_specs": {k: (v, "submit") for k, v in (metric_specs or {}).items()}}
+            "metrics": {}, "parallel": False, "max_running": {}, "otrace": [], "declared": False,
+            "metric_specs": {k: (v, "submit") for k, v in (metric_specs or {}).items()}}
 
 
 # Bounds on what is kept in memory per job (the file itself is the job's and is never rewritten).
 MAX_CHANGES = 64        # recent state changes, with their times
 MAX_STATES = 256        # distinct state names ever entered (exact below this, for state())
 MAX_DURATIONS = 64      # recent cycle durations, for the rate
+MAX_TRACE = 128         # (time, fraction) points kept per step and for the whole job (estimates)
+OTRACE_EVERY_S = 5.0    # the whole job's fraction is sampled at most this often
 MAX_GAUGES = 64         # gauge names
 NAME_LEN = 80
 
@@ -92,7 +95,7 @@ def _milestone(st: dict, name: str, declared: bool = False) -> dict:
     if not declared:  # the implicit milestone gives way to named ones once they appear
         st["milestones"] = [m for m in st["milestones"] if m["name"] or _has_data(m)]
     m = {"name": name, "done": None, "total": None, "fraction": None, "weight": 1.0, "closed": False,
-         "started": None, "updated": None, "message": None}
+         "started": None, "updated": None, "message": None, "trace": [], "ended": None, "switched": False}
     st["milestones"].append(m)
     return m
 
@@ -269,7 +272,10 @@ def apply(st: dict, ev: dict, t_default: float | None = None) -> None:
         st["checks"] = checks
         st["updated"] = t or st["updated"]
         return
+    if ev.get("parallel") is True:
+        st["parallel"] = True
     if isinstance(ev.get("steps"), list):
+        st["declared"] = True
         for s in ev["steps"]:
             name, weight = (s.get("name"), s.get("weight")) if isinstance(s, dict) else (s, None)
             if not isinstance(name, str) or not name:
@@ -294,11 +300,18 @@ def apply(st: dict, ev: dict, t_default: float | None = None) -> None:
     else:
         m = _milestone(st, name)
     if m["name"] != cur:
-        for x in st["milestones"]:
-            if x["name"] == cur:
-                x["closed"] = True
+        if m["switched"] and (fraction(m) or 0.0) < 1.0:
+            st["parallel"] = True  # a step another one closed came back: they run side by side
+        if not st["parallel"]:
+            for x in st["milestones"]:
+                if x["name"] == cur and not x["closed"]:
+                    x["closed"] = x["switched"] = True
+                    if x["ended"] is None and t is not None:
+                        x["ended"] = t
         st["current"] = m["name"]
-        m["closed"] = False
+        if m["switched"] and st["parallel"]:
+            m["ended"] = None
+        m["closed"] = m["switched"] = False
         m["started"] = m["started"] or t
     for k in ("done", "total"):
         if isinstance(ev.get(k), (int, float)) and not isinstance(ev.get(k), bool):
@@ -313,6 +326,41 @@ def apply(st: dict, ev: dict, t_default: float | None = None) -> None:
         m["weight"] = float(ev["weight"])
     m["updated"] = t or m["updated"]
     st["updated"] = t or st["updated"]
+    f = fraction(m)
+    if st["parallel"] and m["name"] != cur:  # a step (re)started: how many like it run at once
+        from .forecast import family_key
+
+        k = family_key(m)
+        n = sum(1 for x in st["milestones"] if _active(x) and family_key(x) == k) + (0 if _active(m) else 1)
+        st["max_running"][k] = max(st["max_running"].get(k, 0), n)
+    if t is not None and f is not None:
+        _trace_add(m["trace"], t, f, MAX_TRACE)
+        if f >= 1.0 and m["ended"] is None:
+            m["ended"] = t
+        ot = st["otrace"]
+        if not ot or t - ot[-1][0] >= OTRACE_EVERY_S:
+            o = overall(st)
+            if o is not None:
+                _trace_add(ot, t, o, MAX_TRACE)
+
+
+def _active(m: dict) -> bool:
+    f = fraction(m)
+    return bool(m["trace"]) and not m["closed"] and m["ended"] is None and (f is None or f < 1.0)
+
+
+def _trace_add(trace: list, t: float, f: float, cap: int) -> None:
+    """Keep a step's (time, fraction) history for the estimates, at most *cap* points: when full,
+    every other point of the older half goes (the start and the recent past stay fine-grained)."""
+    if trace and t < trace[-1][0]:
+        return
+    if trace and trace[-1][1] == f and len(trace) >= 2 and trace[-2][1] == f:
+        trace[-1] = (t, f)  # a repeat: keep only when it was last said
+        return
+    trace.append((t, f))
+    if len(trace) > cap:
+        half = len(trace) // 2
+        trace[1:half] = trace[1:half][1::2]
 
 
 def fraction(m: dict) -> float | None:
@@ -428,6 +476,29 @@ def eta(st: dict | None, frac: float | None, started: float | None, now: float) 
     return elapsed * (1 - frac) / frac
 
 
+def eta_of(pg: dict | None, state: str | None, now: float) -> dict | None:
+    """The estimate of time left for a running job ({"s", "lo", "hi", "how", "partial"}), from
+    ``forecast``; None when it cannot be said or the job is not running."""
+    from . import forecast
+    from . import states as S
+
+    if state not in S.LAUNCHED:
+        return None
+    return forecast.job(pg, now)
+
+
+def eta_text(e: dict | None) -> str:
+    """'eta 1h05m', 'eta 58m–1h12m', or 'eta ≥ 47m' when steps may come that were not declared."""
+    from . import forecast
+    from .util import fmt_duration
+
+    if not e:
+        return ""
+    if e.get("partial"):
+        return f"eta ≥ {fmt_duration(e['lo'])}"
+    return "eta " + forecast.text(e, fmt_duration)
+
+
 def start_eta(store, job_id: int, now: float, reader: Reader | None = None) -> float | None:
     """Inherited ETA: seconds until a waiting job can start, from the jobs it waits on. Every one of
     them must have ended or be running with an ETA of its own (from its progress); the latest of
@@ -444,11 +515,10 @@ def start_eta(store, job_id: int, now: float, reader: Reader | None = None) -> f
             continue
         if row["state"] not in S.LAUNCHED:
             return None
-        pg = summary(store, d["job"], row["state"], reader)
-        left = eta(None, pg["fraction"] if pg else None, row["started"], now)
-        if left is None:
+        e = eta_of(summary(store, d["job"], row["state"], reader), row["state"], now)
+        if e is None:
             return None
-        worst = max(worst or 0.0, left)
+        worst = max(worst or 0.0, e["s"])
     return worst
 
 
@@ -627,7 +697,6 @@ def summary(store, job_id: int, state: str | None = None, reader: Reader | None 
 
 
 def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> dict | None:
-    from . import metrics as MT
 
     row = store.db.execute("SELECT kind, state FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
@@ -653,10 +722,18 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
             return None
         return {"fraction": sum(m["fraction"] for m in ms) / len(ms), "milestones": ms, "message": None,
                 "flow": True, "updated": updated, "checks": checks, "state": None, "cycles": None,
+                "parallel": False, "max_running": {}, "otrace": [], "declared": False,
                 "gauges": {}, "metrics": {}, "primary": "progress", "first_t": None, "last_t": None, "max_gap": None}
     st = for_job(store, job_id, reader)
     if st is None:
         return None
+    return from_state(st, state)
+
+
+def from_state(st: dict, state: str | None) -> dict:
+    """The summary of one task's folded progress (see ``summary``)."""
+    from . import metrics as MT
+
     ms = []
     for m in st["milestones"]:
         f = fraction(m)
@@ -664,8 +741,11 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
                    "count": count_text(m), "done": m["done"], "total": m["total"],
                    "current": m["name"] == st["current"] and not m["closed"],
                    "closed": m["closed"], "short": m["closed"] and f is not None and f < 1.0,
-                   "state": state if m["name"] == st["current"] else ("succeeded" if m["closed"] else "waiting"),
-                   "message": m["message"]})
+                   "state": _ms_state(st, m, state), "message": m["message"],
+                   "trace": list(m["trace"]), "ended": m["ended"], "weight": m["weight"],
+                   "started": m["started"]})
+        if st["parallel"]:
+            ms[-1]["current"] = _active(m) and state in _LAUNCHED
     cur = next((m for m in st["milestones"] if m["name"] == st["current"]), None)
     frac = overall(st)
     if state == "succeeded":
@@ -676,7 +756,23 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
             "gauges": {k: dict(v) for k, v in st["gauges"].items()}, "primary": primary_of(st),
             "metrics": {k: MT.public(m) for k, m in st.get("metrics", {}).items()},
             "first_t": st["first_t"], "last_t": st["last_t"], "early_untimed": st["early_untimed"],
+            "parallel": st["parallel"], "max_running": dict(st["max_running"]), "otrace": list(st["otrace"]),
+            "declared": st["declared"],
             "max_gap": list(st["max_gap"]) if st["max_gap"] else None}
+
+
+_LAUNCHED = ("starting", "running", "stopping")
+
+
+def _ms_state(st: dict, m: dict, state: str | None) -> str:
+    """A step's state: running while the job runs and it is under way, succeeded once complete or
+    moved on from, else waiting (or, once the job ended, what the job ended as)."""
+    if st["parallel"]:
+        f = fraction(m)
+        if m["closed"] or m["ended"] is not None or (f is not None and f >= 1.0):
+            return "succeeded"
+        return state if m["trace"] or m["started"] else "waiting"
+    return state if m["name"] == st["current"] else ("succeeded" if m["closed"] else "waiting")
 
 
 def _copy_state(s: dict | None) -> dict | None:
@@ -843,6 +939,7 @@ def as_json(pg: dict | None, state: str | None, started: float | None, now: floa
             stall_after: float | None = None, series: bool = True) -> dict | None:
     """The stable progress record of `show --json` and `ls --json` (None: the job reported none).
     *series*: include each metric's display series (``show``), or not (``ls``)."""
+    from . import forecast
     from . import metrics as MT
 
     if pg is None:
@@ -850,7 +947,9 @@ def as_json(pg: dict | None, state: str | None, started: float | None, now: floa
     cur = next((m for m in pg["milestones"] if m["current"]), None)
     frac = pg["fraction"]
     from . import states as S
-    left = eta(None, frac, started, now) if state in S.LAUNCHED else None
+    est = eta_of(pg, state, now)
+    left = est["s"] if est else None
+    per = forecast.steps(pg, now) if state in S.LAUNCHED and not pg.get("flow") else {}
     return {
         "fraction": None if frac is None else round(frac, 4),
         "phase": (cur["name"] or None) if cur else None,
@@ -859,9 +958,15 @@ def as_json(pg: dict | None, state: str | None, started: float | None, now: floa
         "message": (cur["message"] if cur else None) or pg.get("message"),
         "updated_at": pg.get("updated"),
         "eta_s": None if left is None else round(left),
+        "eta_range_s": None if not est or est["hi"] is None else [round(est["lo"]), round(est["hi"])],
+        "eta_basis": est["how"] if est else None,
+        "eta_partial": bool(est and est.get("partial")),
+        "parallel": bool(pg.get("parallel")),
         "milestones": [{"name": m["name"] or None, "done": m["done"], "total": m["total"],
                         "fraction": None if m["fraction"] is None else round(m["fraction"], 4),
-                        "closed": m["closed"], "state": m["state"], "message": m["message"]}
+                        "closed": m["closed"], "state": m["state"], "message": m["message"],
+                        "started_at": m.get("started"), "ended_at": m.get("ended"),
+                        "eta_s": round(per[m["name"]]["s"]) if m["name"] in per else None}
                        for m in pg["milestones"]],
         "checks": [{"name": c["name"], "result": c["result"], "at": c["t"], "message": c["message"]}
                    for c in pg.get("checks", [])],

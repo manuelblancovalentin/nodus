@@ -877,13 +877,15 @@ def metric_spec(name: str, goal: str | None = None, *, target: float | None = No
     return ok
 
 
-def steps(*names, **weights) -> bool:
+def steps(*names, parallel: bool = False, **weights) -> bool:
     """Declare the milestones up front, so the ones not started yet show too:
-    ``nodus.steps("prep", "train", "eval")``, or with weights ``nodus.steps(prep=1, train=5)``."""
+    ``nodus.steps("prep", "train", "eval")``, or with weights ``nodus.steps(prep=1, train=5)``.
+    ``parallel=True``: they run side by side (as many at a time as are seen running), so reporting
+    one does not close the others, and the estimate fills that many slots."""
     from . import milestones as MS
 
     items = [n for n in names] + [{"name": k, "weight": v} for k, v in weights.items()]
-    return MS.write(None, {"steps": items})
+    return MS.write(None, {"steps": items, **({"parallel": True} if parallel else {})})
 
 
 def track(iterable, total: int | None = None, *, step: str | None = None, every: float = 0.5):

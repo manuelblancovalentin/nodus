@@ -342,10 +342,12 @@ Report progress from inside a job. ``progress(0.42)`` is a fraction; ``progress(
 counts; ``step="train"`` names the milestone (moving to another one closes the current).
 Outside nodus it does nothing and returns False, so scripts run the same without it.
 
-## `nodus.steps(*names, **weights) -> 'bool'`
+## `nodus.steps(*names, parallel: 'bool' = False, **weights) -> 'bool'`
 
 Declare the milestones up front, so the ones not started yet show too:
 ``nodus.steps("prep", "train", "eval")``, or with weights ``nodus.steps(prep=1, train=5)``.
+``parallel=True``: they run side by side (as many at a time as are seen running), so reporting
+one does not close the others, and the estimate fills that many slots.
 
 ## `nodus.track(iterable, total: 'int | None' = None, *, step: 'str | None' = None, every: 'float' = 0.5)`
 

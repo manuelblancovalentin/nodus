@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass, field
 
 from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
@@ -83,12 +84,21 @@ def fit_middle(t: Text, width: int) -> Text:
     return t[:head] + Text("…", style="dim") + t[len(t.plain) - tail:]
 
 
+TREE_CHARS = " │├└─▸▾·"
+
+
 def marquee(t: Text, width: int, offset: int) -> Text:
-    """A *width*-cell window on *t* that has moved *offset* cells along it, wrapping around."""
-    loop = t + Text("   ·   ", style="dim") + t
-    period = len(t.plain) + 7
+    """A *width*-cell window on *t* that has moved *offset* cells along it, wrapping around. The
+    tree lines and fold arrow in front of the name stay where they are: only the name moves."""
+    plain = t.plain
+    k = len(plain) - len(plain.lstrip(TREE_CHARS))
+    if width - k < 8:
+        k = 0
+    head, body = t[:k], t[k:]
+    loop = body + Text("   ·   ", style="dim") + body
+    period = len(body.plain) + 7
     off = offset % period
-    return loop[off:off + width]
+    return head + loop[off:off + width - k]
 
 
 def bar_text(frac, width: int, state: str, now: float | None = None) -> Text:
@@ -96,6 +106,80 @@ def bar_text(frac, width: int, state: str, now: float | None = None) -> Text:
     for seg, style in MS.bar_segments(frac, width, state, now):
         t.append(seg, style=style)
     return t
+
+
+def eta_cell(e: dict) -> str:
+    """The ETA column: the central estimate ('≥' when steps that were not declared may follow)."""
+    return ("≥" + fmt_duration(e["lo"])) if e.get("partial") else fmt_duration(e["s"])
+
+
+def bar_line(head: Text, frac, state: str, tail: Text, width: int, now: float, min_bar: int = 4,
+             head_floor: int = 14) -> Text:
+    """One line of at most *width* cells: *head*, a bar filling the room left, *tail*. When the
+    room is short the head is cut in its middle (down to *head_floor* cells), then the end of the
+    tail; it never wraps."""
+    room = width - len(head.plain) - len(tail.plain)
+    if room < min_bar and len(head.plain) > head_floor:
+        head = fit_middle(head, max(head_floor, len(head.plain) - (min_bar - room)))
+        room = width - len(head.plain) - len(tail.plain)
+    if room < min_bar:
+        tail = tail.copy()
+        tail.truncate(max(1, width - len(head.plain) - min_bar), overflow="ellipsis")
+        room = width - len(head.plain) - len(tail.plain)
+    t = head.copy()
+    t.append_text(bar_text(frac, max(1, min(room, width - len(head.plain) - 1)), state, now))
+    t.append_text(tail)
+    t.truncate(width, overflow="ellipsis")
+    t.no_wrap = True
+    return t
+
+
+STEP_LINES = 12  # with more steps than this, the details list the running ones and count the rest
+
+
+def milestone_lines(pg: dict, state: str, width: int, now: float, running: bool) -> list[Text]:
+    """The details' step lines: a mark, the name, a bar, the percentage, the count and, for a step
+    under way, its own estimate. A parallel job with many steps lists the running ones and counts
+    the others."""
+    from . import forecast
+
+    ms = pg["milestones"]
+    per = forecast.steps(pg, now) if running and not pg.get("flow") else {}
+    shown = ms
+    if len(ms) > STEP_LINES and pg.get("parallel"):
+        shown = [m for m in ms if m["current"]] or ms[-STEP_LINES:]
+    nw = min(max(len(m["name"] or "-") for m in shown), max(8, width // 3))
+    out = []
+    for m in shown:
+        head = Text("  ")
+        if m["current"]:
+            head.append("▸ ", style="bold " + MS.STYLE.get(m["state"], ""))
+        elif m["closed"] or m["state"] == S.SUCCEEDED:
+            head.append("✓ ", style=MS.STYLE["succeeded"])
+        else:
+            head.append("  ")
+        name = fit_middle(Text(m["name"] or "-", style="bold" if m["current"] else ""), nw)
+        head.append_text(name)
+        head.append(" " * (nw - len(name.plain) + 1))
+        tail = Text(f" {m['fraction'] * 100:3.0f}%" if m["fraction"] is not None else "    ·")
+        if m["count"]:
+            tail.append(f" {m['count']}", style="dim")
+        if m["short"]:
+            tail.append(" moved on", style="dim italic")
+        elif m["name"] in per:
+            tail.append(f" {forecast.text(per[m['name']], fmt_duration)}", style="dim")
+        elif m["current"] and pg.get("parallel") and forecast.quiet(m, pg.get("last_t")):
+            tail.append(" quiet", style="dim italic")
+        out.append(bar_line(head, m["fraction"], "cancelled" if m["short"] else m["state"], tail, width, now))
+    if shown is not ms:
+        done = sum(1 for m in ms if m["state"] == S.SUCCEEDED or m["closed"])
+        waiting = sum(1 for m in ms if m not in shown and m["state"] == "waiting")
+        other = len(ms) - len(shown) - done - waiting
+        t = Text("  ")
+        t.append(f"✓ {done} done", style=MS.STYLE["succeeded"])
+        t.append(f" · {waiting} waiting" + (f" · {other} other" if other > 0 else ""), style="dim")
+        out.append(t)
+    return out
 
 
 def progress_cell(pg: dict, state: str, now: float) -> Text:
@@ -113,9 +197,9 @@ def progress_cell(pg: dict, state: str, now: float) -> Text:
     if cur and state not in S.TERMINAL:
         bits = " ".join(x for x in ((cur["name"] if len(pg["milestones"]) > 1 or pg.get("flow") is False else ""),
                                      cur["count"]) if x)
-        if pg.get("flow"):
+        if pg.get("flow") or pg.get("parallel"):  # several under way: how many are done
             done = sum(1 for m in pg["milestones"] if m["state"] == S.SUCCEEDED)
-            bits = f"{done}/{len(pg['milestones'])}"
+            bits = f"{done}/{len(pg['milestones'])}" + (" done" if pg.get("parallel") else "")
         if bits:
             t.append(" " + bits, style="dim")
     elif pg.get("flow") and state in S.TERMINAL:
@@ -173,6 +257,11 @@ class Node:
 # --------------------------------------------------------------------------- splitters
 
 
+# Selected text: light text on a mid blue, readable whatever the log's own colours (a selection
+# that only tints the background can leave white text on a near-white one).
+SELECTION = Style(color="#ffffff", bgcolor="#2f5f9a")
+
+
 class LogView(RichLog):
     """The job's log, with mouse selection of text (Textual 2.0 and later): drag to select, Ctrl+C
     copies. RichLog cannot be selected from by itself."""
@@ -200,7 +289,7 @@ class LogView(RichLog):
             start, end = span[0], (n if span[1] == -1 else min(span[1], n))
             if start < end:
                 before, mid, after = strip.divide([start, end, n])
-                style = self.screen.get_component_rich_style("screen--selection")
+                style = SELECTION
                 strip = Strip.join([before, Strip(Segment.apply_style(mid, post_style=style)), after])
         line = strip.crop_extend(scroll_x, scroll_x + width, self.rich_style)
         if hasattr(line, "apply_offsets"):  # lets the mouse map to text (Textual 2.0+)
@@ -491,6 +580,7 @@ class StoresView(InfoView):
 class NodusApp(App):
     TITLE = "nodus"
     CSS = """
+    Screen .screen--selection { background: #2f5f9a; color: #ffffff; }
     #top { height: 55%; border: round $primary; border-title-align: left; }
     #bottom { height: 1fr; }
     #details_box { width: 35%; border: round $primary; border-title-align: left; }
@@ -529,6 +619,7 @@ class NodusApp(App):
         Binding("t", "tick", "Tick", show=False),
         Binding("b", "toggle_bell", "Bell on job end", show=False),
         Binding("c", "copy_ref", "Copy reference", show=False),
+        Binding("C", "copy_log_path", "Copy log path", show=False),
         Binding("2", "view('Stats')", "Stats"),
         Binding("3", "view('Stores')", "Stores"),
         Binding("right_square_bracket", "priority(1)", "Priority +", show=False),
@@ -564,6 +655,7 @@ class NodusApp(App):
         self.row_keys: list[str] = []
         self.row_cells: dict[str, tuple] = {}
         self.selected: str | None = None
+        self.row_pg: dict[int, dict] = {}  # progress of each job row, as last drawn (for its step rows)
         self.rates = M.RateTracker()
         self.progress = MS.Reader()
         self.stall_after: dict[int, float | None] = {}  # --stall-after per job (specs never change)
@@ -814,6 +906,7 @@ class NodusApp(App):
             if folded:
                 return
             child_prefix = prefix + ("" if depth == 0 else ("  " if last else "│ "))
+            out.extend(self.step_rows(n, child_prefix + ("" if kids else "  "), bool(kids)))
             for i, c in enumerate(kids):
                 walk(c, child_prefix, i == len(kids) - 1, depth + 1)
 
@@ -905,7 +998,8 @@ class NodusApp(App):
             if pg:
                 if st == S.SUCCEEDED:
                     return 0.0
-                return (MS.eta(None, pg["fraction"], r["started"], now) or None) if st in S.LAUNCHED else None
+                e = MS.eta_of(pg, st, now)
+                return e["s"] if e else None
             if st == S.WAITING and n.kind != "flow":
                 return MS.start_eta(self.store, r["id"], now, self.progress) or None
             return None
@@ -969,8 +1063,9 @@ class NodusApp(App):
         prog, left = Text(""), Text("")
         if pg:
             prog = progress_cell(pg, st, now)
-            secs = MS.eta(None, pg["fraction"], r["started"], now) if st in S.LAUNCHED else None
-            left = Text(fmt_duration(secs) if secs else ("done" if st == S.SUCCEEDED else ""),
+            self.row_pg[r["id"]] = pg
+            e = MS.eta_of(pg, st, now) if n.kind != "flow" else None
+            left = Text(eta_cell(e) if e else ("done" if st == S.SUCCEEDED else ""),
                         style="dim" if st == S.SUCCEEDED else "")
         elif st == S.WAITING and n.kind != "flow":
             secs = MS.start_eta(self.store, r["id"], now, self.progress)  # inherited from what it waits on
@@ -984,6 +1079,39 @@ class NodusApp(App):
                      if (lv.get("cpu_s") is not None or r["cpu_s"] is not None) else ""),
                 Text(fmt_time(r["started"])[5:16] if r["started"] else ""),
                 Text(policy.HIDDEN if policy.progress_only() else cli._one_line(r["cmd"])[:200], style="dim"))
+
+    def step_rows(self, n: Node, prefix: str, more: bool) -> list[tuple[str, tuple]]:
+        """Rows under a running job whose steps run side by side: one per step under way, with its
+        own bar and estimate, and no job number (they are not jobs). Keys: 'step:<job key>|<step>'."""
+        r = n.row
+        if r is None or n.kind == "flow" or r["state"] not in S.LAUNCHED:
+            return []
+        pg = self.row_pg.get(r["id"])
+        if not pg or not pg.get("parallel"):
+            return []
+        from . import forecast
+
+        now = time.time()
+        live = [m for m in pg["milestones"] if m["current"]]
+        if len(live) < 2:
+            return []
+        per = forecast.steps(pg, now)
+        rows = []
+        for i, m in enumerate(live):
+            last = i == len(live) - 1 and not more
+            name = Text(prefix + ("└─" if last else "├─") + "· ", style="dim")
+            name.append(m["name"] or "-")
+            prog = bar_text(m["fraction"], 12, m["state"], now)
+            prog.append(f" {m['fraction'] * 100:3.0f}%" if m["fraction"] is not None else "    …")
+            if m["count"]:
+                prog.append(f" {m['count']}", style="dim")
+            prog.truncate(PROG_W, overflow="ellipsis")
+            e = per.get(m["name"])
+            quiet = e is None and forecast.quiet(m, pg.get("last_t"))
+            left = Text(eta_cell(e) if e else ("quiet" if quiet else ""), style="dim")
+            rows.append((f"step:{n.key}|{m['name']}", (Text(" "), Text(""), name, Text("step", style="dim"),
+                                                      prog, left) + tuple(Text("") for _ in range(6))))
+        return rows
 
     def _stall_after(self, jid: int) -> float | None:
         """A job's --stall-after (its spec never changes, so it is read once)."""
@@ -1067,6 +1195,24 @@ class NodusApp(App):
         if RC.worth_showing(s):
             self.push_screen(Recap(s, cli.fmt_time(since)))
 
+    AWAY_S = 600.0  # the terminal lost focus this long: back, it shows what ended meanwhile
+
+    def on_app_blur(self, event) -> None:
+        self.blurred_at = time.time()
+
+    def on_app_focus(self, event) -> None:
+        """Back to the panel after a while in another window or tab: what ended meanwhile (the
+        panel can stay open for days, so opening it is not the only time you come back)."""
+        since, self.blurred_at = getattr(self, "blurred_at", None), None
+        if since is None or time.time() - since < self.AWAY_S or isinstance(self.screen, ModalScreen):
+            return
+        from . import recap as RC
+
+        s = RC.summary(self.store, since, project=self.project_filter)
+        RC.mark_seen(self.store.home)
+        if RC.worth_showing(s):
+            self.push_screen(Recap(s, cli.fmt_time(since)))
+
     def action_view(self, name: str) -> None:
         """Switch between the jobs table (1), the stats (2) and the stores (3)."""
         if isinstance(self.screen, ModalScreen):
@@ -1087,6 +1233,24 @@ class NodusApp(App):
         ref = self._ref(node)
         self.copy_to_clipboard(ref)
         self.notify(f"copied {ref}  (to select other text: drag in the log or details; Ctrl+C copies it)")
+
+    def action_copy_item(self, i: int) -> None:
+        """Copy what a ⧉ in the details stands for (a path or a PID)."""
+        targets = getattr(self, "copy_targets", [])
+        if 0 <= i < len(targets):
+            self.copy_to_clipboard(targets[i])
+            self.notify(f"copied {targets[i]}")
+
+    def action_copy_log_path(self) -> None:
+        """Copy the path of the selected job's log (its latest attempt)."""
+        node = self.nodes.get(self.selected or "")
+        if node is None or node.row is None or not self.store.attempts(node.row["id"]):
+            self.notify("select a job that has run", severity="warning")
+            return
+        jid = node.row["id"]
+        path = os.path.join(self.store.attempt_dir(jid, self.store.attempts(jid)[-1]), "output.log")
+        self.copy_to_clipboard(path)
+        self.notify(f"copied {path}")
 
     def action_toggle_bell(self) -> None:
         self.bell_on_end = not self.bell_on_end
@@ -1210,9 +1374,14 @@ class NodusApp(App):
         n = self.nodes[key]
         out = Text()
 
-        def line(label: str, value, style: str = ""):
+        self.copy_targets = []
+
+        def line(label: str, value, style: str = "", copy: str | None = None):
             out.append(f"{label:<10} ", style="bold")  # always a space before the value
             out.append_text(value if isinstance(value, Text) else Text(str(value), style=style))
+            if copy:  # a click on ⧉ copies it (a path, a PID)
+                self.copy_targets.append(copy)
+                out.append(" ⧉", style=Style(color="cyan", meta={"@click": f"app.copy_item({len(self.copy_targets) - 1})"}))
             out.append("\n")
 
         if n.row is None:
@@ -1265,12 +1434,19 @@ class NodusApp(App):
                 line("Condition", Text.from_ansi(cli.explain_condition(self.store, jid, spec["when"], lookup)))
             shim = self._shim(jid)
             if shim:
-                line("PID", f"{shim['job']['pid']}  (supervisor {shim['shim']['pid']})")
+                line("PID", f"{shim['job']['pid']}  (supervisor {shim['shim']['pid']})", copy=str(shim["job"]["pid"]))
             atts = self.store.attempts(jid)
             if atts:
                 intent = self._read(jid, atts[-1], "intent.json") or {}
                 line("Attempt", f"{atts[-1]} of {len(atts)} · {intent.get('tier', '?')}"
                      + (f" · {intent['unit']}" if intent.get("unit") else ""))
+                adir = self.store.attempt_dir(jid, atts[-1])
+                pw = max(16, self.query_one("#details").size.width - 2 - 11 - 2)  # the label and ' ⧉'
+                for label, name in (("Log", "output.log"), ("Reports", "progress.jsonl"), ("Exit file", "exit.json")):
+                    path = os.path.join(adir, name)
+                    if os.path.exists(path):
+                        line(label, fit_middle(Text(tilde(path), style="dim"), pw), copy=path)
+                line("Files", fit_middle(Text(tilde(adir) + "/", style="dim"), pw), copy=adir)
         line("Submitted", fmt_time(spec.get("created")))
         if st.get("started"):
             line("Started", fmt_time(st["started"]))
@@ -1330,34 +1506,17 @@ class NodusApp(App):
             return
         width = max(24, self.query_one("#details").size.width - 2)
         f = pg["fraction"]
-        head = bar_text(f, max(8, width - 11 - 14), st["state"], now)
-        head.append(f" {f * 100:3.0f}%" if f is not None else "    …", style="bold")
-        secs = MS.eta(None, f, st.get("started"), now) if st["state"] in S.LAUNCHED else None
-        if secs:
-            head.append(f"  eta {fmt_duration(secs)}", style="dim")
-        line("Progress", head)
+        running = st["state"] in S.LAUNCHED
+        tail = Text(f" {f * 100:3.0f}%" if f is not None else "    …", style="bold")
+        est = MS.eta_of(pg, st["state"], now)
+        if est:
+            tail.append("  " + MS.eta_text(est), style="dim")
+        line("Progress", bar_line(Text(), f, st["state"], tail, width - 11, now))
         if pg.get("message"):
-            line("", Text(pg["message"], style="italic"))
+            line("", fit_middle(Text(pg["message"], style="italic"), width - 11))
         ms = pg["milestones"]
         if len(ms) > 1 or (ms and ms[0]["name"]):
-            nw = min(16, max(len(m["name"]) for m in ms) or 1)
-            bw = max(6, width - nw - 4 - 5 - 8)
-            for m in ms:
-                t = Text("  ")
-                if m["current"]:
-                    t.append("▸ ", style="bold " + MS.STYLE.get(m["state"], ""))
-                elif m["closed"] or m["state"] == S.SUCCEEDED:
-                    t.append("✓ ", style=MS.STYLE["succeeded"])
-                else:
-                    t.append("  ")
-                t.append(f"{(m['name'] or '-')[:nw]:<{nw}} ", style="bold" if m["current"] else "")
-                ms_state = "cancelled" if m["short"] else m["state"]
-                t.append_text(bar_text(m["fraction"], bw, ms_state, now))
-                t.append(f" {m['fraction'] * 100:3.0f}%" if m["fraction"] is not None else "    ·")
-                if m["count"]:
-                    t.append(f" {m['count']}", style="dim")
-                if m["short"]:
-                    t.append(" moved on", style="dim italic")
+            for t in milestone_lines(pg, st["state"], width, now, running):
                 out.append_text(t)
                 out.append("\n")
         if pg.get("checks"):
@@ -1536,6 +1695,8 @@ class NodusApp(App):
         if not self._live() or event.data_table.id != "jobs" or event.row_key is None:
             return
         key = event.row_key.value
+        if key.startswith("step:"):  # a step of a parallel job: its job's details
+            key = key[5:].split("|", 1)[0]
         if key != self.selected:
             self.selected = key
             self.query_one("#details", Static).update(self.details_text())

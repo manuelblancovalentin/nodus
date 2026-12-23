@@ -380,10 +380,10 @@ options:
 ## nodus progress
 
 ```text
-usage: nodus progress [-h] [-s STEP] [-m MESSAGE] [--steps NAME [NAME ...]] [--check NAME]
-                      [--result RESULT] [--state NAME] [--cycle [N]] [--gauge NAME=VALUE]
-                      [--metric NAME=VALUE] [--metric-spec SPEC] [--beat] [--primary NAME]
-                      [--job JOB]
+usage: nodus progress [-h] [-s STEP] [-m MESSAGE] [--steps NAME [NAME ...]] [--parallel]
+                      [--check NAME] [--result RESULT] [--state NAME] [--cycle [N]]
+                      [--gauge NAME=VALUE] [--metric NAME=VALUE] [--metric-spec SPEC] [--beat]
+                      [--primary NAME] [--job JOB]
                       [value]
 
 Examples, from a job's script: nodus progress 0.42 | nodus progress 3/10 | nodus progress --steps
@@ -400,6 +400,8 @@ options:
                         a short note shown with the progress
   --steps NAME [NAME ...]
                         declare the milestones up front, in order
+  --parallel            the job's steps run side by side: reporting one does not close the others
+                        (also detected when a step comes back after another reported)
   --check NAME          record a named check (with --result), e.g. a test case
   --result RESULT       the check's result: pass, fail, skip, or your own word
   --state NAME          the job's current state (idle, fetching, ...): it may change back and
@@ -602,7 +604,7 @@ options:
 ## nodus recap
 
 ```text
-usage: nodus recap [-h] [--since WHEN] [-p PROJECT] [--limit N] [--keep] [--json]
+usage: nodus recap [-h] [--since WHEN] [-p PROJECT] [--limit N] [--keep] [--mark] [--json]
 
 options:
   -h, --help            show this help message and exit
@@ -611,7 +613,9 @@ options:
   -p, --project PROJECT
                         only this project
   --limit N             jobs listed per group (default 10)
-  --keep                don't count this as looking
+  --keep                don't count this as looking (the default with --json or when not printing
+                        to a terminal)
+  --mark                count this as looking even with --json or into a pipe
   --json
 ```
 

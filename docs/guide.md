@@ -25,17 +25,26 @@ Run `nodus` with no arguments in a terminal, or `nodus watch` (`-p PROJECT` to s
   header to sort by it, again to reverse (`s` and `S` from the keyboard, `o` for the default order).
   In the tree, rows are sorted within each group, and a project or scope by its jobs' totals (CPU%,
   memory and CPU time add up; the newest id and start time count). Empty values go last.
-- **Details (bottom left).** Progress with one bar per milestone (a flow: one per task), command, working directory, PID, attempt and tier, git commit, tags,
-  live CPU and memory, why a job is queued, and its condition with each part marked as met or not.
+- **Details (bottom left).** Progress with one bar per milestone (a flow: one per task), each on
+  one line with its count and estimate, command, working directory, PID, attempt and tier, the
+  job's files (log, progress reports, exit record, attempt directory), git commit, tags, live CPU
+  and memory, why a job is queued, and its condition with each part marked as met or not. A click
+  on `⧉` copies the path or PID beside it; `C` copies the selected job's log path.
+- **Steps in parallel** show as rows under their job, with no job number: see
+  [Steps in parallel](#steps-in-parallel).
 - **Right-hand tabs.** `l` the live log with line numbers (`f` pauses following), `p` the process
   tree with per-process CPU and memory (for a flow: all its running tasks), `g` the dependency graph.
 - **Long names** are cut in the middle, so the end (often what differs: `run-07`) stays visible;
-  the row under the mouse or cursor scrolls its full name, and the mouse shows it as a tooltip.
+  the row under the mouse or cursor scrolls its full name (the tree lines stay still), and the
+  mouse shows it as a tooltip.
 - **Selecting text.** Drag over the log or the details to select, `Ctrl+C` to copy; `c` copies
   the selected job's reference. (Or hold Shift, or Option in macOS terminals, for the terminal's
   own selection.)
 - **While you were away.** On opening, a summary of what ended since the panel was last open:
-  ✅ completed, ❌ failed or stopped, 🔵 running. Any key closes it; `nodus recap` prints the same.
+  ✅ completed, ❌ failed or stopped, 🔵 running. Any key closes it; `nodus recap` prints the
+  same. The panel also shows it when you come back to its window after ten minutes elsewhere (in
+  terminals that report focus). Only you looking counts: `nodus recap --json`, and `nodus recap`
+  into a pipe (agents, scripts), leave the mark alone unless given `--mark`.
 - **Views.** `2` shows the stats: histograms of finished jobs per project, tag, name or day (`m`
   changes the metric: outcome and success rate, run time, CPU time, peak memory, CPU efficiency,
   queue wait; `g` the grouping), as `nodus stats --hist` does. `3` lists the stores you have used,
@@ -342,10 +351,12 @@ nodus.check("val_loss_below_0.3", loss < 0.3)        # a named check: True/False
 - **One model, with or without milestones.** A job that never names a milestone has a single,
   unnamed one; naming them just adds more. A line without a step updates the current milestone.
 - **Moving on** to another milestone closes the current one. It then counts as complete; if it
-  stopped short of its total, its bar keeps what it reported and says "moved on".
+  stopped short of its total, its bar keeps what it reported and says "moved on". Steps that run
+  side by side are different: see [Steps in parallel](#steps-in-parallel).
 - **Overall progress** is the weighted mean of the milestones (weights default to 1; declared
-  milestones not started yet count as 0). The ETA is linear in overall progress since the job
-  started, and shown once the job is 2 % done and has run a minute.
+  milestones not started yet count as 0).
+- **The ETA** is measured, not drawn as a line from the start: see [How the ETA is
+  estimated](#how-the-eta-is-estimated). It shows once the job is 2 % done and has run a minute.
 - **Named checks** (test cases, tool runs) record a result, not progress: `nodus show` and the
   panel list them beside the job's state, so "failed, but all five cases passed" is visible
   without the logs. The same name again replaces its result.
@@ -359,11 +370,66 @@ nodus.check("val_loss_below_0.3", loss < 0.3)        # a named check: True/False
   `nodus ls` (a `PROGRESS` column when any job reports) and `nodus show`. `show --json` and
   `ls --json` carry a `progress` record for scripts: `fraction`, `phase`, `done`, `total`,
   `message`, `updated_at`, `eta_s`, `milestones` and `checks`. From outside a job,
-  `nodus progress 0.5 --job JOB` reports for that job.
+  `nodus progress 0.5 --job JOB` reports for that job. The record also has `eta_range_s`
+  (`[low, high]`), `eta_basis` (`siblings` or `rate`), `eta_partial`, `parallel`, and per
+  milestone `started_at`, `ended_at` and its own `eta_s`.
 - **The file format:** one JSON object per line (`{"step": "train", "done": 3, "total": 10,
   "message": "...", "weight": 2}`, `{"progress": 0.42}`, `{"steps": [...]}`), or the text forms
   `0.42`, `42%`, `3/10`, `train 3/10`. Lines nodus can't read are skipped. Each job also gets
   `$NODUS_JOB` and `$NODUS_ATTEMPT`.
+
+### Steps in parallel
+
+A job whose workers run side by side reports one step per worker. Declare them, and say they run
+in parallel:
+
+```bash
+nodus progress --steps node-01 node-02 node-03 node-04 --parallel   # once, at the start
+nodus progress 3/1342 --step node-02                                # from each worker
+```
+
+```python
+nodus.steps(*[f"node-{i:02d}" for i in range(1, 37)], parallel=True)
+nodus.progress(k, 1342, step=f"node-{i:02d}")
+```
+
+- **A step reporting does not close the others.** Without `--parallel` nodus notices it the first
+  time a step that another one closed reports again, and from then on treats the job's steps as
+  parallel.
+- **The job's progress is the whole job's:** each step counts its own share (`8/24 done` in the
+  row). The panel lists each running step on a row of its own under the job, with no job number,
+  its own bar and its own estimate; the details list the running ones and count the rest
+  (`✓ 8 done · 15 waiting`).
+- **Declare them all.** nodus cannot know that 36 steps are coming when only 3 have reported. A
+  job whose steps were not declared shows its estimate as a lower bound: `eta ≥ 47m`.
+- **A step that ends without reporting its total** (a worker that stops at 231/256) is assumed
+  finished once it has been silent for ten of its usual gaps, and at least five minutes, while the
+  others kept reporting: the details say `quiet`, and it no longer holds up the estimate.
+
+### How the ETA is estimated
+
+nodus knows when every step reached every fraction, and uses those times:
+
+- **A step like others that finished** (the same name with its digits aside: `node-07` like
+  `node-03`) is expected to take, from its current fraction to its end, what those took from that
+  fraction to theirs. This captures a step's shape: one that runs fast at first and slowly at the
+  end is predicted correctly from its first percent. The range is what the finished ones took.
+- **Otherwise, a step's recent rate:** its progress over the last quarter of its run (at least two
+  minutes). Once it has been silent longer than one and a half of its usual gaps between reports,
+  the silence counts too: an estimate of one minute that sees no report for three minutes grows.
+- **The whole job** fills its slots: as many steps of a kind at a time as were ever seen running
+  at once, one at a time for a job whose steps run in sequence. Running steps end when their
+  estimates say; declared steps that have not started take what their finished siblings took (or,
+  before any finished, what the running ones are expected to take; for unlike steps, their weight
+  at the job's recent rate).
+- **The range** is shown when it is wide enough to matter, `eta 58m–1h12m`; otherwise a single
+  value. It is the spread of what the finished siblings took, or of the rate over four parts of
+  the recent window. It is a range of what was seen, not a statistical interval.
+- **Measured on a real run** of 10.5 hours (36 alike steps three at a time, each fast at first and
+  slow at the end, after a few short unlike ones): the old straight line from the start was at 37
+  to 85 % of the real remaining time for most of the run. The new estimate is within 1 % from the
+  first hour, once two steps had finished. A step's own estimate is within 2 %, against 30 to 70 %
+  with its own rate alone.
 
 ### Jobs without an end: states, cycles, heartbeats, gauges
 

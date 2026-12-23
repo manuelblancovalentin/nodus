@@ -27,7 +27,12 @@ def test_recap_groups_what_ended_since_last_look(store):
     assert [i["id"] for i in out["failed"]] == [bad] and out["failed"][0]["state"] == S.FAILED
     assert run in [i["id"] for i in out["running"]]
     again = json.loads(cli("recap", "--json", home=store.home, check=True).stdout)
-    assert again["succeeded"] == [] and again["failed"] == []  # looking counts as seen
+    assert [i["id"] for i in again["succeeded"]] == [ok]  # an agent's --json is not the user looking
+    cli("recap", home=store.home, check=True)  # into a pipe: not looking either
+    assert [i["id"] for i in json.loads(cli("recap", "--json", home=store.home, check=True).stdout)["succeeded"]] == [ok]
+    cli("recap", "--json", "--mark", home=store.home, check=True)
+    again = json.loads(cli("recap", "--json", home=store.home, check=True).stdout)
+    assert again["succeeded"] == [] and again["failed"] == []  # --mark counts as seen
     text = cli("recap", "--since", "1h", "--keep", home=store.home, check=True).stdout
     assert "1 completed" in text and "good#" in text and "bad#" in text and "failed" in text
     from nodus import api
@@ -67,3 +72,21 @@ def test_first_open_and_read_only_show_nothing_and_record_nothing(store, monkeyp
 
     monkeypatch.setenv("NODUS_READ_ONLY", "1")
     assert drive(store, steps, recap=True) != "Recap" and RC.last_seen(store.home) is None
+
+
+def test_panel_shows_what_ended_while_its_terminal_was_away(store):
+    """The panel may stay open for days: coming back to its window after a while shows the recap."""
+    RC.mark_seen(store.home, time.time())
+
+    async def steps(app, pilot):
+        await pilot.pause(0.3)
+        first = type(app.screen).__name__
+        app.blurred_at = time.time() - app.AWAY_S - 5
+        ended(store, ["true"], "while-away")
+        app.on_app_focus(None)
+        await pilot.pause(0.2)
+        text = " ".join(str(w.render()) for w in app.screen.query(".recap_col"))
+        return first, type(app.screen).__name__, text
+
+    first, shown, text = drive(store, steps, recap=True)
+    assert first != "Recap" and shown == "Recap" and "while-away" in text

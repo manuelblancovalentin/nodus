@@ -52,8 +52,8 @@ nodus unobserve @vision/train                       # stop watching; the process
 - **Recording an outcome** the user established: `nodus resolve JOB --as succeeded|failed --note
   '...'`. It adds an auditable event; the recorded evidence is kept.
 
-**Catching up:** `nodus recap --json` lists what ended since the user last looked (`--keep` leaves
-that mark alone, `--since 8h` sets the window); `nodus stats --hist outcome --by project` gives
+**Catching up:** `nodus recap --json` lists what ended since the user last looked, and leaves that
+mark alone (it is the user's; `--since 8h` sets the window); `nodus stats --hist outcome --by project` gives
 success rates, `--hist wall|cpu|mem|eff|wait` distributions.
 
 Accounting is sampled every 2 s from `/proc` and marked partial: short processes can be missed.

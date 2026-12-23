@@ -303,6 +303,17 @@ without its keys (tested against a frozen copy, `tests/compat/milestones_0_3_0.p
 (`milestones.stall`) is computed on read from the spec's `stall_after`, the attempt's start and
 the last line's time; nothing records it, and it never touches the outcome.
 
+**Parallel steps and estimates** (`forecast.py`). Each milestone keeps a trace of at most 128
+`(t, fraction)` points (the older half thinned when full), when it ended, and the job a trace of
+its overall fraction sampled every 5 s. A step that another one closed and that reports again
+(or `{"parallel": true}`) makes the job parallel: from then on no step closes another, and the
+number of alike steps (name with digits replaced by `#`) running at once is kept as the job's
+slots per kind. Estimates are computed when shown, never stored: a running step from its finished
+siblings' time from its fraction to their end, else from its own rate over the last quarter of its
+run, with a silence longer than 1.5 usual gaps counted; the job by filling its slots with the
+running steps' estimates and the waiting steps' expected durations. Under the old rule (a report
+closes every other step) a job with three workers looked nearly done as soon as they started.
+
 **Metrics** (`metrics.py`). `{"metric": NAME, "value": V}` folds into, per metric (up to 32): the
 count, last, lowest and highest values (exact: `metric(J, NAME) < X` compares the lowest or the
 highest ever seen), the best by goal (exact), a ring of the last N + 1 best values with their times

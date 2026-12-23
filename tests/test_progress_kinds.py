@@ -64,7 +64,9 @@ def test_0_3_0_ignores_every_new_line():
 
 def test_old_lines_keep_their_meaning():
     st, old = fold(MS, OLD_LINES), fold(OLD, OLD_LINES)
-    assert st["milestones"] == old["milestones"] and st["current"] == old["current"] == "state"
+    keys = set(old["milestones"][0])  # 0.4.0 keeps more per step (its history, for the estimates)
+    assert [{k: m[k] for k in keys} for m in st["milestones"]] == old["milestones"]
+    assert st["current"] == old["current"] == "state" and not st["parallel"]
     assert st["state"] is None  # "state 3/10" is a milestone called state, as before
     assert MS.overall(st) == MS.overall(fold(OLD, OLD_LINES))
 

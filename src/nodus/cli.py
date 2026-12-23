@@ -100,7 +100,9 @@ def cmd_recap(args) -> int:
         if since is None:
             since = now - 86400
     s = RC.summary(store, since, now, project=args.project)
-    if not args.keep:
+    # Only a person reading it counts as looking: --json and output to a pipe or a file (agents,
+    # scripts) never move the mark, or the panel would never have anything to show them.
+    if args.mark or (not args.keep and not args.json and sys.stdout.isatty()):
         RC.mark_seen(store.home, now)
     if args.json:
         print(json.dumps(policy.redact(s)))
@@ -506,13 +508,17 @@ _CHECK_STATE = {"passed": S.SUCCEEDED, "failed": S.FAILED, "skipped": S.SKIPPED}
 def _show_bars(pg: dict, st: dict, p) -> None:
     from . import milestones as MS
 
+    from . import forecast
+
     color = _use_color()
     f = pg["fraction"]
-    left = MS.eta(None, f, st.get("started"), time.time()) if st["state"] in S.LAUNCHED else None
+    now = time.time()
+    est = MS.eta_of(pg, st["state"], now)
     bar = MS.ansi_bar(f, 24, st["state"]) if color else "".join(t for t, _ in MS.bar_segments(f, 24, st["state"]))
     p(f"  progress   {bar} " + (f"{f * 100:.0f}%" if f is not None else "…")
-      + (f"   eta {fmt_duration(left)}" if left else "") + (f"   {pg['message']}" if pg.get("message") else ""))
+      + (f"   {MS.eta_text(est)}" if est else "") + (f"   {pg['message']}" if pg.get("message") else ""))
     ms = pg["milestones"]
+    per = forecast.steps(pg, now) if st["state"] in S.LAUNCHED and not pg.get("flow") else {}
     if len(ms) > 1 or (ms and ms[0]["name"]):
         w = min(24, max(len(m["name"]) for m in ms))
         for m in ms:
@@ -522,7 +528,8 @@ def _show_bars(pg: dict, st: dict, p) -> None:
             mark = "▸" if m["current"] else (" " if not m["closed"] else "✓")
             note = "  moved on" if m["short"] else ""
             p(f"     {mark} {m['name'][:w] or '-':<{w}} {b} " + (f"{mf * 100:3.0f}%" if mf is not None else "   ·")
-              + (f"  {m['count']}" if m["count"] else "") + note)
+              + (f"  {m['count']}" if m["count"] else "") + note
+              + (f"  eta {forecast.text(per[m['name']], fmt_duration)}" if m["name"] in per else ""))
 
 
 def explain_condition(store, jid: int, cond: str, lookup=None, now: float | None = None) -> str:
@@ -1161,10 +1168,12 @@ def cmd_progress(args) -> int:
         MS.write_many(path, kinds)
         if args.state is not None or args.metric or args.metric_spec:
             MS.notify(path)
-        if args.value is None and not args.step and not args.message and not args.steps:
+        if args.value is None and not args.step and not args.message and not args.steps and not args.parallel:
             return 0
     if args.steps:
-        MS.write(path, {"steps": args.steps})
+        MS.write(path, {"steps": args.steps, **({"parallel": True} if args.parallel else {})})
+    elif args.parallel:
+        MS.write(path, {"parallel": True})
     if args.value is not None:
         ev = MS.parse_line(args.value)
         if ev is None or "step" in ev:
@@ -1173,7 +1182,7 @@ def cmd_progress(args) -> int:
         MS.write(path, ev)
     elif args.step or args.message:
         MS.write(path, {"step": args.step, "message": args.message})
-    elif not args.steps and not kinds:
+    elif not args.steps and not kinds and not args.parallel:
         return die("give a value (0.42, 42%, 3/10), --step, --message, --steps, --state, --cycle, --gauge, "
                    "--metric or --beat")
     return 0
@@ -1846,6 +1855,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-s", "--step", help="the milestone this is about; moving to another closes the current one")
     sp.add_argument("-m", "--message", help="a short note shown with the progress")
     sp.add_argument("--steps", nargs="+", metavar="NAME", help="declare the milestones up front, in order")
+    sp.add_argument("--parallel", action="store_true",
+                    help="the job's steps run side by side: reporting one does not close the others "
+                         "(also detected when a step comes back after another reported)")
     sp.add_argument("--check", metavar="NAME", help="record a named check (with --result), e.g. a test case")
     sp.add_argument("--result", metavar="RESULT", help="the check's result: pass, fail, skip, or your own word")
     sp.add_argument("--state", metavar="NAME",
@@ -1989,7 +2001,9 @@ def build_parser() -> argparse.ArgumentParser:
                     "when you last looked, or a day")
     sp.add_argument("-p", "--project", help="only this project")
     sp.add_argument("--limit", type=int, default=10, metavar="N", help="jobs listed per group (default 10)")
-    sp.add_argument("--keep", action="store_true", help="don't count this as looking")
+    sp.add_argument("--keep", action="store_true", help="don't count this as looking (the default with --json "
+                    "or when not printing to a terminal)")
+    sp.add_argument("--mark", action="store_true", help="count this as looking even with --json or into a pipe")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_recap)
 
