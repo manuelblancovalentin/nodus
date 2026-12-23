@@ -612,7 +612,7 @@ Under
 only a metric's name and number of points show.
 .SS "priority N JOB..."
 Change the priority of waiting jobs (for a flow: its waiting tasks).
-.SS "archive [\-\-undo] JOB...  |  archive \-\-auto [POLICY] [\-\-now] [\-\-json]"
+.SS "archive [\-\-undo] JOB...  |  archive \-\-auto [POLICY] [\-\-now] [\-\-json]  |  archive \-\-pack [JOB...] | \-\-unpack JOB... | \-\-pack\-after DUR|off"
 Hide finished jobs from
 .B ls
 and the panel.
@@ -634,6 +634,20 @@ restores it and
 turns it off.
 .B \-\-now
 applies it at once.
+.IP
+.B \-\-pack
+keeps archived jobs' records in one zip
+.RB ( meta.zip )
+and their logs and progress reports gzipped
+.RB ( output.log.gz ),
+every archived job when none is named. Everything reads a packed job as before;
+.B \-\-unpack
+restores its exact files, as does anything that writes to it
+.RB ( "archive \-\-undo" ).
+.B "\-\-pack\-after 30d"
+packs archived jobs automatically that long after archiving (off by default), in a low\-priority
+background pass. Every nodus using the store must be 0.4.0 or later: older versions do not see
+packed jobs.
 .SS "stores [\-\-projects] [\-\-forget PATH] [\-\-json]"
 The stores you have used from the command line, the current one first (*), with job counts, how
 many are active and when each was last used;

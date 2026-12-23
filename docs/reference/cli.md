@@ -634,7 +634,8 @@ options:
 ## nodus archive
 
 ```text
-usage: nodus archive [-h] [--undo] [--auto [POLICY]] [--now] [--json] [-p PROJECT] [-s SCOPE]
+usage: nodus archive [-h] [--undo] [--auto [POLICY]] [--now] [--pack] [--unpack]
+                     [--pack-after DUR] [--json] [-p PROJECT] [-s SCOPE]
                      [JOB ...]
 
 Archive jobs by hand, or set when finished jobs are archived automatically: nodus archive --auto
@@ -650,6 +651,11 @@ options:
   --auto [POLICY]       show or set automatic archiving for this store (KIND=DURATION,... |
                         default | off)
   --now                 with --auto: apply the policy now
+  --pack                keep archived jobs' records in one zip and their logs gzipped (every
+                        archived job when none is named); everything reads them as before
+  --unpack              restore packed jobs' files exactly
+  --pack-after DUR      pack archived jobs automatically this long after archiving (30d), or off
+                        (the default)
   --json
   -p, --project PROJECT
                         look names up in this project (default: $NODUS_PROJECT, git repo name, or

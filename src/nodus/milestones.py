@@ -392,6 +392,11 @@ class Reader:
         self._cache: dict[str, tuple[int, int, bytes, dict]] = {}
 
     def read(self, path: str, metric_specs: dict | None = None) -> dict | None:
+        from .jobfiles import GZ, log_path
+
+        real = log_path(path)
+        if real.endswith(GZ):
+            return self._read_packed(path, real, metric_specs)
         try:
             stt = os.stat(path)
         except OSError:
@@ -418,6 +423,33 @@ class Reader:
             if not st["updated"]:
                 st["updated"] = stt.st_mtime
         self._cache[path] = (off, ino, partial, st)
+        return st if has_any(st) else None
+
+    def _read_packed(self, path: str, real: str, metric_specs: dict | None) -> dict | None:
+        """A packed (finished) job's reports: folded once, kept (under the plain path, as callers
+        name it) while the packed file is the same."""
+        import gzip
+
+        try:
+            stt = os.stat(real)
+        except OSError:
+            return None
+        hit = self._cache.get(path)
+        if hit and hit[1] == stt.st_ino and hit[0] == stt.st_size:
+            st = hit[3]
+        else:
+            st = new_state(metric_specs)
+            try:
+                with gzip.open(real, "rb") as f:
+                    for raw in f:
+                        ev = parse_line(raw.decode(errors="replace").rstrip("\n"))
+                        if ev is not None:
+                            apply(st, ev, stt.st_mtime)
+            except (OSError, EOFError):
+                return None
+            if not st["updated"]:
+                st["updated"] = stt.st_mtime
+            self._cache[path] = (stt.st_size, stt.st_ino, b"", st)
         return st if has_any(st) else None
 
     def forget_except(self, paths) -> None:

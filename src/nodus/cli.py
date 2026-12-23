@@ -718,7 +718,9 @@ def cmd_show(args) -> int:
     if atts and (spec.get("observe") or {}).get("no_log"):
         p("  log        not recorded (adopted with --no-log)")
     elif atts:
-        p(f"  log        {policy.HIDDEN if hide else os.path.join(atts[-1]['dir'], 'output.log')}"
+        from .jobfiles import log_path
+
+        p(f"  log        {policy.HIDDEN if hide else log_path(os.path.join(atts[-1]['dir'], 'output.log'))}"
           + ("  (not shown: no-logs mode)" if _no_logs() and not hide else ""))
     for i, x in enumerate(spec.get("also_logs") or [], 1):
         p(f"  {'also logs' if i == 1 else '':<10} " + (policy.HIDDEN if hide else
@@ -890,6 +892,10 @@ def _print_log(store, jid: int, spec: dict, path: str, args, n: int | None, foll
     """Print *path* (last args.lines lines, or all), then follow it while the job (attempt *n*, or any
     when None) is active. A file that is not there yet is waited for when following."""
     follow = args.follow if follow is None else follow
+    from .jobfiles import GZ, log_path
+
+    if log_path(path).endswith(GZ):  # a packed job's log: finished, read through gzip
+        return _print_packed_log(log_path(path), args)
     try:
         f = open(path, "rb")
     except FileNotFoundError:
@@ -945,6 +951,22 @@ def _print_log(store, jid: int, spec: dict, path: str, args, n: int | None, foll
                 time.sleep(0.3)
         except KeyboardInterrupt:
             return 130
+
+
+def _print_packed_log(path: str, args) -> int:
+    import collections
+
+    from .jobfiles import open_log
+
+    out = sys.stdout.buffer
+    with open_log(path) as f:
+        if args.lines is not None:
+            out.write(b"".join(collections.deque(f, maxlen=args.lines) if args.lines else []))
+        else:
+            while chunk := f.read(1 << 20):
+                out.write(chunk)
+    out.flush()
+    return 0
 
 
 # --------------------------------------------------------------------------- wait / cancel / rerun / resolve
@@ -1388,6 +1410,20 @@ def cmd_archive(args) -> int:
     from .api import archive
 
     store = _store(args)
+    if args.pack_due:  # the detached pass the hourly archiving starts
+        AR.pack_due(store)
+        return 0
+    if args.pack_after is not None:
+        try:
+            secs = None if args.pack_after.strip().lower() in ("off", "never", "none") else _duration(args.pack_after)
+            AR.set_pack_after(store, secs)
+        except (ValueError, argparse.ArgumentTypeError) as e:
+            return die(f"--pack-after takes a duration (30d) or off: {e}")
+        print("packing archived jobs: " + ("off" if secs is None else f"{AR.fmt(secs)} after archiving"))
+        if not args.pack and not args.ids:
+            return 0
+    if args.pack or args.unpack:
+        return _archive_pack(store, args, AR)
     if args.auto is not None:
         if args.auto:
             try:
@@ -1397,12 +1433,15 @@ def cmd_archive(args) -> int:
         cur = AR.policy(store)
         done = AR.apply(store, force=True) if args.now else []
         if args.json:
-            print(json.dumps({"after": cur, "archived": done}))
+            print(json.dumps({"after": cur, "archived": done, "pack_after": AR.pack_after(store)}))
             return 0
         if cur is None:
             print("automatic archiving: off")
         else:
             print("automatic archiving: " + ", ".join(f"{k} after {AR.fmt(cur[k])}" for k in AR.KINDS if k in cur))
+        pa = AR.pack_after(store)
+        print("packing archived jobs: " + ("off (nodus archive --pack-after 30d)" if pa is None
+                                           else f"{AR.fmt(pa)} after archiving"))
         if args.now:
             print(f"archived {len(done)} job(s) now")
         return 0
@@ -1415,6 +1454,60 @@ def cmd_archive(args) -> int:
     for jid, msg in archive(ids, store, undo=args.undo):
         print(f"job {store.label(jid)}: {msg}")
     return 0
+
+
+def _archive_pack(store, args, AR) -> int:
+    """nodus archive --pack [JOB...] / --unpack JOB...: every archived job when none is named."""
+    from . import monitor as M
+    from . import policy
+
+    policy.guard("packing jobs")
+    if args.ids:
+        try:
+            ids = _resolve(store, args.ids, args)
+        except Exception as e:  # noqa: BLE001
+            return die(str(e))
+    elif args.unpack:
+        return die("nodus archive --unpack JOB...")
+    else:
+        ids = [r["id"] for r in store.db.execute("SELECT id FROM jobs WHERE parent IS NULL AND archived=1 ORDER BY id")]
+    out, rc = [], 0
+    files = [0, 0]
+    size = [0, 0]
+    for jid in ids:
+        if args.unpack:
+            done = store.unpack(jid)
+            for k in [r["id"] for r in store.db.execute("SELECT id FROM jobs WHERE parent=?", (jid,))]:
+                done = store.unpack(k) or done
+            out.append({"id": jid, "result": "unpacked" if done else "not packed"})
+            continue
+        if AR.is_packed(store, jid):
+            out.append({"id": jid, "result": "already packed"})
+            continue
+        try:
+            r = AR.pack_one(store, jid)
+        except ValueError as e:
+            out.append({"id": jid, "result": f"not packed: {e}"})
+            rc = 1 if args.ids else rc
+            continue
+        except OSError as e:
+            out.append({"id": jid, "result": f"not packed: {e}"})
+            rc = 1
+            continue
+        files = [files[0] + r["files"][0], files[1] + r["files"][1]]
+        size = [size[0] + r["bytes"][0], size[1] + r["bytes"][1]]
+        out.append({"id": jid, "result": "packed", "files": list(r["files"]), "bytes": list(r["bytes"])})
+    if args.json:
+        print(json.dumps({"jobs": out, "files": files, "bytes": size}))
+        return rc
+    for o in out:
+        if args.ids or o["result"] != "already packed":
+            print(f"job {store.label(o['id'])}: {o['result']}")
+    if not args.unpack:
+        n = sum(o["result"] == "packed" for o in out)
+        print(f"packed {n} job(s): {files[0]} files -> {files[1]}, "
+              f"{M.fmt_bytes(size[0])} -> {M.fmt_bytes(size[1])} on disk")
+    return rc
 
 
 def _warn_rerun_env(store, jid: int) -> None:
@@ -2022,6 +2115,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--auto", nargs="?", const="", metavar="POLICY",
                     help="show or set automatic archiving for this store (KIND=DURATION,... | default | off)")
     sp.add_argument("--now", action="store_true", help="with --auto: apply the policy now")
+    sp.add_argument("--pack", action="store_true",
+                    help="keep archived jobs' records in one zip and their logs gzipped (every archived job "
+                         "when none is named); everything reads them as before")
+    sp.add_argument("--unpack", action="store_true", help="restore packed jobs' files exactly")
+    sp.add_argument("--pack-after", metavar="DUR",
+                    help="pack archived jobs automatically this long after archiving (30d), or off (the default)")
+    sp.add_argument("--pack-due", action="store_true", help=argparse.SUPPRESS)
     sp.add_argument("--json", action="store_true")
     _ref_opts(sp)
     sp.set_defaults(func=cmd_archive)

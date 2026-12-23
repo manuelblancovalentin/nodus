@@ -171,6 +171,11 @@ For an administrator, it means:
     `stalled()`, `plateau()` or `metric()`. 0.3.0 holds such a job and shows its condition as
     written. Progress files with the new kinds of report (states, cycles, beats, gauges, metrics)
     are read correctly by 0.3.0, which ignores those lines.
+  - Packed archived jobs (`nodus archive --pack`, `--pack-after`) are not seen by 0.3.0 and
+    older: their `spec.json` is inside `meta.zip`, so those versions skip them, as they skip an id
+    whose submit crashed. Packing is off by default; `store.json` says `"packed": true` once a
+    store has any. Retire older versions on a store before packing, or unpack with
+    `nodus archive --unpack JOB...`.
   - Between versions with the same schema, either may start any waiting job.
 - **Observers** (watchers of adopted processes) continue from the old version until the process
   ends or the user runs `nodus unobserve`. They only read `/proc` and write the observation's

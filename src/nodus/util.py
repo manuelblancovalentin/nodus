@@ -10,12 +10,23 @@ import time
 from ._shim import write_json_atomic  # noqa: F401  (re-exported)
 
 
+def _packed(path: str) -> bytes | None:
+    """A job record that is not a plain file may be in its job's pack (``jobfiles``)."""
+    from .jobfiles import packed_bytes
+
+    return packed_bytes(path)
+
+
 def read_json(path: str):
     try:
         with open(path) as f:
             return json.load(f)
     except FileNotFoundError:
-        return None
+        data = _packed(path)
+        try:
+            return None if data is None else json.loads(data)
+        except ValueError:
+            return None
     except (OSError, ValueError):
         # A torn or corrupt record is treated as missing; the reconciler then relies on
         # other evidence. Records are written atomically, so this should not happen.
@@ -36,16 +47,18 @@ def read_jsonl(path: str) -> list[dict]:
     out = []
     try:
         with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    continue  # ignore a torn trailing line
+            lines = list(f)
     except FileNotFoundError:
-        pass
+        data = _packed(path)
+        lines = data.decode(errors="replace").splitlines() if data is not None else []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue  # ignore a torn trailing line
     return out
 
 

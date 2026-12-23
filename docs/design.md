@@ -171,6 +171,20 @@ passed since `last_run`, then archives top-level jobs and flows ended long enoug
 store lock, with `auto: true` on the event. Read-only processes never apply it. The list of stores
 (`nodus stores`) is a per-user file outside every store, written only by the command line.
 
+**Packing** (`jobfiles.py`). An archived, ended job that nothing waits on can be packed: its JSON
+records (spec, events, each attempt's records) into `jobs/<id>/meta.zip`, every other file of it
+(logs, progress reports) gzipped in place; `public.json` stays plain and gains `frozen`, the
+blinded view's numbers, so that view opens nothing else. The files stay the truth (`reindex`
+reads packs). Readers need nothing: `util.read_json`/`read_jsonl` fall back to the job's
+`meta.zip` when a record is not a plain file, and log readers use `jobfiles.log_path` and
+`open_log`. A plain file always wins, which makes both directions restartable: `pack` writes the
+zip and `.gz` files as temporaries, verifies every one by SHA-256 against its original, renames
+them and only then removes the originals; `unpack` writes every plain file (fsynced) before
+removing the pack. `Store.add_event` and `new_attempt` unpack first, since appending beside a pack
+would hide what it holds. `"pack_after"` in `archive.json` (off by default) makes the hourly
+archiving pass start a detached `nice` process that packs due jobs for at most 30 s.
+`store.json` gets `"packed": true` once any job is packed.
+
 **Evidence.** `check(J, NAME)` reads J's progress summary (the same one `show` uses) for the
 latest result of that named check; a job that ended without recording it is False, so nothing
 waits forever. `exists(PATH)` stats an absolute path (resolved at submit, `~` expanded) and is
@@ -371,7 +385,8 @@ incrementally (the last 256 KiB on first view). CPU% is the difference between t
 samples, from the cgroup in Tier A and from `/proc` in Tier B.
 
 Archiving is an `archived`/`unarchived` event in the job's log, mirrored in the index's `archived`
-column; `ls` and the panel skip archived jobs. Nothing is deleted.
+column; `ls` and the panel skip archived jobs. Nothing is deleted; packing only changes how an
+archived job's files are stored.
 
 ## Observed processes (`adopt`)
 

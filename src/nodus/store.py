@@ -359,7 +359,25 @@ class Store:
         return sp
 
     def exists(self, job_id: int) -> bool:
-        return os.path.exists(os.path.join(self.job_dir(job_id), "spec.json"))
+        d = self.job_dir(job_id)
+        return os.path.exists(os.path.join(d, "spec.json")) or os.path.exists(os.path.join(d, "meta.zip"))
+
+    def unpack(self, job_id: int) -> bool:
+        """Make a packed job's files plain again (before anything writes to it)."""
+        from . import jobfiles
+
+        d = self.job_dir(job_id)
+        if not jobfiles.is_packed(d) and not self._has_gz(d):
+            return False
+        with self.lock():
+            return jobfiles.unpack(d) if jobfiles.is_packed(d) or self._has_gz(d) else False
+
+    def _has_gz(self, d: str) -> bool:
+        try:
+            return any(n.endswith(".gz") for a in os.listdir(os.path.join(d, "attempts"))
+                       for n in os.listdir(os.path.join(d, "attempts", a)))
+        except OSError:
+            return False
 
     def attempts(self, job_id: int) -> list[int]:
         try:
@@ -369,6 +387,8 @@ class Store:
         return sorted(int(n) for n in names if n.isdigit())
 
     def new_attempt(self, job_id: int) -> tuple[int, str]:
+        if os.path.exists(os.path.join(self.job_dir(job_id), "meta.zip")):
+            self.unpack(job_id)
         base = os.path.join(self.job_dir(job_id), "attempts")
         os.makedirs(base, mode=0o700, exist_ok=True)
         n = (self.attempts(job_id) or [0])[-1] + 1
@@ -383,6 +403,8 @@ class Store:
         return read_jsonl(os.path.join(self.job_dir(job_id), "events.jsonl"))
 
     def add_event(self, job_id: int, type_: str, **data) -> None:
+        if os.path.exists(os.path.join(self.job_dir(job_id), "meta.zip")):
+            self.unpack(job_id)  # the events are in the pack: appending beside it would hide them
         append_jsonl(os.path.join(self.job_dir(job_id), "events.jsonl"), {"t": time.time(), "type": type_, **data})
 
     def add_store_event(self, type_: str, **data) -> None:

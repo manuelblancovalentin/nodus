@@ -577,6 +577,17 @@ by age: succeeded, cancelled and skipped jobs 3 days after they end, failed ones
 it for the store. `nodus stores` lists the stores you have used, with job counts (`--projects`
 per project).
 
+**Packing** makes archived jobs take less room. A finished job keeps about nine small files
+(about 32 KB of disk on ext4, XFS or NFS, where each file takes at least a 4 KB block) and its
+logs. `nodus archive --pack` keeps each archived job's records in one zip (`meta.zip`) and gzips
+its log and progress reports (`output.log.gz`; `zless` reads it). Everything reads a packed job
+as before (`show`, `logs`, `ls --archived`, stats, `rerun`); `--unpack JOB` restores the exact
+files, and so does anything that writes to the job, such as `archive --undo`. `--pack-after 30d`
+packs archived jobs automatically that long after archiving (off by default), in a low-priority
+background pass of at most 30 seconds an hour. Packing is checked before anything is removed and
+can be interrupted at any point. Every nodus that uses the store must be 0.4.0 or later: older
+versions do not see packed jobs.
+
 **Accounting** keeps every attempt. `nodus show` lists each attempt's CPU and wall time and the
 total over all attempts; `nodus stats` (by project, flow, tag, day, state or name) gives both the
 cumulative hours (`CPU-H`, `WALL-H`: every attempt) and the latest-attempt hours. Flows are counted

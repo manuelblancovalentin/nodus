@@ -1247,8 +1247,10 @@ class NodusApp(App):
         if node is None or node.row is None or not self.store.attempts(node.row["id"]):
             self.notify("select a job that has run", severity="warning")
             return
+        from .jobfiles import log_path
+
         jid = node.row["id"]
-        path = os.path.join(self.store.attempt_dir(jid, self.store.attempts(jid)[-1]), "output.log")
+        path = log_path(os.path.join(self.store.attempt_dir(jid, self.store.attempts(jid)[-1]), "output.log"))
         self.copy_to_clipboard(path)
         self.notify(f"copied {path}")
 
@@ -1442,10 +1444,15 @@ class NodusApp(App):
                      + (f" · {intent['unit']}" if intent.get("unit") else ""))
                 adir = self.store.attempt_dir(jid, atts[-1])
                 pw = max(16, self.query_one("#details").size.width - 2 - 11 - 2)  # the label and ' ⧉'
+                from .jobfiles import PACK, log_path
+
                 for label, name in (("Log", "output.log"), ("Reports", "progress.jsonl"), ("Exit file", "exit.json")):
-                    path = os.path.join(adir, name)
+                    path = log_path(os.path.join(adir, name))
                     if os.path.exists(path):
                         line(label, fit_middle(Text(tilde(path), style="dim"), pw), copy=path)
+                pack = os.path.join(self.store.job_dir(jid), PACK)
+                if os.path.exists(pack):
+                    line("Packed", fit_middle(Text(tilde(pack), style="dim"), pw), copy=pack)
                 line("Files", fit_middle(Text(tilde(adir) + "/", style="dim"), pw), copy=adir)
         line("Submitted", fmt_time(spec.get("created")))
         if st.get("started"):
@@ -1632,7 +1639,35 @@ class NodusApp(App):
                 self.log_job = (jid, 0)
             return
         n = atts[-1]
-        path = os.path.join(self.store.attempt_dir(jid, n), "output.log")
+        from .jobfiles import GZ, log_path, tail_bytes
+
+        path = log_path(os.path.join(self.store.attempt_dir(jid, n), "output.log"))
+        if path.endswith(GZ):  # a packed job: finished; read once
+            if self.log_job != (jid, n):
+                log.clear()
+                self.log_job, self.log_partial, self.log_pos = (jid, n), b"", -1
+                bar.update(Text(f"Log: {os.path.relpath(path, self.store.home)}  (packed)", no_wrap=True,
+                                overflow="ellipsis"))
+                try:
+                    total, data = tail_bytes(path, LOG_TAIL_BYTES)
+                except (OSError, EOFError):
+                    return
+                self.log_line = 0
+                if total > len(data):  # only the tail: its first line is partial, and numbers start after
+                    data = data.split(b"\n", 1)[-1]
+                    log.write(Text(f"… {total - len(data):,} earlier bytes not shown (nodus logs {jid} for everything)",
+                                   style="dim italic"))
+                    self.log_line = None
+                for raw in data.split(b"\n")[:-1] if data.endswith(b"\n") else data.split(b"\n"):
+                    line = raw.decode(errors="replace").rsplit("\r", 1)[-1]
+                    if self.log_line is None:
+                        t = Text("       │ ", style="dim")
+                    else:
+                        self.log_line += 1
+                        t = Text(f"{self.log_line:>6} │ ", style="dim")
+                    t.append_text(Text.from_ansi(line))
+                    log.write(t, scroll_end=self.follow)
+            return
         try:
             size = os.path.getsize(path)
         except OSError:

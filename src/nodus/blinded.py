@@ -103,34 +103,45 @@ def view(home: str, project: str | None = None) -> list[dict]:
             continue
         row = dict.fromkeys(FIELDS)
         row.update(id=pub["opaque"], registered_at=pub.get("created"), liveness="not started")
-        try:
-            atts = sorted(int(a) for a in os.listdir(os.path.join(jdir, "attempts")) if a.isdigit())
-        except FileNotFoundError:
-            atts = []
-        if atts:
-            adir = os.path.join(jdir, "attempts", str(atts[-1]))
-            sh = _json(os.path.join(adir, "shim.json")) or {}
-            j = sh.get("job") or {}
-            alive = bool(j.get("pid")) and proc.is_alive(j["pid"], j.get("starttime"))
-            row["liveness"] = "alive" if alive else "not alive"
-            row["attempt_started_at"] = sh.get("started_at")
-            if pub.get("observed"):
-                us = _json(os.path.join(adir, "usage.json")) or {}
-                row["cpu_s"], row["accounting"] = us.get("cpu_s"), us.get("accounting") or "unavailable"
-                row["rss_bytes"] = us.get("rss_bytes") if alive else None
-            elif alive:
-                row["cpu_s"], row["rss_bytes"] = _live_usage(j["pid"], j.get("starttime"))
-                row["accounting"] = "partial"
-            else:  # ended: the supervisor's numbers-only final record (absent before 0.2.0a4)
-                us = _json(os.path.join(adir, "usage.json")) or {}
-                row["cpu_s"] = us.get("cpu_s")
-                row["accounting"] = us.get("accounting") or ("unavailable" if not sh else
-                                                             "unavailable (ended before nodus recorded usage apart)")
-            frac, done, total, last, cycles = _progress(os.path.join(adir, "progress.jsonl"))
-            row.update(progress=None if frac is None else round(frac, 4), done=done, total=total,
-                       last_progress_at=last, cycles=cycles)
+        if isinstance(pub.get("frozen"), dict):  # a packed job: its numbers were kept here
+            row.update({k: v for k, v in pub["frozen"].items() if k in FIELDS and k not in ("id", "registered_at")})
+            rows.append(row)
+            continue
+        row.update(attempt_fields(jdir, pub))
         rows.append(row)
     return sorted(rows, key=lambda r: r["id"])
+
+
+def attempt_fields(jdir: str, pub: dict) -> dict:
+    """The fields of a job's row that come from its latest attempt (numbers only)."""
+    row: dict = {}
+    try:
+        atts = sorted(int(a) for a in os.listdir(os.path.join(jdir, "attempts")) if a.isdigit())
+    except FileNotFoundError:
+        atts = []
+    if atts:
+        adir = os.path.join(jdir, "attempts", str(atts[-1]))
+        sh = _json(os.path.join(adir, "shim.json")) or {}
+        j = sh.get("job") or {}
+        alive = bool(j.get("pid")) and proc.is_alive(j["pid"], j.get("starttime"))
+        row["liveness"] = "alive" if alive else "not alive"
+        row["attempt_started_at"] = sh.get("started_at")
+        if pub.get("observed"):
+            us = _json(os.path.join(adir, "usage.json")) or {}
+            row["cpu_s"], row["accounting"] = us.get("cpu_s"), us.get("accounting") or "unavailable"
+            row["rss_bytes"] = us.get("rss_bytes") if alive else None
+        elif alive:
+            row["cpu_s"], row["rss_bytes"] = _live_usage(j["pid"], j.get("starttime"))
+            row["accounting"] = "partial"
+        else:  # ended: the supervisor's numbers-only final record (absent before 0.2.0a4)
+            us = _json(os.path.join(adir, "usage.json")) or {}
+            row["cpu_s"] = us.get("cpu_s")
+            row["accounting"] = us.get("accounting") or ("unavailable" if not sh else
+                                                         "unavailable (ended before nodus recorded usage apart)")
+        frac, done, total, last, cycles = _progress(os.path.join(adir, "progress.jsonl"))
+        row.update(progress=None if frac is None else round(frac, 4), done=done, total=total,
+                   last_progress_at=last, cycles=cycles)
+    return row
 
 
 def render(rows: list[dict], now: float) -> str:

@@ -467,7 +467,9 @@ class Job(int):
     def log_path(self) -> str | None:
         """The latest attempt's output file, if the job has run."""
         atts = self.store.attempts(int(self))
-        return os.path.join(self.store.attempt_dir(int(self), atts[-1]), "output.log") if atts else None
+        from .jobfiles import log_path
+
+        return log_path(os.path.join(self.store.attempt_dir(int(self), atts[-1]), "output.log")) if atts else None
 
     def logs(self) -> str:
         """The latest attempt's output (refused under NODUS_NO_LOGS)."""
@@ -477,6 +479,10 @@ class Job(int):
         p = self.log_path
         if not p or not os.path.exists(p):
             return ""
+        if p.endswith(".gz"):  # a packed job's log
+            from .jobfiles import read_text
+
+            return read_text(p)
         with open(p, errors="replace") as f:
             return f.read()
 
