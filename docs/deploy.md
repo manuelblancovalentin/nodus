@@ -83,8 +83,11 @@ sure that the server gets exactly the files that were checked when the release w
 
 ## Installing a version
 
-Run these as root. `PY` is an explicit interpreter, Python 3.10 or newer, and the lock must be the
-one for its version.
+Run these in a root shell (`sudo -i`), not one `sudo` command at a time: `umask` is a shell
+builtin, so `sudo umask 022` sets it only for a shell that exits at once, and pipx would then
+create the environment with whatever umask `sudo` passes on. For a single command, put both in
+one shell: `sudo sh -c 'umask 022; pipx install --global ...'`. `PY` is an explicit interpreter,
+Python 3.10 or newer, and the lock must be the one for its version.
 
 ```bash
 V=0.3.0
@@ -125,7 +128,13 @@ ln -sfn "$E/bin/nodus" /usr/local/bin/.nodus.new
 mv -T /usr/local/bin/.nodus.new /usr/local/bin/nodus
 ln -sfn "$E/share/man/man1/nodus.1" /usr/local/share/man/man1/.nodus.1.new
 mv -T /usr/local/share/man/man1/.nodus.1.new /usr/local/share/man/man1/nodus.1
+# only where the site links the tldr page (its usual place below; pipx doesn't make this link)
+ln -sfn "$E/share/nodus/tldr/nodus.md" /usr/local/share/nodus/tldr/.nodus.md.new
+mv -T /usr/local/share/nodus/tldr/.nodus.md.new /usr/local/share/nodus/tldr/nodus.md
 ```
+
+The command, the man page and the tldr page (if linked) switch together, so each describes the
+version `nodus` runs.
 
 The link points at the environment's own `bin/nodus`, so `nodus` behaves exactly like
 `nodus-$V`. To roll back, run the same commands with the previous version's environment.
@@ -205,6 +214,28 @@ A version that is still the default, or that some user scripts call as `nodus-$O
 pipx removes the `nodus.1` man page link only if it still points into the version being removed,
 so after a switch, removing the old version leaves the default's man page alone. pipx never
 touches `/usr/local/bin/nodus`: uninstalling the version it points to would leave it dangling.
+
+## From a commit, between releases
+
+Between releases, main carries a development version (`0.4.0.dev0` after 0.3.0), and a site can
+install a commit of it in the same layout, with the commit in place of the version: one
+environment per commit, switched to atomically, removed only when nothing uses it. Never
+reinstall an environment in place (`pipx reinstall`, `pipx upgrade`): supervisors run from the
+environment that started them.
+
+```bash
+C=0c59c2a                                     # a commit of main whose CI passed
+sudo sh -c "umask 022; pipx install --global --python $PY --suffix=-$C \
+    'git+https://github.com/manuelblancovalentin/nodus@$C' && pipx pin --global nodus-$C"
+E=/opt/pipx/venvs/nodus-$C                    # then check it and switch the links as above
+```
+
+This has no lock: dependencies resolve from PyPI at install time. A site that needs the release's
+guarantees can build the same way the releases are checked: the build is hatchling only, with no
+build hooks, and the version is set in one place (`src/nodus/__init__.py`), so a wheel built from
+`git archive` of the commit (no `.git` needed) with `SOURCE_DATE_EPOCH` set to the commit time is
+byte-identical from one build to the next, and can be locked by its SHA-256 like any wheel.
+Every nodus using a store with packed jobs must understand them (see above).
 
 ## Without pipx 1.20
 

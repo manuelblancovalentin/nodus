@@ -7,7 +7,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _version():
-    return re.search(r'__version__ = "([^"]+)"', open(os.path.join(ROOT, "src", "nodus", "__init__.py")).read())[1]
+    """The version the install docs tell people to install: main's, or between releases (main at
+    X.Y.Z.devN) the last release's, which CITATION.cff names."""
+    v = re.search(r'__version__ = "([^"]+)"', open(os.path.join(ROOT, "src", "nodus", "__init__.py")).read())[1]
+    if ".dev" in v:
+        v = re.search(r"^version: (\S+)$", open(os.path.join(ROOT, "CITATION.cff")).read(), re.M)[1]
+    return v
 
 
 def test_readme_installs_the_pinned_release_not_the_legacy_pypi_package():

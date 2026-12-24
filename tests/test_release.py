@@ -111,12 +111,46 @@ def test_environments_match_their_refs_and_production_never_builds():
 # --------------------------------------------------------------------------- release_check.py
 
 
+def released() -> str:
+    """The version a release would carry: main's own, or between releases (main at X.Y.Z.devN)
+    the last release's, which CITATION.cff and the newest CHANGELOG.md section still name."""
+    from nodus import __version__
+
+    if ".dev" not in __version__:
+        return __version__
+    with open(os.path.join(ROOT, "CITATION.cff")) as f:
+        return str(yaml.safe_load(f)["version"])
+
+
+def test_main_between_releases_is_a_dev_version_newer_than_the_last_release(rc, tmp_path, monkeypatch):
+    from packaging.version import Version
+
+    from nodus import __version__
+
+    assert Version(__version__) >= Version(released())
+    if ".dev" in __version__:
+        assert Version(__version__) > Version(released()) and Version(__version__).is_devrelease
+        (tmp_path / "src" / "nodus").mkdir(parents=True)
+        shutil.copy(os.path.join(ROOT, "pyproject.toml"), tmp_path / "pyproject.toml")
+        shutil.copy(os.path.join(ROOT, "src/nodus/__init__.py"), tmp_path / "src/nodus/__init__.py")
+        monkeypatch.setattr(rc, "ROOT", str(tmp_path))
+        with pytest.raises(rc.Refused, match="not of the form"):  # a dev version is never released
+            rc.check_source(None, None)
+
+
 @pytest.fixture
 def tree(tmp_path, monkeypatch, rc):
-    """A copy of the files release_check reads, in a git repo with a 'main' history."""
+    """A copy of the files release_check reads, in a git repo with a 'main' history (between
+    releases, set back to the last release's version, so the checks see a releasable tree)."""
+    from nodus import __version__
+
     for p in ("CHANGELOG.md", "README.md", "pyproject.toml", "man/nodus.1", "src/nodus/__init__.py", "CITATION.cff"):
         os.makedirs(tmp_path / os.path.dirname(p), exist_ok=True)
         shutil.copy(os.path.join(ROOT, p), tmp_path / p)
+    if released() != __version__:
+        for p in ("man/nodus.1", "src/nodus/__init__.py"):
+            f = tmp_path / p
+            f.write_text(f.read_text().replace(__version__, released()))
 
     def git(*a):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], cwd=tmp_path,
@@ -243,7 +277,7 @@ def test_index_state_resumes_or_refuses(tree, rc, tmp_path, monkeypatch):
 
 
 def test_release_notes_come_from_the_changelog(rc):
-    v = rc.source_version()
+    v = released()
     head, body = rc.changelog_section(v)
     assert head.split()[0] == v and "\n### " in body and "\n## " not in body  # this version's section only
 
@@ -259,8 +293,7 @@ def test_citation_metadata():
                           "website", "alias"} for a in cff["authors"])
     assert all(re.fullmatch(r"https://orcid\.org/\d{4}-\d{4}-\d{4}-\d{3}[\dX]", a["orcid"])
                for a in cff["authors"] if "orcid" in a)
-    from nodus import __version__
-    assert cff["version"] == __version__ and cff["license"] == "MIT"
+    assert cff["version"] == released() and cff["license"] == "MIT"  # the last release, between releases
     dois = [cff.get("doi")] + [i["value"] for i in cff.get("identifiers", []) if i["type"] == "doi"]
     assert all(d and re.fullmatch(r"10\.5281/zenodo\.\d+", d) for d in dois)  # only DOIs Zenodo assigned
     assert not os.path.exists(os.path.join(ROOT, ".zenodo.json"))  # CITATION.cff is the one source

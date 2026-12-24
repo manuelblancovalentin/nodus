@@ -69,10 +69,14 @@ def test_one_version_everywhere():
     assert re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?", v), "not a canonical PEP 440 version"
     man = open(os.path.join(ROOT, "man", "nodus.1")).readline()
     assert f'"nodus {v}"' in man
+    # the README's status and the newest CHANGELOG.md section name the last release; main is
+    # X.Y.Z.devN between releases (installed from a commit), and they move at the next release
+    with open(os.path.join(ROOT, "CITATION.cff")) as f:
+        last = v if ".dev" not in v else re.search(r"^version: (\S+)$", f.read(), re.M).group(1)
     readme = open(os.path.join(ROOT, "README.md")).read()
-    assert re.search(rf"Status: .*\({re.escape(v)}\)", readme)
+    assert re.search(rf"Status: .*\({re.escape(last)}\)", readme)
     changelog = open(os.path.join(ROOT, "CHANGELOG.md")).read()
-    assert re.search(r"^## (\S+)", changelog, re.M).group(1) == v
+    assert re.search(r"^## (\S+)", changelog, re.M).group(1) == last
     pyproject = open(os.path.join(ROOT, "pyproject.toml")).read()
     assert 'dynamic = ["version"]' in pyproject and 'path = "src/nodus/__init__.py"' in pyproject
     assert subprocess.run([sys.executable, "-m", "nodus", "--version"], capture_output=True, text=True,
@@ -133,3 +137,21 @@ def test_doctor_names_the_real_pidfd_cause_and_does_not_fail_for_it(store, monke
     line = next(x for x in lines if "no pidfd" in x)
     assert "WARN" not in line
     assert worst == doctor.report(dict(f, pidfd=True, pidfd_missing=None))[1]  # does not change the exit code
+
+
+def test_the_build_stays_reproducible_from_git_archive():
+    """Sites build commits from `git archive` (no .git) with SOURCE_DATE_EPOCH and require the same
+    wheel twice: keep hatchling alone, with no build hooks and the version in one file (no
+    hatch-vcs or setuptools-scm, which need .git)."""
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        import tomli as tomllib
+    with open(os.path.join(ROOT, "pyproject.toml"), "rb") as f:
+        pp = tomllib.load(f)
+    assert pp["build-system"]["build-backend"] == "hatchling.build"
+    assert [r.split(">")[0].split("=")[0].strip() for r in pp["build-system"]["requires"]] == ["hatchling"]
+    hatch = pp["tool"]["hatch"]
+    assert hatch["version"] == {"path": "src/nodus/__init__.py"}
+    assert not any("hooks" in t for t in hatch.get("build", {}).get("targets", {}).values())
+    assert "hooks" not in hatch.get("build", {}) and "metadata" not in hatch
