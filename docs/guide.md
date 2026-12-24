@@ -371,12 +371,18 @@ nodus.check("val_loss_below_0.3", loss < 0.3)        # a named check: True/False
   `ls --json` carry a `progress` record for scripts: `fraction`, `phase`, `done`, `total`,
   `message`, `updated_at`, `eta_s`, `milestones` and `checks`. From outside a job,
   `nodus progress 0.5 --job JOB` reports for that job. The record also has `eta_range_s`
-  (`[low, high]`), `eta_basis` (`siblings` or `rate`), `eta_partial`, `parallel`, and per
+  (`[low, high]`), `eta_basis` (`siblings`, `rate` or `line`), `eta_partial`, `parallel`, and per
   milestone `started_at`, `ended_at` and its own `eta_s`.
 - **The file format:** one JSON object per line (`{"step": "train", "done": 3, "total": 10,
   "message": "...", "weight": 2}`, `{"progress": 0.42}`, `{"steps": [...]}`), or the text forms
   `0.42`, `42%`, `3/10`, `train 3/10`. Lines nodus can't read are skipped. Each job also gets
   `$NODUS_JOB` and `$NODUS_ATTEMPT`.
+- **Times:** a line may carry its time, `"t"` in epoch seconds (`nodus progress` and the Python
+  helpers add it). A line without one, such as `echo 'train 3/10' >> "$NODUS_PROGRESS"`, gets the
+  time it arrived: the job's supervisor notes every few seconds how far the file has grown
+  (`progress.times` beside it; 2 s at first, at most 30 s apart). Jobs started by nodus 0.3.0 or
+  older have no such notes; their untimed lines give only the straight-line estimate from the
+  job's start (`eta_basis` `line`).
 
 ### Steps in parallel
 
@@ -430,6 +436,10 @@ nodus knows when every step reached every fraction, and uses those times:
   to 85 % of the real remaining time for most of the run. The new estimate is within 1 % from the
   first hour, once two steps had finished. A step's own estimate is within 2 %, against 30 to 70 %
   with its own rate alone.
+- **`eta ≥ 1h10m`** means steps may come that were not declared: the time for the steps seen so
+  far, which the job will take at least.
+- **Without times** (a job started by nodus 0.3.0 or older that writes lines without `"t"`), the
+  estimate is the straight line from the job's start, `elapsed × (1 − f) / f`, without a range.
 
 ### Jobs without an end: states, cycles, heartbeats, gauges
 

@@ -350,17 +350,21 @@ def _active(m: dict) -> bool:
 
 
 def _trace_add(trace: list, t: float, f: float, cap: int) -> None:
-    """Keep a step's (time, fraction) history for the estimates, at most *cap* points: when full,
-    every other point of the older half goes (the start and the recent past stay fine-grained)."""
+    """Keep a step's (time, fraction) history for the estimates, at most *cap* points spread evenly
+    over its time: a point closer than span/cap to the one before the last replaces the last one
+    (the last point is always the latest report), and when full every other point goes. A job
+    reporting every second keeps its whole run, not the first point and the last few minutes."""
     if trace and t < trace[-1][0]:
         return
     if trace and trace[-1][1] == f and len(trace) >= 2 and trace[-2][1] == f:
         trace[-1] = (t, f)  # a repeat: keep only when it was last said
         return
+    if len(trace) >= 3 and t - trace[-2][0] < (t - trace[0][0]) / cap:
+        trace[-1] = (t, f)
+        return
     trace.append((t, f))
     if len(trace) > cap:
-        half = len(trace) // 2
-        trace[1:half] = trace[1:half][1::2]
+        trace[1:-1] = trace[1:-1][1::2]
 
 
 def fraction(m: dict) -> float | None:
@@ -384,12 +388,80 @@ def overall(st: dict) -> float | None:
     return got / tot if tot else None
 
 
+TIMES = "progress.times"  # written by the supervisor (_shim.ProgressClock): "SIZE TIME" lines
+
+
+def _notes(text: str) -> list[tuple[int, float]]:
+    """The supervisor's notes of when the progress file reached each size (the latest run of
+    growing sizes: a smaller size means the file was replaced)."""
+    out: list[tuple[int, float]] = []
+    for line in text.splitlines():
+        try:
+            a, b = line.split()
+            size, t = int(a), float(b)
+        except ValueError:
+            continue
+        if out and size < out[-1][0]:
+            out = []
+        out.append((size, t))
+    return out
+
+
+def _arrival(notes: list, end: int, fallback: float | None) -> float | None:
+    """When the line ending at byte *end* was written: the first note that covers it; past the last
+    note, *fallback* (the file's modification time). No notes at all: unknown (None)."""
+    import bisect
+
+    if not notes:
+        return None
+    i = bisect.bisect_left(notes, (end, float("-inf")))
+    return notes[i][1] if i < len(notes) else fallback
+
+
+def _fold(st: dict, lines: list[bytes], base: int, notes: list, mtime: float) -> None:
+    """Fold whole lines that start at byte *base* of the file; untimed ones get their arrival time."""
+    end = base
+    for raw in lines:
+        end += len(raw) + 1
+        ev = parse_line(raw.decode(errors="replace"))
+        if ev is None:
+            continue
+        if not _num_ok(ev.get("t")):
+            t = _arrival(notes, end, mtime)
+            if t is not None:
+                ev["t"] = t
+        apply(st, ev, mtime)
+
+
 class Reader:
     """Incremental reader: keeps the folded state and the offset per file, so following a growing
-    file costs only its new bytes."""
+    file costs only its new bytes. Lines without a time of their own get the time the supervisor
+    noted them arriving (progress.times beside the file; none for jobs it did not note)."""
 
     def __init__(self):
         self._cache: dict[str, tuple[int, int, bytes, dict]] = {}
+        self._clock: dict[str, tuple[int, bytes, list]] = {}
+
+    def _times(self, path: str, reset: bool) -> list:
+        tp = os.path.join(os.path.dirname(path), TIMES)
+        off, partial, notes = (0, b"", []) if reset else self._clock.get(path, (0, b"", []))
+        try:
+            with open(tp, "rb") as f:
+                f.seek(off)
+                data = f.read()
+        except OSError:
+            return notes
+        if data:
+            off += len(data)
+            text = (partial + data).rsplit(b"\n", 1)
+            partial = text[1] if len(text) > 1 else text[0]
+            if len(text) > 1:
+                new = _notes(text[0].decode(errors="replace"))
+                if new and notes and new[0][0] < notes[-1][0]:
+                    notes = []
+                notes = notes + new
+        self._clock[path] = (off, partial, notes)
+        return notes
 
     def read(self, path: str, metric_specs: dict | None = None) -> dict | None:
         from .jobfiles import GZ, log_path
@@ -404,22 +476,22 @@ class Reader:
             return None
         ino, size = stt.st_ino, stt.st_size
         off, cino, partial, st = self._cache.get(path, (0, ino, b"", None))
-        if st is None or cino != ino or size < off:
+        reset = st is None or cino != ino or size < off
+        if reset:
             off, partial, st = 0, b"", new_state(metric_specs)
         if size > off:
+            notes = self._times(path, reset)
             try:
                 with open(path, "rb") as f:
                     f.seek(off)
                     data = f.read(size - off)
             except OSError:
                 return st if st["lines"] else None
+            base = off - len(partial)
             off += len(data)
             lines = (partial + data).split(b"\n")
             partial = lines.pop()
-            for raw in lines:
-                ev = parse_line(raw.decode(errors="replace"))
-                if ev is not None:
-                    apply(st, ev, stt.st_mtime)
+            _fold(st, lines, base, notes, stt.st_mtime)
             if not st["updated"]:
                 st["updated"] = stt.st_mtime
         self._cache[path] = (off, ino, partial, st)
@@ -438,15 +510,22 @@ class Reader:
         if hit and hit[1] == stt.st_ino and hit[0] == stt.st_size:
             st = hit[3]
         else:
+            from .jobfiles import log_path, open_log
+
             st = new_state(metric_specs)
             try:
+                with open_log(log_path(os.path.join(os.path.dirname(path), TIMES))) as f:
+                    notes = _notes(f.read().decode(errors="replace"))
+            except (OSError, EOFError):
+                notes = []
+            try:
                 with gzip.open(real, "rb") as f:
-                    for raw in f:
-                        ev = parse_line(raw.decode(errors="replace").rstrip("\n"))
-                        if ev is not None:
-                            apply(st, ev, stt.st_mtime)
+                    data = f.read()
             except (OSError, EOFError):
                 return None
+            lines = data.split(b"\n")
+            lines.pop()  # the end of the last line (a partial last line is left out, as when running)
+            _fold(st, lines, 0, notes, stt.st_mtime)
             if not st["updated"]:
                 st["updated"] = stt.st_mtime
             self._cache[path] = (stt.st_size, stt.st_ino, b"", st)
@@ -456,6 +535,7 @@ class Reader:
         keep = set(paths)
         for p in [p for p in self._cache if p not in keep]:
             del self._cache[p]
+            self._clock.pop(p, None)
 
 
 def has_any(st: dict) -> bool:
@@ -520,14 +600,15 @@ def eta_of(pg: dict | None, state: str | None, now: float) -> dict | None:
 
 
 def eta_text(e: dict | None) -> str:
-    """'eta 1h05m', 'eta 58m–1h12m', or 'eta ≥ 47m' when steps may come that were not declared."""
+    """'eta 1h05m', 'eta 58m–1h12m', or 'eta ≥ 47m' when steps may come that were not declared (the
+    estimate for the steps known so far)."""
     from . import forecast
     from .util import fmt_duration
 
     if not e:
         return ""
-    if e.get("partial"):
-        return f"eta ≥ {fmt_duration(e['lo'])}"
+    if e.get("partial"):  # at least the estimate for the steps known so far
+        return f"eta ≥ {fmt_duration(e['s'])}"
     return "eta " + forecast.text(e, fmt_duration)
 
 
@@ -730,7 +811,7 @@ def summary(store, job_id: int, state: str | None = None, reader: Reader | None 
 
 def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> dict | None:
 
-    row = store.db.execute("SELECT kind, state FROM jobs WHERE id=?", (job_id,)).fetchone()
+    row = store.db.execute("SELECT kind, state, started FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
         return None
     state = state or row["state"]
@@ -759,7 +840,9 @@ def _summary(store, job_id: int, state: str | None, reader: Reader | None) -> di
     st = for_job(store, job_id, reader)
     if st is None:
         return None
-    return from_state(st, state)
+    pg = from_state(st, state)
+    pg["started"] = row["started"]  # for the straight-line estimate of a job whose reports carry no times
+    return pg
 
 
 def from_state(st: dict, state: str | None) -> dict:
@@ -976,6 +1059,8 @@ def as_json(pg: dict | None, state: str | None, started: float | None, now: floa
 
     if pg is None:
         return None
+    if started and not pg.get("started"):
+        pg = dict(pg, started=started)
     cur = next((m for m in pg["milestones"] if m["current"]), None)
     frac = pg["fraction"]
     from . import states as S

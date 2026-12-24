@@ -110,7 +110,7 @@ def bar_text(frac, width: int, state: str, now: float | None = None) -> Text:
 
 def eta_cell(e: dict) -> str:
     """The ETA column: the central estimate ('≥' when steps that were not declared may follow)."""
-    return ("≥" + fmt_duration(e["lo"])) if e.get("partial") else fmt_duration(e["s"])
+    return ("≥" + fmt_duration(e["s"])) if e.get("partial") else fmt_duration(e["s"])
 
 
 def bar_line(head: Text, frac, state: str, tail: Text, width: int, now: float, min_bar: int = 4,

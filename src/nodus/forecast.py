@@ -17,6 +17,9 @@ steps run side by side, or that slowed down an hour ago, is mispredicted for hou
   estimates say; declared steps that have not started take the time their finished siblings took,
   or their weight at the job's recent overall rate. A job with no steps at all uses its own
   recent rate. Steps that were never declared cannot be foreseen.
+- **No times at all** (lines without ``"t"`` from a job whose supervisor did not note when they
+  arrived: one started by nodus 0.3.0 or older): the straight line from the job's start,
+  ``elapsed × (1 − f) / f``, with ``how: "line"`` and no range.
 
 Estimates come with a range (``lo``, ``hi``); views show it when it is wide enough to matter.
 Nothing here is stored: it is computed from the folded progress (``milestones.summary``).
@@ -157,7 +160,7 @@ def from_rate(trace: list, now: float, until: float = 1.0) -> dict | None:
     rates = []
     for k in range(4):
         a, b = t0 + (tl - t0) * k / 4, t0 + (tl - t0) * (k + 1) / 4
-        fa, fb = _f_at(win, a), _f_at(win, b)
+        fa, fb = _f_lin(win, a), _f_lin(win, b)
         rates.append((fb - fa) / (b - a) if b > a else 0.0)
     fast = max(rates)
     slow = min(rates)
@@ -168,14 +171,17 @@ def from_rate(trace: list, now: float, until: float = 1.0) -> dict | None:
     return _est(left, lo, hi, "rate")
 
 
-def _f_at(trace: list, t: float) -> float:
-    """The fraction reached by time *t* (reports are steps: it holds until the next one)."""
-    f = trace[0][1]
-    for ti, fi in trace:
-        if ti > t:
-            break
-        f = fi
-    return f
+def _f_lin(trace: list, t: float) -> float:
+    """The fraction reached by time *t*, interpolated between the trace's points (which may be far
+    apart: a long trace is thinned, and a gap is not a stop)."""
+    prev = trace[0]
+    if t <= prev[0]:
+        return prev[1]
+    for p in trace[1:]:
+        if p[0] >= t:
+            return prev[1] + (p[1] - prev[1]) * (t - prev[0]) / (p[0] - prev[0]) if p[0] > prev[0] else p[1]
+        prev = p
+    return prev[1]
 
 
 def steps(pg: dict, now: float) -> dict:
@@ -198,6 +204,21 @@ def job(pg: dict | None, now: float) -> dict | None:
     """Time left for the whole job: {"s", "lo", "hi", "how"}, or None when it cannot be said."""
     if not pg or pg.get("flow"):
         return None
+    return _job(pg, now) or line(pg, now)
+
+
+def line(pg: dict, now: float) -> dict | None:
+    """The straight line from the job's start (``pg["started"]``), for a job whose reports carry no
+    times: nothing better is known."""
+    f, started = pg.get("fraction"), pg.get("started")
+    if pg.get("first_t") is not None or f is None or not started or f < MIN_FRACTION or f >= 1.0 \
+            or now - started < MIN_ELAPSED_S:
+        return None
+    left = (now - started) * (1 - f) / f
+    return {"s": left, "lo": left, "hi": None, "how": "line", "partial": not pg.get("declared")}
+
+
+def _job(pg: dict, now: float) -> dict | None:
     f = pg.get("fraction")
     first = pg.get("first_t")
     if f is None or f >= 1.0 or f < MIN_FRACTION or first is None or now - first < MIN_ELAPSED_S:

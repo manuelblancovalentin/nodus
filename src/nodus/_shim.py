@@ -30,6 +30,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 SCHEMA = 1
@@ -239,6 +240,48 @@ def _set_subreaper() -> bool:
 # --------------------------------------------------------------------------- supervisor
 
 
+TIMES = "progress.times"  # beside progress.jsonl: "SIZE TIME" when the file had grown to SIZE bytes
+
+
+class ProgressClock:
+    """Notes when lines arrive in the job's progress file, for lines that carry no time of their own
+    (``echo 'train 3/10' >> $NODUS_PROGRESS``): every few seconds, if the file grew, one line
+    "SIZE TIME" in progress.times. A reader gives each untimed line the time of the first note
+    that covers it: when it was written, to within one interval. The interval grows with the run
+    (2 s at first, at most 30 s), so a long job writes a few thousand short lines."""
+
+    def __init__(self, adir: str):
+        self.path = os.path.join(adir, "progress.jsonl")
+        self.out = os.path.join(adir, TIMES)
+        self.size = 0
+        self.t0 = time.monotonic()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="progress-clock", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.done.set()
+        self.thread.join(timeout=2)
+        self.note()  # the last lines
+
+    def note(self) -> None:
+        try:
+            size = os.stat(self.path).st_size
+        except OSError:
+            return
+        if size > self.size:
+            self.size = size
+            _append(self.out, f"{size} {time.time():.3f}\n")
+        elif size < self.size:  # truncated or replaced: start again
+            self.size = size
+
+    def _run(self) -> None:
+        while not self.done.wait(min(30.0, max(2.0, (time.monotonic() - self.t0) / 120))):
+            self.note()
+
+
 class Shim:
     def __init__(self, adir: str):
         self.adir = adir
@@ -445,6 +488,9 @@ class Shim:
             },
         )
 
+        clock = ProgressClock(self.adir)
+        clock.start()
+
         if self.launch.get("time_limit"):
             self.deadlines["time_limit"] = t0 + float(self.launch["time_limit"])
             self._arm()
@@ -477,6 +523,7 @@ class Shim:
 
         self.deadlines.clear()
         self._arm()
+        clock.stop()
         wall = (ended_main if main_status is not None else time.monotonic()) - t0
         ru_c = resource.getrusage(resource.RUSAGE_CHILDREN)
         ru_s = resource.getrusage(resource.RUSAGE_SELF)

@@ -300,9 +300,16 @@ format both scripts and the panel read.
 `Reader` keeps the folded state and file offset per path (and restarts on a new inode or a
 shorter file), so following a growing file reads only new bytes; the panel caches finished jobs
 for good. Flows aggregate their tasks: succeeded = 1, others by their own overall progress (0 if
-none), skipped tasks excluded. ETA = elapsed × (1 − f) / f, shown only once f ≥ 2 % and the job
-has run a minute (a line through the first moments says little). Nothing is indexed: the files are
-the truth and are read on demand.
+none), skipped tasks excluded. The ETA comes from the reports' times (`forecast.py`: finished
+siblings, else the recent rate, steps filling their slots), shown only once f ≥ 2 % and the job
+has run a minute. Each step keeps at most 128 (time, fraction) points spread evenly over its run,
+and rates between them are interpolated, so how often a job reports does not change its estimate.
+A line without `"t"` takes its arrival time from `progress.times`, which the supervisor
+(`_shim.ProgressClock`, a thread) appends to, "SIZE TIME", whenever the progress file has grown,
+every 2 s at first and at most every 30 s: a line gets the time of the first note covering its
+end, and a line past the last note the file's mtime. Without notes (a job whose supervisor is
+older) the estimate is `elapsed × (1 − f) / f` from the attempt's start (`how: "line"`). Nothing
+is indexed: the files are the truth and are read on demand.
 
 **Jobs without an end.** Lines with `state`, `cycle`/`cycles`, `beat`, `gauge`/`value` or `primary`
 (and none of the older keys) fold into separate fields: the current state with its start, its

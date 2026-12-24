@@ -64,8 +64,8 @@ def test_packed_jobs_read_exactly_as_before(home, tier):
     assert [o["result"] for o in r["jobs"]] == ["packed", "packed"] and r["files"][1] < r["files"][0] / 2
     for j in (ok, bad):
         d = st.job_dir(j)
-        assert sorted(tree(d)) == ["attempts/1/output.log.gz", "attempts/1/progress.jsonl.gz", "meta.zip",
-                                   "public.json"]
+        assert sorted(tree(d)) == ["attempts/1/output.log.gz", "attempts/1/progress.jsonl.gz",
+                                   "attempts/1/progress.times.gz", "meta.zip", "public.json"]
         assert views(home, j) == before[j]
     assert (read_json(os.path.join(home, "store.json")) or {}).get("packed") is True
     # the index is rebuilt from packed files as from plain ones
